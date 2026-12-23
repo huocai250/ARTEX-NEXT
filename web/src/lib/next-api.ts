@@ -11,6 +11,15 @@ async function getJSON<T>(url: string, fallback: T): Promise<T & { mock?: boolea
 }
 export const nextApi = {
   health: (name: string) => getJSON<Health>(`/api/next/${name}/health`, { ok: false }),
+  // Phase 9 查询接口（真实落库数据；失败才 mock 标注）
+  stats: () => getJSON<Record<string, unknown>>("/api/next/stats", {}),
+  quota: (taskId = "") => getJSON<{ quota: unknown[] }>(`/api/next/quota?task_id=${taskId}`, { quota: [] }),
+  usage: (taskId = "") => getJSON<Record<string, unknown>>(`/api/next/usage?task_id=${taskId}`, {}),
+  entries: (taskId = "") => getJSON<{ entries: unknown[] }>(`/api/next/attack-surface/entries?task_id=${taskId}`, { entries: [] }),
+  advice: (taskId = "") => getJSON<{ records: unknown[] }>(`/api/next/advisor/records?task_id=${taskId}`, { records: [] }),
+  topology: (taskId = "") => getJSON<{ nodes: unknown[]; edges: unknown[]; paths: unknown[] }>(`/api/next/intranet/topology?task_id=${taskId}`, { nodes: [], edges: [], paths: [] }),
+  executions: (taskId = "") => getJSON<{ executions: unknown[] }>(`/api/next/tools/executions?task_id=${taskId}`, { executions: [] }),
+  migrations: () => getJSON<{ migrations: unknown[] }>("/api/next/migrations", { migrations: [] }),
   tools: () => getJSON<{ tools: ToolDef[] }>("/api/next/tools", { tools: [
     { name: "dns_lookup", risk: "LOW", available: false }, { name: "http_probe", risk: "LOW", available: false },
     { name: "port_scan", risk: "MEDIUM", available: false }, { name: "vuln_scan", risk: "HIGH", available: false },
