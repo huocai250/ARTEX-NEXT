@@ -1,0 +1,50 @@
+// ARTEX NEXT Phase 10：LLM 接旧 llmpool（作者：火柴(huocai250)，参考 ARTEX，AGPL-3.0）
+// 适配器每次调用动态取全局 provider（含 llmpool 故障转移链），无配置时返回错误，
+// 三大 AI 保持规则降级不变；不缓存 Key，不绕过旧系统配额/熔断。
+package server
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/Autumn-27/artex/next"
+	"github.com/Autumn-27/norma/llm"
+)
+
+type nextLLMAdapter struct{ s *Server }
+
+func (a nextLLMAdapter) Complete(ctx context.Context, req next.Request) (next.Response, error) {
+	prov, cfg, ok := a.s.globalProvider()
+	if !ok || prov == nil {
+		return next.Response{}, errors.New("next: LLM 未配置（旧系统无激活 profile）")
+	}
+	var system []string
+	var msgs []llm.Message
+	for _, m := range req.Messages {
+		switch m.Role {
+		case next.RoleSystem:
+			system = append(system, m.Content)
+		case next.RoleAssistant:
+			msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(m.Content)}})
+		default:
+			msgs = append(msgs, llm.UserText(m.Content))
+		}
+	}
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4096
+	}
+	start := time.Now()
+	msg, _, usage, err := prov.Complete(ctx, llm.CompletionRequest{
+		System: system, Messages: msgs, MaxTokens: maxTokens, Thinking: "disabled",
+	})
+	if err != nil {
+		return next.Response{}, err
+	}
+	return next.Response{
+		Text: msg.Text(), Model: cfg.Model, Provider: "llmpool",
+		Usage:   next.Usage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens},
+		Latency: time.Since(start),
+	}, nil
+}

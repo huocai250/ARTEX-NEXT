@@ -1,6 +1,6 @@
 // ARTEX NEXT Phase 9 接线（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）
 // next/ 子系统挂入旧 server mux：与旧 API 同走 requireAuth JWT 鉴权，不新增免鉴权入口。
-// LLM Client 未接旧 llmpool 前为 nil，三大 AI 走规则降级并在健康接口如实标注。
+// LLM 经 next_llm.go 适配器接旧 llmpool（Phase 10），无激活 profile 时三大 AI 规则降级。
 package server
 
 import (
@@ -45,9 +45,10 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	if os.Getenv("ARTEX_NEXT_TOOL_EXEC") == "on" {
 		tools.Runner = next.ExecRunner{}
 	}
-	surface := &next.AttackSurface{Quota: quota, QuotaLimit: 100}
-	advisor := &next.Advisor{Tools: reg, Quota: quota, QuotaLimit: 100}
-	followup := &next.Followup{Tools: reg, Quota: quota, QuotaLimit: 100} // Enabled 默认 false
+	adapter := nextLLMAdapter{s: s} // Phase 10：接旧 llmpool，无配置时三大 AI 规则降级
+	surface := &next.AttackSurface{LLM: adapter, Quota: quota, QuotaLimit: 100}
+	advisor := &next.Advisor{LLM: adapter, Tools: reg, Quota: quota, QuotaLimit: 100}
+	followup := &next.Followup{LLM: adapter, Tools: reg, Quota: quota, QuotaLimit: 100} // Enabled 默认 false
 	intranet := &next.Intranet{Quota: quota, QuotaLimit: 100}
 	if store != nil {
 		surface.Store = store

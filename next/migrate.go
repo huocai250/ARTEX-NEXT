@@ -112,3 +112,77 @@ func Apply(ctx context.Context, db Execer) ([]int, error) {
 	}
 	return done, nil
 }
+
+// --- Phase 9：回滚与备份点（作者：火柴(huocai250)） ---
+
+//go:embed migrations/down/*.sql
+var downMigrationsFS embed.FS
+
+// LoadDownMigrations 读取 down 迁移，版本与 up 一一对应。
+func LoadDownMigrations() (map[int]Migration, error) {
+	entries, err := fs.ReadDir(downMigrationsFS, "migrations/down")
+	if err != nil {
+		return nil, err
+	}
+	out := map[int]Migration{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		parts := strings.SplitN(strings.TrimSuffix(e.Name(), ".sql"), "_", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("next: down 迁移文件名不合规 %s", e.Name())
+		}
+		v, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return nil, fmt.Errorf("next: down 迁移版本非数字 %s", e.Name())
+		}
+		raw, err := downMigrationsFS.ReadFile("migrations/down/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(raw)
+		out[v] = Migration{Version: v, Name: parts[1], SQL: string(raw), Checksum: hex.EncodeToString(sum[:])}
+	}
+	return out, nil
+}
+
+// Rollback 回滚所有 > toVersion 的已应用迁移（降序），返回回滚版本列表。
+// 只删 next_ 对象，不触碰旧表；每条 down 与删记录同批执行（事务由 Execer 实现方保证，见 PGStore）。
+func Rollback(ctx context.Context, db Execer, toVersion int) ([]int, error) {
+	applied, err := db.Applied(ctx)
+	if err != nil {
+		return nil, err
+	}
+	downs, err := LoadDownMigrations()
+	if err != nil {
+		return nil, err
+	}
+	var versions []int
+	for v := range applied {
+		if v > toVersion {
+			versions = append(versions, v)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(versions)))
+	var done []int
+	for _, v := range versions {
+		d, ok := downs[v]
+		if !ok {
+			return done, fmt.Errorf("next: 迁移 %d 无 down 脚本，拒绝回滚", v)
+		}
+		if err := db.Exec(ctx, d.SQL); err != nil {
+			return done, fmt.Errorf("next: 回滚 %d (%s) 失败: %w", v, d.Name, err)
+		}
+		if v == 1 {
+			// down 0001 已删 next_schema_migrations 本身，无记录可删。
+			done = append(done, v)
+			continue
+		}
+		if err := db.Exec(ctx, "DELETE FROM next_schema_migrations WHERE version=$1", v); err != nil {
+			return done, fmt.Errorf("next: 回滚 %d 删记录失败: %w", v, err)
+		}
+		done = append(done, v)
+	}
+	return done, nil
+}

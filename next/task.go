@@ -27,9 +27,9 @@ var validTransitions = map[TaskState][]TaskState{
 
 // Quota 是任务级配额（持久化由上层经 Store 接口落库，解决 Pro 配额不落库问题）。
 type Quota struct {
-	MaxRounds int
-	MaxTokens int
-	MaxCost   float64
+	MaxRounds int     `json:"max_rounds,omitempty"`
+	MaxTokens int     `json:"max_tokens,omitempty"`
+	MaxCost   float64 `json:"max_cost,omitempty"`
 }
 
 // Task 是一条受管任务。

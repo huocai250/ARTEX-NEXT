@@ -27,9 +27,9 @@ func (r RiskLevel) String() string {
 
 // Scope 是授权范围：允许的主机/域名后缀/CIDR。空 Scope 表示未授权，工具一律拒绝。
 type Scope struct {
-	Hosts   []string // 精确主机名/IP
-	Domains []string // 域名后缀，如 example.com（含子域）
-	CIDRs   []string
+	Hosts   []string `json:"hosts,omitempty"`   // 精确主机名/IP
+	Domains []string `json:"domains,omitempty"` // 域名后缀，如 example.com（含子域）
+	CIDRs   []string `json:"cidrs,omitempty"`
 }
 
 func (s Scope) Empty() bool { return len(s.Hosts)+len(s.Domains)+len(s.CIDRs) == 0 }
