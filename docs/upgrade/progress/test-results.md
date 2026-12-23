@@ -7,3 +7,5 @@
 - 2026-12-24 Phase3: go vet OK, go test ./next/ 13/13 PASS
 
 - Phase 4：go vet 通过，go test ./next/ 17/17 PASS（2026-12-24）
+
+- Phase 5：go vet 通过，go test ./next/ 21/21 PASS（2026-12-24）

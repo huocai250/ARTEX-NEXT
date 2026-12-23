@@ -11,3 +11,5 @@
 - work/next/attack_surface.go, attack_surface_api.go, attack_surface_test.go, migrations/0002_attack_surface.sql, docs/upgrade/phase3-report.md
 
 - Phase 4 新增：work/next/advisor.go、advisor_api.go、advisor_test.go、migrations/0003_advisor.sql、docs/upgrade/phase4-report.md
+
+- Phase 5 新增：work/next/followup.go、followup_api.go、followup_test.go、migrations/0004_followup.sql、docs/upgrade/phase5-report.md

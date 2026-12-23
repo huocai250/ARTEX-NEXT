@@ -15,3 +15,5 @@
 - Phase3优化：越界整轮拒、证据缺失拒条目、降级强制insufficient、前端留Phase8。
 
 - Phase 4 优化：工具风险以注册表为准纠正LLM自报；无输入拒绝无据规划；Coordinator事件Type带建议ID防去重吞建议。
+
+- Phase 5 优化：深度达限返回停止原因非错误；指纹(目标+动作+工具+证据)双层去重+DB唯一约束；生成任务无条件 WAITING_APPROVAL 不直接执行。

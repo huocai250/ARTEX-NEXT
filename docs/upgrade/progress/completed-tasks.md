@@ -9,3 +9,5 @@
 - Phase 3 自动攻击面 PARTIAL 完成（2026-12-24）：attack_surface*.go+0002迁移，测试13/13。
 
 - Phase 4 AI自动参谋后端完成（2026-12-24）：advisor.go/advisor_api.go/0003迁移，测试17/17 PASS，报告 docs/upgrade/phase4-report.md
+
+- Phase 5 AI自动续跳后端完成（2026-12-24）：followup.go/followup_api.go/0004迁移，测试21/21 PASS，报告 docs/upgrade/phase5-report.md

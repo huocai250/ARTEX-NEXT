@@ -15,3 +15,5 @@
 - 阻塞待补：Docker/PG/LLM Key、流式与 Tool Calling 适配、旧系统接线
 
 - Phase 4 AI自动参谋；Phase 7 工具接线；Phase 8 前端。
+
+- Phase 5 已完成；待 Phase 6 内网评估起。
