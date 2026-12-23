@@ -11,3 +11,5 @@
   4. 版本+校验和迁移替代 schema.sql 整份执行，落实第十五章
   5. DeepSeek V4.1 Flash 仅默认配置不硬编码，照 V4.0 8.6
   6. LLM 管理中心前端按阶段划分留 Phase 8
+
+- Phase3优化：越界整轮拒、证据缺失拒条目、降级强制insufficient、前端留Phase8。

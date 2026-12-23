@@ -3,3 +3,5 @@
 作者：火柴(huocai250)
 
 2026-12-24 Phase 2：go vet ./next/ 通过；go test ./next/ 9/9 PASS。全仓测试未跑（依赖/PG/Docker 缺失）。
+
+- 2026-12-24 Phase3: go vet OK, go test ./next/ 13/13 PASS

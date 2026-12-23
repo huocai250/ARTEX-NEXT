@@ -13,3 +13,5 @@
 - Phase 11 全面测试
 - Phase 12 最终交付
 - 阻塞待补：Docker/PG/LLM Key、流式与 Tool Calling 适配、旧系统接线
+
+- Phase 4 AI自动参谋；Phase 7 工具接线；Phase 8 前端。
