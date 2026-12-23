@@ -13,3 +13,5 @@
   6. LLM 管理中心前端按阶段划分留 Phase 8
 
 - Phase3优化：越界整轮拒、证据缺失拒条目、降级强制insufficient、前端留Phase8。
+
+- Phase 4 优化：工具风险以注册表为准纠正LLM自报；无输入拒绝无据规划；Coordinator事件Type带建议ID防去重吞建议。

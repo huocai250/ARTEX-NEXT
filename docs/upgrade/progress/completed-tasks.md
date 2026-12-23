@@ -7,3 +7,5 @@
 - Phase 2：Go 1.26.12 安装、work/ 工作树、next/ 基础架构（LLM/Provider/Gateway/Registry/Prompt/Context/Tool/Task/Coordinator/日志/Token/迁移）、prompts/ 八模板、9 测试 PASS
 
 - Phase 3 自动攻击面 PARTIAL 完成（2026-12-24）：attack_surface*.go+0002迁移，测试13/13。
+
+- Phase 4 AI自动参谋后端完成（2026-12-24）：advisor.go/advisor_api.go/0003迁移，测试17/17 PASS，报告 docs/upgrade/phase4-report.md

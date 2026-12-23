@@ -9,3 +9,5 @@
 - 未改 repos/ 源仓库，未推送 GitHub
 
 - work/next/attack_surface.go, attack_surface_api.go, attack_surface_test.go, migrations/0002_attack_surface.sql, docs/upgrade/phase3-report.md
+
+- Phase 4 新增：work/next/advisor.go、advisor_api.go、advisor_test.go、migrations/0003_advisor.sql、docs/upgrade/phase4-report.md
