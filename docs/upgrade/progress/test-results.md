@@ -11,3 +11,4 @@
 - Phase 5：go vet 通过，go test ./next/ 21/21 PASS（2026-12-24）
 
 - Phase 6: go vet PASS, go test ./next/ 24/24 PASS (2026-12-24)
+- Phase 7：go vet 通过，go test ./next/ 28/28 PASS（新增工具注册校验/注入/门控/mock执行/API 4 项）。

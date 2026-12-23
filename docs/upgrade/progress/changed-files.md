@@ -15,3 +15,4 @@
 - Phase 5 新增：work/next/followup.go、followup_api.go、followup_test.go、migrations/0004_followup.sql、docs/upgrade/phase5-report.md
 
 - Phase 6: next/intranet.go, intranet_api.go, intranet_test.go, migrations/0005_intranet.sql
+- Phase 7 新增：work/next/tool_system.go、tool_api.go、tool_system_test.go、migrations/0006_tools.sql、docs/upgrade/phase7-report.md。
