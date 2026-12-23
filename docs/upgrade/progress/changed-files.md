@@ -13,3 +13,5 @@
 - Phase 4 新增：work/next/advisor.go、advisor_api.go、advisor_test.go、migrations/0003_advisor.sql、docs/upgrade/phase4-report.md
 
 - Phase 5 新增：work/next/followup.go、followup_api.go、followup_test.go、migrations/0004_followup.sql、docs/upgrade/phase5-report.md
+
+- Phase 6: next/intranet.go, intranet_api.go, intranet_test.go, migrations/0005_intranet.sql
