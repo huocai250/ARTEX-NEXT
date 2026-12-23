@@ -9,3 +9,4 @@ Phase 0-2 PARTIAL，Phase 3 自动攻击面 PARTIAL 完成（后端链+API+测�
 - Phase 6 完成 PARTIAL（2026-12-24），内网评估分析链+API+测试24/24。完成度 7/13 阶段。下一步 Phase 7 工具系统。阻塞同前。
 
 - Phase 7 完成 PARTIAL（2026-12-24），工具系统注册/适配/校验/解析/风险控制+建议桥接+API+测试28/28。完成度 8/13 阶段。下一步 Phase 8 前端。阻塞同前。
+- Phase 8 完成 PARTIAL，完成度 9/13 阶段；下一步 Phase 9 数据/API 兼容

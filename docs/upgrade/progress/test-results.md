@@ -12,3 +12,4 @@
 
 - Phase 6: go vet PASS, go test ./next/ 24/24 PASS (2026-12-24)
 - Phase 7：go vet 通过，go test ./next/ 28/28 PASS（新增工具注册校验/注入/门控/mock执行/API 4 项）。
+- Phase 8：npm ci 508 包，tsc --noEmit PASS，next build 静态导出 PASS（8 新路由）

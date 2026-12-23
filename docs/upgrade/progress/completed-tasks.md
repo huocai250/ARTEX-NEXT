@@ -12,3 +12,4 @@
 
 - Phase 5 AI自动续跳后端完成（2026-12-24）：followup.go/followup_api.go/0004迁移，测试21/21 PASS，报告 docs/upgrade/phase5-report.md
 - Phase 7 工具系统（2026-12-24）：tool_system.go/tool_api.go/0006_tools.sql，测试 28/28 PASS。
+- Phase 8 前端升级：8 页面+侧边栏+i18n，tsc 通过，静态构建成功（PARTIAL，查询接口 mock 降级）
