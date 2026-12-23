@@ -2,15 +2,8 @@
 
 作者：火柴(huocai250)
 
-2026-12-24 Phase 2：go vet ./next/ 通过；go test ./next/ 9/9 PASS。全仓测试未跑（依赖/PG/Docker 缺失）。
-
-- 2026-12-24 Phase3: go vet OK, go test ./next/ 13/13 PASS
-
-- Phase 4：go vet 通过，go test ./next/ 17/17 PASS（2026-12-24）
-
-- Phase 5：go vet 通过，go test ./next/ 21/21 PASS（2026-12-24）
-
-- Phase 6: go vet PASS, go test ./next/ 24/24 PASS (2026-12-24)
-- Phase 7：go vet 通过，go test ./next/ 28/28 PASS（新增工具注册校验/注入/门控/mock执行/API 4 项）。
-- Phase 8：npm ci 508 包，tsc --noEmit PASS，next build 静态导出 PASS（8 新路由）
-- Phase 9：go vet ./next/ ./db/ ./server/ PASS；go test ./next/ 31/31 PASS；db/server 子集 PASS；go build ./cmd/artex PASS（52MB）
+- Phase 2–9：`next` 测试由 9/9 增至 31/31 PASS；`go vet ./next/ ./db/ ./server/` PASS。
+- Phase 8：`tsc --noEmit` PASS，静态构建成功，8 个 NEXT 路由预渲染。
+- Phase 10：linux/amd64、linux/arm64、windows/amd64、darwin/amd64、darwin/arm64 交叉编译 PASS。
+- Phase 11：全仓 24 包 PASS；agent fixture 真 bug 已修；server 47 测试因无 PG 未跑通，traffic 1 测试因网络超时。
+- Phase 12：文档与打包清单完成；未新增代码测试，未推送，真实部署验收未做。
