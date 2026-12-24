@@ -37,7 +37,7 @@ import { api } from "@/lib/api";
 import type { AnnualReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export const ANNUAL_REPORT_YEAR = 2026;
+export const ANNUAL_REPORT_YEAR = new Date().getFullYear();
 export const OPEN_ANNUAL_REPORT_EVENT = "artex:open-annual-report";
 
 const SESSION_DISMISS_KEY = `artex.dismiss_annual_report_${ANNUAL_REPORT_YEAR}`;
@@ -320,7 +320,7 @@ export function AnnualReportDialog() {
         <DialogTitle className="sr-only">{liveT("annual.topbarTitle")}</DialogTitle>
         <DialogDescription className="sr-only">{liveT("annual.countOnlyBadge")}</DialogDescription>
 
-        <div className="flex min-h-[540px] flex-col justify-between p-5 sm:p-7">
+        <div className="flex max-h-[92dvh] min-h-[540px] flex-col justify-between overflow-y-auto p-5 sm:p-7">
           {/* Top Story Progress + Meta Header */}
           <div className="space-y-3">
             {report?.has_data ? (

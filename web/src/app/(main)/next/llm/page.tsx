@@ -314,7 +314,7 @@ export default function Page() {
                 size="sm"
                 variant="destructive"
                 disabled={saving}
-                onClick={() => persist({ ...state, providers: state.providers.filter((x) => x.id !== p.id) })}
+                onClick={() => { if (window.confirm(ui("next.llm.deleteConfirm"))) void persist({ ...state, providers: state.providers.filter((x) => x.id !== p.id) }); }}
               >
                 {ui("next.delete")}
               </Button>
@@ -434,7 +434,7 @@ export default function Page() {
                 size="sm"
                 variant="destructive"
                 disabled={saving}
-                onClick={() => persist({ ...state, gateways: state.gateways.filter((x) => x.id !== g.id) })}
+                onClick={() => { if (window.confirm(ui("next.llm.deleteConfirm"))) void persist({ ...state, gateways: state.gateways.filter((x) => x.id !== g.id) }); }}
               >
                 {ui("next.delete")}
               </Button>
@@ -531,7 +531,7 @@ export default function Page() {
                 size="sm"
                 variant="destructive"
                 disabled={saving}
-                onClick={() => persist({ ...state, models: state.models.filter((x) => x.id !== m.id) })}
+                onClick={() => { if (window.confirm(ui("next.llm.deleteConfirm"))) void persist({ ...state, models: state.models.filter((x) => x.id !== m.id) }); }}
               >
                 {ui("next.delete")}
               </Button>

@@ -95,21 +95,17 @@ export function NavMain({ items }: NavMainProps) {
     }
   })();
 
+  const norm = (u: string) => (u.length > 1 ? u.replace(/\/+$/, "") : u);
+  const cur = norm(path);
+  const under = (url: string) => cur === norm(url) || cur.startsWith(`${norm(url)}/`);
   const isItemActive = (item: NavMainItem) => {
     if (hasSubItems(item)) {
-      return item.subItems.some((sub) => path.startsWith(sub.url));
+      return item.subItems.some((sub) => under(sub.url));
     }
-
-    return path === item.url;
+    return cur === norm(item.url);
   };
-
-  const isSubItemActive = (url: string) => {
-    return path === url;
-  };
-
-  const isSubmenuOpen = (item: NavMainParentItem) => {
-    return item.subItems.some((sub) => path.startsWith(sub.url));
-  };
+  const isSubItemActive = (url: string) => cur === norm(url);
+  const isSubmenuOpen = (item: NavMainParentItem) => item.subItems.some((sub) => under(sub.url));
 
   return (
     <>

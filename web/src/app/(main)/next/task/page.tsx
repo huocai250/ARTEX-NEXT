@@ -83,9 +83,18 @@ export default function Page() {
                 <Badge variant="outline">{t.state}</Badge>
                 {t.project_id ? <Badge variant="outline">{t.project_id}</Badge> : null}
                 <span className="text-muted-foreground text-xs">{t.id} · {t.created_at ?? ""}</span>
-                <Button size="sm" variant="destructive" onClick={() => void nextApi.cancelTask(t.id).then(() => taskList.reload())}>
-                  Cancel
-                </Button>
+                {["running", "pending", "waiting_approval"].includes(t.state) ? (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      if (!window.confirm(ui("next.task.cancelConfirm"))) return;
+                      void nextApi.cancelTask(t.id).then(() => taskList.reload()).catch(() => taskList.reload());
+                    }}
+                  >
+                    {ui("next.task.cancel")}
+                  </Button>
+                ) : null}
               </div>
             ))}
           </div>
