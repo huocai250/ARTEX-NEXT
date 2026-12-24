@@ -397,6 +397,8 @@ export const nextMessages = {
   ],
   "next.llm.noBaseUrl": ["（未填 BaseURL）", "(no Base URL)"],
   "next.llm.keyEnv": ["Key 环境变量 {{name}}", "Key env var {{name}}"],
+  "next.llm.keyFromProfile": ["Key 来自模型接入「{{name}}」", "Key from model access \u201c{{name}}\u201d"],
+  "next.llm.source.profile": ["模型接入同步", "Synced from model access"],
   "next.llm.notFilled": ["（未填）", "(not set)"],
   "next.llm.providerName": ["Provider 名称", "Provider name"],
   "next.llm.providerNamePh": ["如 DeepSeek 官方 / 某中转站", "e.g. DeepSeek official / a relay"],

@@ -286,12 +286,14 @@ export default function Page() {
         {state.providers.map((p) => (
           <div key={p.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
             <span className="font-medium">{p.name}</span>
-            <Badge variant="outline">{p.sourceType}</Badge>
+            <Badge variant="outline">{p.sourceType === "profile" ? ui("next.llm.source.profile") : p.sourceType}</Badge>
             <Badge variant="outline">{p.protocol}</Badge>
             {enabledBadge(p.enabled)}
             <span className="text-muted-foreground text-xs">
               {p.baseUrl || ui("next.llm.noBaseUrl")} ·{" "}
-              {ui("next.llm.keyEnv", { name: p.apiKeyEnv || ui("next.llm.notFilled") })}
+              {p.apiKeyEnv.startsWith("profile:")
+                ? ui("next.llm.keyFromProfile", { name: p.name })
+                : ui("next.llm.keyEnv", { name: p.apiKeyEnv || ui("next.llm.notFilled") })}
             </span>
             <span className="ml-auto flex gap-2">
               <Button size="sm" variant="outline" onClick={() => setProviderForm(p)}>

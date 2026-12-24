@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,15 +20,42 @@ import (
 // nextLLMSyncing 防双向同步回环（管理中心保存→回写 profiles→再镜像）。
 var nextLLMSyncing atomic.Bool
 
-func profileProviderName(id int64) string { return fmt.Sprintf("profile-%d", id) }
-func profileModelID(id int64) string      { return fmt.Sprintf("profile-%d", id) }
+// 镜像条目用 profile 真实名称（与「模型接入」页一致，如 deepseek-llm/magpie），
+// 不再用 profile-<id> 内部名；镜像身份靠 APIKeyEnv 的 profile:<id> 引用识别，
+// 旧版 profile-<id> 命名仍识别以便升级时清理替换。
+func profileRefID(apiKeyEnv string) (int64, bool) {
+	if !strings.HasPrefix(apiKeyEnv, "profile:") {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(apiKeyEnv, "profile:"), 10, 64)
+	return id, err == nil && id > 0
+}
 
-func isProfileManaged(name string) (int64, bool) {
+func isLegacyProfileName(name string) (int64, bool) {
 	if !strings.HasPrefix(name, "profile-") {
 		return 0, false
 	}
 	id, err := strconv.ParseInt(strings.TrimPrefix(name, "profile-"), 10, 64)
 	return id, err == nil && id > 0
+}
+
+// uniqueMirrorName 名称为空或与保留条目/已镜像条目重名时加后缀，避免引用串位。
+func uniqueMirrorName(name string, used map[string]bool) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "模型接入"
+	}
+	if !used[name] {
+		used[name] = true
+		return name
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s (%d)", name, i)
+		if !used[cand] {
+			used[cand] = true
+			return cand
+		}
+	}
 }
 
 // profileKindFormat 把模型接入 format 映射到 NEXT provider kind。
@@ -43,7 +71,7 @@ func profileKindFormat(format string) (kind, defaultBase string) {
 }
 
 // syncNextLLMFromProfiles 把 llm_profiles 镜像进 NEXT 配置：
-// 镜像条目（profile-*）全量替换，用户在管理中心自建的条目保留；
+// 镜像条目（真实名称）全量替换，用户在管理中心自建的条目保留；
 // 默认模型与 Agent 分配指向激活 profile。无 profile 时不动。
 func (s *Server) syncNextLLMFromProfiles() {
 	if s.nextLLMAdmin == nil || s.m == nil || s.m.pg == nil {
@@ -64,23 +92,55 @@ func (s *Server) syncNextLLMFromProfiles() {
 	}
 	cfg := stack.Config
 
-	// 保留非镜像条目。
-	providers := cfg.Providers[:0:0]
+	// 保留非镜像条目。镜像 Provider 靠 profile:<id> Key 引用（或旧命名）识别，
+	// 镜像模型 ID 与其 Provider 同名（真实名称），镜像 Gateway Kind=profile。
+	// 无 Key 的出厂默认 deepseek 条目不展示：已有模型接入配置时去掉，
+	// 只显示同步过来的（用户真设了 DEEPSEEK_API_KEY 则保留）。
+	dropDefaultSeed := false
 	for _, p := range cfg.Providers {
-		if _, managed := isProfileManaged(p.Name); !managed {
+		if p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY" && os.Getenv("DEEPSEEK_API_KEY") == "" {
+			dropDefaultSeed = true
+		}
+	}
+	managedProviders := map[string]bool{}
+	for _, p := range cfg.Providers {
+		if _, ok := profileRefID(p.APIKeyEnv); ok {
+			managedProviders[p.Name] = true
+		} else if _, ok := isLegacyProfileName(p.Name); ok {
+			managedProviders[p.Name] = true
+		}
+	}
+	providers := cfg.Providers[:0:0]
+	usedNames := map[string]bool{}
+	for _, p := range cfg.Providers {
+		if dropDefaultSeed && p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY" {
+			continue
+		}
+		if !managedProviders[p.Name] {
 			providers = append(providers, p)
+			usedNames[p.Name] = true
 		}
 	}
 	models := cfg.Models[:0:0]
 	for _, m := range cfg.Models {
-		if _, managed := isProfileManaged(m.ID); !managed {
+		if dropDefaultSeed && m.Provider == "deepseek" && m.ID == "deepseek-v4.1-flash" {
+			continue
+		}
+		_, legacy := isLegacyProfileName(m.ID)
+		if !legacy && !(managedProviders[m.Provider] && m.ID == m.Provider) {
 			models = append(models, m)
+			usedNames[m.ID] = true
 		}
 	}
 	gateways := cfg.Gateways[:0:0]
 	for _, g := range cfg.Gateways {
-		if _, managed := isProfileManaged(g.Name); !managed {
+		if dropDefaultSeed && g.Name == "deepseek-official" {
+			continue
+		}
+		_, legacy := isLegacyProfileName(g.Name)
+		if g.Kind != "profile" && !legacy {
 			gateways = append(gateways, g)
+			usedNames[g.Name] = true
 		}
 	}
 
@@ -94,7 +154,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 		if base == "" {
 			base = defBase
 		}
-		name := profileProviderName(p.ID)
+		name := uniqueMirrorName(p.Name, usedNames)
 		providers = append(providers, next.ProviderEntry{
 			Name: name, Kind: kind, BaseURL: base,
 			APIKeyEnv:  fmt.Sprintf("profile:%d", p.ID),
@@ -110,7 +170,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 			ctxTokens = 256000
 		}
 		models = append(models, next.ModelEntry{
-			ID: profileModelID(p.ID), Provider: name, UpstreamModel: p.Model,
+			ID: name, Provider: name, UpstreamModel: p.Model,
 			Name: p.Name + " · " + p.Model, Gateway: name,
 			ContextTokens: ctxTokens, MaxOutputTokens: 8192,
 			Capabilities: []string{"chat", "reasoning", "tool-use", "json"},
@@ -121,7 +181,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 			Priority: 100 + p.Priority, Enabled: true,
 		})
 		if p.IsDefault {
-			activeModel = profileModelID(p.ID)
+			activeModel = name
 		}
 	}
 	if activeModel == "" {
@@ -166,10 +226,18 @@ func (s *Server) syncProfilesFromNext(cfg next.LLMConfig) {
 	}
 	defer nextLLMSyncing.Store(false)
 
+	providerProfile := map[string]int64{}
+	for _, prov := range cfg.Providers {
+		if id, ok := profileRefID(prov.APIKeyEnv); ok {
+			providerProfile[prov.Name] = id
+		} else if id, ok := isLegacyProfileName(prov.Name); ok {
+			providerProfile[prov.Name] = id
+		}
+	}
 	changed := false
 	for _, m := range cfg.Models {
-		id, managed := isProfileManaged(m.ID)
-		if !managed {
+		id, managed := providerProfile[m.Provider]
+		if !managed || (m.ID != m.Provider && func() bool { _, l := isLegacyProfileName(m.ID); return !l }()) {
 			continue
 		}
 		p, err := s.m.pg.ProfileByID(id)
@@ -198,7 +266,16 @@ func (s *Server) syncProfilesFromNext(cfg next.LLMConfig) {
 			changed = false
 		}
 	}
-	if id, managed := isProfileManaged(cfg.DefaultModel); managed {
+	defaultProfileID, managed := int64(0), false
+	for _, m := range cfg.Models {
+		if m.ID == cfg.DefaultModel {
+			defaultProfileID, managed = providerProfile[m.Provider]
+		}
+	}
+	if id, legacy := isLegacyProfileName(cfg.DefaultModel); legacy {
+		defaultProfileID, managed = id, true
+	}
+	if id := defaultProfileID; managed {
 		if err := s.m.pg.SetActiveProfile(id); err == nil {
 			s.invalidateProfileAgents()
 			s.reapplyActiveProfile()
