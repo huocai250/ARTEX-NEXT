@@ -28,6 +28,7 @@
   - [Windows 一键安装](#windows-一键安装)
   - [Docker 部署](#docker-部署)
   - [Linux / Kali 本地安装](#linux--kali-本地安装)
+  - [macOS 安装](#macos-安装)
   - [Termux（Android）](#termuxandroid)
 - [第一次使用](#第一次使用)
 - [LLM 配置与双向同步](#llm-配置与双向同步)
@@ -138,6 +139,83 @@ bash install.sh          # 选 2) 本地编译，或选 1) Docker
 装完启动：`./start.sh` 或直接运行编译出的二进制。开机自启可用 `deploy/systemd/` 下的 unit。
 
 自检：`bash deploy/selfcheck.sh`（Windows：`deploy\selfcheck.ps1`），红/绿逐项报告。
+
+### macOS 安装
+
+Apple Silicon（M 系列，`uname -m` 显示 `arm64`）和 Intel（`x86_64`）都支持，安装步骤一样，脚本会自动按本机架构编译。两种方式：本地编译（推荐，不用 Docker）或 Docker Desktop 跑 [Docker 部署](#docker-部署)。
+
+**1. 用 Homebrew 装依赖**
+
+还没装 Homebrew 的先去 [brew.sh](https://brew.sh) 按官网命令装。Apple Silicon 的 Homebrew 在 `/opt/homebrew`，Intel 在 `/usr/local`，装完按终端提示把 `brew` 加进 PATH。
+
+```bash
+brew install git go node postgresql@16
+brew services start postgresql@16   # 启动 PG 并设为开机自启
+```
+
+**2. 建数据库用户和库**
+
+Homebrew 的 PostgreSQL 超级用户是你自己的 macOS 用户名（没有 `postgres` 角色），本机连接默认免密码：
+
+```bash
+psql -h 127.0.0.1 -d postgres
+```
+
+```sql
+CREATE USER artex WITH PASSWORD '你的密码';
+CREATE DATABASE artex OWNER artex;
+```
+
+（两条分开执行，`CREATE DATABASE` 不能放在事务块里。）
+
+**3. 克隆并安装**
+
+```bash
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # 选 2) 本地编译，数据库选已有 PostgreSQL，填上一步的账号
+```
+
+脚本自动写 `config.json` 和 `.env`、构建前端、编译出仓库根目录的 `artex` 二进制（前端已嵌入，单文件）。GOPROXY 同样自动检测换镜像，不用手动设。
+
+**4. 启动**
+
+```bash
+./artex
+```
+
+启动成功自动打开浏览器到 `http://localhost:8787`（加 `-no-open` 可禁止）。也可以在访达里双击根目录的 `artex`，会打开终端窗口运行，关窗口即停止。数据库没配好或端口被占用时窗口会停住打印中文原因，不会一闪而过。
+
+**Gatekeeper 拦截怎么办**
+
+自己编译的二进制没有隔离标记，一般不会被拦。从网上下载的二进制（Release 资产、别人传的文件）双击时可能提示「无法验证开发者」或「已损坏」，二选一处理：
+
+- 右键（Control+点击）文件 →「打开」→ 再点「打开」确认；或到「系统设置 → 隐私与安全性」底部点「仍要打开」。
+- 终端去掉隔离标记：`xattr -dr com.apple.quarantine ./artex`
+
+不要为了跑一个程序去全局关闭 Gatekeeper。
+
+**开机自启（launchd）**
+
+仓库带了现成的 plist：`deploy/macos/com.artex.next.plist`。先把里面所有 `/opt/artex-next` 改成你的实际目录（如 `/Users/你的用户名/ARTEX-NEXT`，ProgramArguments 指向该目录下的 `artex`，WorkingDirectory 和日志路径一并改），然后：
+
+```bash
+cp deploy/macos/com.artex.next.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.artex.next.plist
+```
+
+登录后自动启动，崩溃自动拉起，日志在 plist 里配的 `artex-next.log`。卸载：
+
+```bash
+launchctl unload ~/Library/LaunchAgents/com.artex.next.plist
+rm ~/Library/LaunchAgents/com.artex.next.plist
+```
+
+注意 launchd 方式下程序在后台跑，不会自动开浏览器，自己访问 `http://127.0.0.1:8787`；也要确保 PostgreSQL 已用 `brew services` 设为自启，否则程序连不上库。
+
+**更新与自检**
+
+`git pull` 后重新跑 `bash install.sh` 选本地编译重新构建；自检 `bash deploy/selfcheck.sh`。工具路径在 macOS 上填 Homebrew 的位置，如 `ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/opt/homebrew/bin/nmap`（Intel 是 `/usr/local/bin/nmap`）。
 
 ### Termux（Android）
 
