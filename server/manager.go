@@ -350,6 +350,11 @@ const (
 	settingBraveKey            = "brave_search_api_key"
 	settingTavilyKey           = "tavily_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
+	settingGoogleSearchKey     = "google_search_api_key"
+	settingGoogleSearchCX      = "google_search_cx"
+	settingSerpAPIKey          = "serpapi_api_key"
+	settingSerperKey           = "serper_api_key"
+	settingExaKey              = "exa_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
@@ -853,6 +858,15 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekAPIKey = m.deepSeekSearchKey()
 	}
+	if agent.SearchBackendNeedsKey(backend) {
+		o.SearchAPIKey = m.searchBackendKey(backend)
+		if backend == "google" {
+			o.SearchEngineID = m.searchSetting(settingGoogleSearchCX)
+		}
+		if o.SearchAPIKey == "" || (backend == "google" && o.SearchEngineID == "") {
+			o.Enabled = false
+		}
+	}
 	return o
 }
 
@@ -863,6 +877,37 @@ func (m *Manager) deepSeekSearchKey() string {
 
 func (m *Manager) setDeepSeekSearchKey(key string) error {
 	return m.pg.SetSetting(settingDeepSeekSearchKey, strings.TrimSpace(key))
+}
+
+// searchKeySetting 返回需 Key 来源对应的 settings 键（""=该来源不需要 Key）。
+func searchKeySetting(backend string) string {
+	switch backend {
+	case "google":
+		return settingGoogleSearchKey
+	case "serpapi":
+		return settingSerpAPIKey
+	case "serper":
+		return settingSerperKey
+	case "exa":
+		return settingExaKey
+	}
+	return ""
+}
+
+func (m *Manager) searchSetting(key string) string {
+	v, _, _ := m.pg.GetSetting(key)
+	return strings.TrimSpace(v)
+}
+
+func (m *Manager) searchBackendKey(backend string) string {
+	if k := searchKeySetting(backend); k != "" {
+		return m.searchSetting(k)
+	}
+	return ""
+}
+
+func (m *Manager) setSearchSetting(key, value string) error {
+	return m.pg.SetSetting(key, strings.TrimSpace(value))
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey, and

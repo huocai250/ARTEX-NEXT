@@ -30,8 +30,9 @@ import (
 // goal on its own. Multiple workers run concurrently as goroutines.
 // WebSearchOpts is the web-search backend selection the server pushes into each
 // agent (planner/worker/main). Enabled=false leaves the web_search tool off.
-// Backend is "ddgs" (no key), "brave-free" (BraveKey required), "tavily"
-// (TavilyKey required), or "deepseek" (uses DeepSeek's independent Search API).
+// Backend: "ddgs"/"bing"/"baidu"/"sogou"/"so360" (no key), "brave-free"
+// (BraveKey), "tavily" (TavilyKey), "deepseek" (DeepSeekAPIKey), or
+// "google"/"serpapi"/"serper"/"exa" (SearchAPIKey; google also SearchEngineID=cx).
 // Proxy is a dedicated egress proxy for the search request (http/https/socks5),
 // independent of the traffic-recording MITM proxy — set it when the search endpoint
 // is only reachable via a VPN/SOCKS proxy. Empty = direct.
@@ -42,6 +43,8 @@ type WebSearchOpts struct {
 	TavilyKey      string
 	Proxy          string
 	DeepSeekAPIKey string
+	SearchAPIKey   string // google/serpapi/serper/exa 的 Key
+	SearchEngineID string // Google Custom Search 搜索引擎 ID (cx)
 }
 
 type Worker struct {
@@ -508,7 +511,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		Provider:        w.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(w.webSearch)...),
+		Tools:           append(tools, webSearchTools(w.webSearch)...),
 		DeferredTools:   def.Deferred,
 		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
@@ -519,7 +522,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebFetchProxy:  webFetchProxy,
 		WebFetchCACert: w.proxyCACert,
 		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:    w.webSearch.Enabled && w.webSearch.Backend != "deepseek",
+		EnableWebSearch:    normaWebSearchEnabled(w.webSearch),
 		WebSearchBackend:   w.webSearch.Backend,
 		BraveSearchAPIKey:  w.webSearch.BraveKey,
 		TavilySearchAPIKey: w.webSearch.TavilyKey,

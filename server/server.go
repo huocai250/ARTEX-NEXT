@@ -26,8 +26,8 @@ import (
 	"github.com/Autumn-27/artex/intercept/jev"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/next"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/next"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -125,7 +125,7 @@ type Server struct {
 	// It deliberately lives OUTSIDE the provider caches: rebuilding the chain
 	// (saving an unrelated profile, flipping a setting) must not erase what we
 	// learned about which backends are out of credit / rate-limited.
-	llmHealth *llmpool.Registry
+	llmHealth    *llmpool.Registry
 	nextLLMAdmin *next.LLMAdminAPI // NEXT LLM 管理中心（与模型接入双向同步）
 
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
@@ -4322,6 +4322,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":                        strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                       strings.TrimSpace(tavilyKey) != "",
 		"deepseek_search_key_set":              s.m.deepSeekSearchKey() != "",
+		"google_search_key_set":                s.m.searchSetting(settingGoogleSearchKey) != "",
+		"google_search_cx":                     s.m.searchSetting(settingGoogleSearchCX),
+		"serpapi_key_set":                      s.m.searchSetting(settingSerpAPIKey) != "",
+		"serper_key_set":                       s.m.searchSetting(settingSerperKey) != "",
+		"exa_key_set":                          s.m.searchSetting(settingExaKey) != "",
 		"web_search_proxy":                     maskSecrets(proxy),             // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":                         maskSecrets(s.m.GlobalProxy()), // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
 		"proxy_pool":                           func() []ProxyPoolEntry { e, _, _ := s.m.ProxyPoolSnapshot(); return e }(),
@@ -4424,6 +4429,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		BraveKey               *string       `json:"brave_search_api_key"`
 		TavilyKey              *string       `json:"tavily_search_api_key"`
 		DeepSeekSearchKey      *string       `json:"deepseek_search_api_key"`
+		GoogleSearchKey        *string       `json:"google_search_api_key"`
+		GoogleSearchCX         *string       `json:"google_search_cx"`
+		SerpAPIKey             *string       `json:"serpapi_api_key"`
+		SerperKey              *string       `json:"serper_api_key"`
+		ExaKey                 *string       `json:"exa_api_key"`
 		WebSearchProxy         *string       `json:"web_search_proxy"` // 独立出口代理(http/https/socks5)；null=不改，""=清空
 		GlobalProxy            *string       `json:"global_proxy"`     // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
 		ProxyRotateTimed       *bool         `json:"proxy_rotate_timed_enabled"`
@@ -4755,6 +4765,28 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true
 	}
+	for _, kv := range []struct {
+		setting string
+		value   *string
+	}{
+		{settingGoogleSearchKey, req.GoogleSearchKey},
+		{settingGoogleSearchCX, req.GoogleSearchCX},
+		{settingSerpAPIKey, req.SerpAPIKey},
+		{settingSerperKey, req.SerperKey},
+		{settingExaKey, req.ExaKey},
+	} {
+		if kv.value == nil {
+			continue
+		}
+		if strings.Contains(*kv.value, "***") {
+			*kv.value = s.m.searchSetting(kv.setting)
+		}
+		if err := s.m.setSearchSetting(kv.setting, *kv.value); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		changed = true
+	}
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
 		s.cfgMu.Lock()
@@ -4815,6 +4847,11 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		BraveKey          string `json:"brave_search_api_key"`
 		TavilyKey         string `json:"tavily_search_api_key"`
 		DeepSeekSearchKey string `json:"deepseek_search_api_key"`
+		GoogleSearchKey   string `json:"google_search_api_key"`
+		GoogleSearchCX    string `json:"google_search_cx"`
+		SerpAPIKey        string `json:"serpapi_api_key"`
+		SerperKey         string `json:"serper_api_key"`
+		ExaKey            string `json:"exa_api_key"`
 	}
 	// Empty body is fine — fall back entirely to the saved config below.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
@@ -4854,6 +4891,34 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": count > 0, "count": count, "backend": backend})
+		return
+	}
+	if agent.IsCustomSearchBackend(backend) {
+		ws := agent.WebSearchOpts{Enabled: true, Backend: backend, Proxy: proxy}
+		formKeys := map[string]string{
+			"google": req.GoogleSearchKey, "serpapi": req.SerpAPIKey,
+			"serper": req.SerperKey, "exa": req.ExaKey,
+		}
+		ws.SearchAPIKey = strings.TrimSpace(formKeys[backend])
+		if ws.SearchAPIKey == "" {
+			ws.SearchAPIKey = s.m.searchBackendKey(backend)
+		}
+		ws.SearchEngineID = strings.TrimSpace(req.GoogleSearchCX)
+		if ws.SearchEngineID == "" {
+			ws.SearchEngineID = s.m.searchSetting(settingGoogleSearchCX)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), wall)
+		defer cancel()
+		results, err := agent.SearchWeb(ctx, ws, probeQuery, 3)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
+			return
+		}
+		if len(results) == 0 {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "搜索返回 0 条结果（可能被限流或代理不通）", "backend": backend})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)

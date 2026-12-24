@@ -314,6 +314,11 @@ export function WebSearchCard({
     braveKeySet: boolean;
     tavilyKeySet: boolean;
     deepSeekKeySet: boolean;
+    googleKeySet: boolean;
+    googleCX: string;
+    serpapiKeySet: boolean;
+    serperKeySet: boolean;
+    exaKeySet: boolean;
     proxy: string;
   };
   onSettingsUpdated: (s: Settings) => void;
@@ -324,6 +329,9 @@ export function WebSearchCard({
   const [braveKeyInput, setBraveKeyInput] = React.useState("");
   const [tavilyKeyInput, setTavilyKeyInput] = React.useState("");
   const [deepSeekKeyInput, setDeepSeekKeyInput] = React.useState("");
+  const [extraKeyInput, setExtraKeyInput] = React.useState("");
+  const [googleCXInput, setGoogleCXInput] = React.useState(settings.googleCX);
+  const [savingExtraKey, setSavingExtraKey] = React.useState(false);
   const [proxyInput, setProxyInput] = React.useState(settings.proxy);
   const [saving, setSaving] = React.useState(false);
   const [savingKey, setSavingKey] = React.useState(false);
@@ -336,7 +344,8 @@ export function WebSearchCard({
     setWebSearch(settings.enabled);
     setBackend(settings.backend);
     setProxyInput(settings.proxy);
-  }, [settings.enabled, settings.backend, settings.proxy]);
+    setGoogleCXInput(settings.googleCX);
+  }, [settings.enabled, settings.backend, settings.proxy, settings.googleCX]);
 
   const saveWebSearch = (patch: Partial<Settings>) => {
     setSaving(true);
@@ -395,6 +404,51 @@ export function WebSearchCard({
       .finally(() => setSavingDeepSeekKey(false));
   };
 
+  // 扩展需 Key 来源：字段名与后端 settings 对应，google 另需搜索引擎 ID (cx)。
+  const extraKeyed: Record<string, { label: string; field: string; keySet: boolean; help: string }> = {
+    google: {
+      label: "Google Custom Search API Key",
+      field: "google_search_api_key",
+      keySet: settings.googleKeySet,
+      help: "Google 官方无免 Key 搜索接口，走 Custom Search JSON API：需 API Key + 搜索引擎 ID（cx，在 programmablesearchengine.google.com 创建）。免费额度 100 次/天。",
+    },
+    serpapi: {
+      label: "SerpApi API Key",
+      field: "serpapi_api_key",
+      keySet: settings.serpapiKeySet,
+      help: "SerpApi 转发 Google 结果，需在 serpapi.com 注册填 Key。",
+    },
+    serper: {
+      label: "Serper API Key",
+      field: "serper_api_key",
+      keySet: settings.serperKeySet,
+      help: "Serper 转发 Google 结果，需在 serper.dev 注册填 Key（新账号有免费额度）。",
+    },
+    exa: {
+      label: "Exa API Key",
+      field: "exa_api_key",
+      keySet: settings.exaKeySet,
+      help: "Exa 语义搜索，需在 exa.ai 注册填 Key。",
+    },
+  };
+  const extra = extraKeyed[backend];
+
+  const saveExtraKey = () => {
+    if (!extra) return;
+    setSavingExtraKey(true);
+    const patch: Partial<Settings> = { [extra.field]: extraKeyInput } as Partial<Settings>;
+    if (backend === "google") patch.google_search_cx = googleCXInput.trim();
+    api
+      .setSettings(patch)
+      .then((s) => {
+        onSettingsUpdated(s);
+        setExtraKeyInput("");
+        toast.success(t("settings.webSearchSaved"));
+      })
+      .catch((e) => toast.error(t("settings.saveFailedPrefix") + localizedError(e, t)))
+      .finally(() => setSavingExtraKey(false));
+  };
+
   const saveProxy = () => {
     setSavingProxy(true);
     api
@@ -416,6 +470,11 @@ export function WebSearchCard({
         brave_search_api_key: braveKeyInput,
         tavily_search_api_key: tavilyKeyInput,
         deepseek_search_api_key: deepSeekKeyInput,
+        google_search_api_key: backend === "google" ? extraKeyInput : "",
+        google_search_cx: googleCXInput.trim(),
+        serpapi_api_key: backend === "serpapi" ? extraKeyInput : "",
+        serper_api_key: backend === "serper" ? extraKeyInput : "",
+        exa_api_key: backend === "exa" ? extraKeyInput : "",
       })
       .then((r) => {
         if (r.ok) toast.success(t("settings.searchTestSucceeded", { backend: r.backend, count: r.count }));
@@ -478,9 +537,17 @@ export function WebSearchCard({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ddgs">{t("settings.duckDuckGo")}</SelectItem>
+                <SelectItem value="bing">Bing（免 Key）</SelectItem>
+                <SelectItem value="baidu">百度（免 Key）</SelectItem>
+                <SelectItem value="sogou">搜狗（免 Key）</SelectItem>
+                <SelectItem value="so360">360搜索（免 Key）</SelectItem>
                 <SelectItem value="brave-free">{t("settings.braveOption")}</SelectItem>
                 <SelectItem value="tavily">{t("settings.tavilyOption")}</SelectItem>
                 <SelectItem value="deepseek">{t("settings.deepSeekOption")}</SelectItem>
+                <SelectItem value="google">Google Custom Search（需 Key+cx）</SelectItem>
+                <SelectItem value="serpapi">SerpApi（需 Key）</SelectItem>
+                <SelectItem value="serper">Serper（需 Key）</SelectItem>
+                <SelectItem value="exa">Exa（需 Key）</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -584,6 +651,50 @@ export function WebSearchCard({
                 <p className="text-amber-500 text-xs">{t("settings.tavilyMissingKey")}</p>
               ) : null}
               <p className="text-muted-foreground text-xs">{t("settings.tavilySignup")}</p>
+            </div>
+          ) : null}
+
+          {extra ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/30 p-3">
+              <Label htmlFor="extra-search-key" className="font-medium text-sm">
+                {extra.label}
+                {extra.keySet ? (
+                  <span className="ml-2 font-normal text-emerald-500 text-xs">{t("settings.configured")}</span>
+                ) : null}
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="extra-search-key"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={extra.keySet ? t("settings.keyConfiguredPlaceholder") : extra.label}
+                  value={extraKeyInput}
+                  disabled={!loaded || savingExtraKey}
+                  onChange={(e) => setExtraKeyInput(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  onClick={saveExtraKey}
+                  disabled={
+                    !loaded ||
+                    savingExtraKey ||
+                    (extraKeyInput.trim() === "" && (backend !== "google" || googleCXInput.trim() === settings.googleCX))
+                  }
+                >
+                  {t("settings.save")}
+                </Button>
+              </div>
+              {backend === "google" ? (
+                <Input
+                  autoComplete="off"
+                  placeholder="搜索引擎 ID（cx）"
+                  value={googleCXInput}
+                  disabled={!loaded || savingExtraKey}
+                  onChange={(e) => setGoogleCXInput(e.target.value)}
+                />
+              ) : null}
+              {!extra.keySet ? <p className="text-amber-500 text-xs">未填 Key 时该来源不会启用。</p> : null}
+              <p className="text-muted-foreground text-xs">{extra.help}</p>
             </div>
           ) : null}
 

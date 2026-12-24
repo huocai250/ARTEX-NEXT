@@ -64,6 +64,11 @@ interface SettingsFormState {
   braveKeySet: boolean;
   tavilyKeySet: boolean;
   deepSeekKeySet: boolean;
+  googleKeySet: boolean;
+  googleCX: string;
+  serpapiKeySet: boolean;
+  serperKeySet: boolean;
+  exaKeySet: boolean;
   webSearchProxy: string;
   globalProxySummary: string;
   proxyPoolCount: number;
@@ -91,6 +96,11 @@ const DEFAULT_SETTINGS_STATE: SettingsFormState = {
   braveKeySet: false,
   tavilyKeySet: false,
   deepSeekKeySet: false,
+  googleKeySet: false,
+  googleCX: "",
+  serpapiKeySet: false,
+  serperKeySet: false,
+  exaKeySet: false,
   webSearchProxy: "",
   globalProxySummary: "",
   proxyPoolCount: 0,
@@ -119,6 +129,11 @@ function mapSettingsToState(s: Settings): SettingsFormState {
     braveKeySet: !!s.brave_key_set,
     tavilyKeySet: !!s.tavily_key_set,
     deepSeekKeySet: !!s.deepseek_search_key_set,
+    googleKeySet: !!s.google_search_key_set,
+    googleCX: s.google_search_cx ?? "",
+    serpapiKeySet: !!s.serpapi_key_set,
+    serperKeySet: !!s.serper_key_set,
+    exaKeySet: !!s.exa_key_set,
     webSearchProxy: s.web_search_proxy ?? "",
     globalProxySummary: s.global_proxy ?? "",
     proxyPoolCount: (s.proxy_pool ?? []).length,
@@ -368,6 +383,11 @@ export default function SystemSettingsPage() {
             braveKeySet: state.braveKeySet,
             tavilyKeySet: state.tavilyKeySet,
             deepSeekKeySet: state.deepSeekKeySet,
+            googleKeySet: state.googleKeySet,
+            googleCX: state.googleCX,
+            serpapiKeySet: state.serpapiKeySet,
+            serperKeySet: state.serperKeySet,
+            exaKeySet: state.exaKeySet,
             proxy: state.webSearchProxy,
           }}
           onSettingsUpdated={apply}

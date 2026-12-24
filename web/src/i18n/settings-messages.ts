@@ -860,8 +860,8 @@ export const settingsMessages = {
     "This is the master switch and provider configuration for web search. Once enabled, you can turn on web_search in each Agent’s settings. It returns titles, links and summaries; WebFetch retrieves page content. Web search is independent of traffic capture and does not use the capture proxy.",
   ],
   "settings.searchProviderHelp": [
-    "来源可选 DuckDuckGo（ddgs）（无需 Key）、Brave（免费版）（需填写 Brave API Key）、Tavily（需填写 Tavily API Key）或 DeepSeek（需单独配置 Search API Key）。总开关关闭时，各 Agent 的网络搜索开关不可用。",
-    "Choose DuckDuckGo (ddgs, no key required), Brave (free tier, Brave API key required), Tavily (Tavily API key required), or DeepSeek (a separate Search API key is required). When the master switch is off, web search is unavailable to all Agents.",
+    "免 Key 来源：DuckDuckGo、Bing、百度、搜狗、360搜索（公开结果页解析，可能被限流/验证码拦截，可配出口代理）。需 Key 来源：Brave、Tavily、DeepSeek、Google Custom Search（Key+搜索引擎 ID）、SerpApi、Serper、Exa。总开关关闭时，各 Agent 的网络搜索开关不可用。",
+    "No-key sources: DuckDuckGo, Bing, Baidu, Sogou, 360 Search (public result pages; may be rate-limited or captcha-blocked — use the outbound proxy if needed). Key sources: Brave, Tavily, DeepSeek, Google Custom Search (key + search engine ID), SerpApi, Serper, Exa. When the master switch is off, web search is unavailable to all Agents.",
   ],
   "settings.updateNetworkLoadFailed": [
     "读取更新网络设置失败：{{message}}",

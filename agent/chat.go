@@ -182,7 +182,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		Provider:        c.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(ws)...),
+		Tools:           append(tools, webSearchTools(ws)...),
 		DeferredTools:   def.Deferred,
 		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
@@ -191,7 +191,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  c.proxyCACert,
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:    ws.Enabled && ws.Backend != "deepseek",
+		EnableWebSearch:    normaWebSearchEnabled(ws),
 		WebSearchBackend:   ws.Backend,
 		BraveSearchAPIKey:  ws.BraveKey,
 		TavilySearchAPIKey: ws.TavilyKey,

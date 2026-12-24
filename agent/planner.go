@@ -452,7 +452,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		Provider:        p.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(p.webSearch)...),
+		Tools:           append(tools, webSearchTools(p.webSearch)...),
 		DeferredTools:   def.Deferred,
 		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
@@ -462,7 +462,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		WebFetchCACert:  p.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:    p.webSearch.Enabled && p.webSearch.Backend != "deepseek",
+		EnableWebSearch:    normaWebSearchEnabled(p.webSearch),
 		WebSearchBackend:   p.webSearch.Backend,
 		BraveSearchAPIKey:  p.webSearch.BraveKey,
 		TavilySearchAPIKey: p.webSearch.TavilyKey,
