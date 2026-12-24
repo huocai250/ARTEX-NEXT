@@ -285,7 +285,7 @@ export interface LlmTestResult {
   error?: string;
 }
 
-const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const ENV_NAME_RE = /^([A-Z][A-Z0-9_]*|env:[A-Z][A-Z0-9_]*|keyring:[A-Za-z0-9][A-Za-z0-9._-]*|profile:\d+)$/; // profile:<id>=模型接入同步引用
 // 发送前清洗：环境变量名字段不合规一律清空，杜绝明文 Key 被误传/误存。
 export function sanitizeLlmConfig(s: LlmConfig): LlmConfig {
   // 后端返回可能缺字段（旧版本/空配置），运行时按数组兜底。

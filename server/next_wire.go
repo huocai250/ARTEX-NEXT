@@ -203,7 +203,11 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	llmAdmin := &next.LLMAdminAPI{
 		Stack: stack, Store: configStore, Usage: usage, Logger: logger,
 		Fallback: fallback, OnChange: applyStack,
+		OnSave: s.syncProfilesFromNext, // 管理中心→模型接入回写
 	}
+	s.nextLLMAdmin = llmAdmin
+	s.installProfileKeyResolver() // profile:<id> Key 引用解析
+	s.syncNextLLMFromProfiles()   // 启动即镜像模型接入（统一数据源）
 
 	unified := next.NewUnifiedTasks(tasks)
 	if store != nil {

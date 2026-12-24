@@ -79,7 +79,7 @@ func canonicalSecretRef(ref string) string {
 	switch {
 	case ref == "":
 		return ""
-	case strings.HasPrefix(ref, "env:"), strings.HasPrefix(ref, "keyring:"):
+	case strings.HasPrefix(ref, "env:"), strings.HasPrefix(ref, "keyring:"), strings.HasPrefix(ref, "profile:"):
 		return ref
 	default:
 		return "env:" + ref
@@ -92,7 +92,17 @@ func validSecretRef(ref string) bool {
 	if c == "" {
 		return false
 	}
-	name := strings.TrimPrefix(strings.TrimPrefix(c, "env:"), "keyring:")
+	name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(c, "env:"), "keyring:"), "profile:")
+	if strings.HasPrefix(c, "profile:") {
+		// profile:<id> 引用系统「模型接入」llm_profiles 的 Key（统一数据源，
+		// Key 只存一份在 llm_profiles，NEXT 配置只存引用）。
+		for _, r := range name {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return name != ""
+	}
 	if strings.HasPrefix(c, "keyring:") {
 		return secretAccountPattern.MatchString(name)
 	}

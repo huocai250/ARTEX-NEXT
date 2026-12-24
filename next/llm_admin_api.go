@@ -48,6 +48,9 @@ type LLMAdminAPI struct {
 	Fallback Client // 旧 llmpool 兜底，重建时保留
 	// OnChange 配置保存并重建成功后回调（server 更新各 Agent 的 Client）。
 	OnChange func(*LLMStack)
+	// OnSave 用户经管理中心保存配置后回调（server 双向同步回模型接入）。
+	// 程序化 ReplaceConfig 不触发，避免同步回环。
+	OnSave func(LLMConfig)
 }
 
 func (api *LLMAdminAPI) CurrentStack() *LLMStack {
@@ -106,6 +109,9 @@ func (api *LLMAdminAPI) putConfig(w http.ResponseWriter, r *http.Request) {
 	api.mu.Unlock()
 	if api.OnChange != nil {
 		api.OnChange(stack)
+	}
+	if api.OnSave != nil {
+		api.OnSave(cfg)
 	}
 	if api.Logger != nil {
 		api.Logger.WithCategory(LogSystem).Info(r.Context(), "llm config updated",
@@ -352,4 +358,28 @@ func applyGatewayOverride(cfg LLMConfig, prov ProviderEntry, model ModelEntry) (
 		return prov, gwName
 	}
 	return prov, gwName
+}
+
+// ReplaceConfig 程序化替换配置（模型接入→NEXT 同步用）：校验、重建、
+// 落库、热替换并回调 OnChange；不触发 OnSave，避免双向同步回环。
+func (api *LLMAdminAPI) ReplaceConfig(ctx context.Context, cfg LLMConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	stack, err := BuildLLMStack(cfg, api.Usage, api.Logger, api.Fallback)
+	if err != nil {
+		return err
+	}
+	if api.Store != nil {
+		if err := api.Store.SaveLLMConfig(ctx, cfg); err != nil {
+			return err
+		}
+	}
+	api.mu.Lock()
+	api.Stack = stack
+	api.mu.Unlock()
+	if api.OnChange != nil {
+		api.OnChange(stack)
+	}
+	return nil
 }

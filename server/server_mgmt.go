@@ -1864,6 +1864,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// the active profile too: the global fallback and explicit task chains must
 	// repopulate the same provider-cache entry and therefore share one limiter.
 	s.invalidateProfileAgents()
+	s.syncNextLLMFromProfiles() // 模型接入→NEXT 管理中心镜像
 	// Hot-apply. Not just when the ACTIVE profile changed: with failover on, any
 	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
 	// engine's provider has to be rebuilt either way.
@@ -1931,6 +1932,7 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	// Cache invalidation also removed the active profile's shared provider entry.
 	// Reapply after task-state sync so the wake-up observes the post-delete chain.
 	s.reapplyActiveProfile()
+	s.syncNextLLMFromProfiles()
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -1980,6 +1982,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
 	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
+	s.syncNextLLMFromProfiles() // 激活切换同步 NEXT 默认模型
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

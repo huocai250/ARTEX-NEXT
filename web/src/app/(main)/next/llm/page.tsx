@@ -23,7 +23,7 @@ import {
   sanitizeLlmConfig,
 } from "@/lib/next-api";
 
-const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+const ENV_NAME_RE = /^([A-Z][A-Z0-9_]*|env:[A-Z][A-Z0-9_]*|keyring:[A-Za-z0-9][A-Za-z0-9._-]*|profile:\d+)$/; // profile:<id>=模型接入同步引用
 const CAPABILITIES = ["chat", "tools", "vision", "json-mode", "streaming", "reasoning"] as const;
 // 第十二轮 H3：Agent 分配全 8 项（与后端默认分配一致）+ default。
 const AGENTS = [

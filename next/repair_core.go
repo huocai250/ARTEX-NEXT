@@ -60,7 +60,11 @@ func (s KeyringSecretStore) Get(ctx context.Context, name string) (string, error
 	return OSKeyring{}.Get(ctx, name)
 }
 
-// ResolveSecretRef 解析 env:NAME / keyring:NAME / 裸环境变量名。
+// ProfileKeyResolver 解析 profile:<id> 引用（系统模型接入 llm_profiles 的
+// Key），由 server 在接线时注入；未注入时 profile: 引用解析为空。
+var ProfileKeyResolver func(ctx context.Context, profileID string) (string, error)
+
+// ResolveSecretRef 解析 env:NAME / keyring:NAME / profile:<id> / 裸环境变量名。
 // keyring 为空时用 OS 系统密钥库默认实现。
 func ResolveSecretRef(ctx context.Context, ref string, keyring SecretStore) (string, error) {
 	ref = strings.TrimSpace(ref)
@@ -70,6 +74,11 @@ func ResolveSecretRef(ctx context.Context, ref string, keyring SecretStore) (str
 			keyring = DefaultSecretStore()
 		}
 		return keyring.Get(ctx, strings.TrimPrefix(ref, "keyring:"))
+	case strings.HasPrefix(ref, "profile:"):
+		if ProfileKeyResolver == nil {
+			return "", fmt.Errorf("next: profile 密钥引用未接线")
+		}
+		return ProfileKeyResolver(ctx, strings.TrimPrefix(ref, "profile:"))
 	case strings.HasPrefix(ref, "env:"):
 		return EnvSecretStore{}.Get(ctx, strings.TrimPrefix(ref, "env:"))
 	default:

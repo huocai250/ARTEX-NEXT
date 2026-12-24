@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/intercept/jev"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/artex/next"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
@@ -125,6 +126,7 @@ type Server struct {
 	// (saving an unrelated profile, flipping a setting) must not erase what we
 	// learned about which backends are out of credit / rate-limited.
 	llmHealth *llmpool.Registry
+	nextLLMAdmin *next.LLMAdminAPI // NEXT LLM 管理中心（与模型接入双向同步）
 
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
 	// planner, workers, and the main agent. Bundles are stable; their runtime reads
