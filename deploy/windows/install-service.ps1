@@ -1,4 +1,4 @@
-# ARTEX NEXT Windows 服务脚本（作者：火柴(huocai250)，AGPL-3.0）
+﻿# ARTEX NEXT Windows 服务脚本（作者：火柴(huocai250)，AGPL-3.0）
 # 用法（管理员 PowerShell）：powershell deploy\windows\install-service.ps1 <install|uninstall|start|stop|status>
 # Go 二进制本身不实现 Windows 服务协议：优先用 NSSM 包装为真服务；
 # 无 NSSM 时退回开机计划任务（SYSTEM 身份跑 start.bat 守护循环），不假装是服务。

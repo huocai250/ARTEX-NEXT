@@ -1,4 +1,4 @@
-# ARTEX NEXT Windows 构建矩阵（作者：火柴(huocai250)，AGPL-3.0）
+﻿# ARTEX NEXT Windows 构建矩阵（作者：火柴(huocai250)，AGPL-3.0）
 # 先构建前端并同步 server/webui/dist，再以 -tags embedui 交叉编译全部目标
 # （二进制内嵌前端，打开不 404）。用法：powershell deploy\build-matrix.ps1 [-SkipFrontend]
 param([switch]$SkipFrontend, [string]$Out = "dist")

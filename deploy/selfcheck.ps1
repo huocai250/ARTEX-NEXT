@@ -1,4 +1,4 @@
-# ARTEX NEXT 一键自检（作者：火柴(huocai250)，AGPL-3.0）
+﻿# ARTEX NEXT 一键自检（作者：火柴(huocai250)，AGPL-3.0）
 # 用法：powershell deploy\selfcheck.ps1 [-Port 8787]
 param([int]$Port = 8787)
 $ErrorActionPreference = "Continue"

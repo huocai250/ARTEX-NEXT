@@ -1,4 +1,4 @@
-# ARTEX NEXT 原生部署生命周期脚本 Windows（作者：火柴(huocai250)，AGPL-3.0）
+﻿# ARTEX NEXT 原生部署生命周期脚本 Windows（作者：火柴(huocai250)，AGPL-3.0）
 # 用法：powershell deploy\artex-next.ps1 <install|start|stop|restart|status|update|uninstall|env-check> [-Purge]
 param(
   [Parameter(Position = 0)][string]$Action = "status",
