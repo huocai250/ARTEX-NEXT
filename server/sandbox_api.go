@@ -42,6 +42,26 @@ func (s *Server) initSandbox() {
 			}
 		}
 	}
+	// 无 Docker（如 Windows 本地 exe 未装/未开 Docker Desktop）时自动降级本地
+	// 进程运行，不让 browser MCP 等工具发现报原始 docker.sock 错误。
+	// ARTEX_SANDBOX_REQUIRE_DOCKER=true 时保持 fail-closed 不降级。
+	if mgr.Enabled() && !strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_REQUIRE_DOCKER")), "true") {
+		var pingErr error
+		for attempt := 1; attempt <= 3; attempt++ {
+			pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			pingErr = mgr.PingDocker(pctx)
+			cancel()
+			if pingErr == nil {
+				break
+			}
+			if attempt < 3 {
+				time.Sleep(time.Second)
+			}
+		}
+		if pingErr != nil && mgr.DegradeToLocal() {
+			log.Printf("[sandbox] 未检测到可用 Docker，已降级为本地进程运行（browser 等 MCP 直接在本机启动；装好并启动 Docker 后重启即可恢复容器隔离）")
+		}
+	}
 	sandbox.SetDefault(mgr)
 	// Build merged system + MITM CA bundle so sandbox containers trust the recording
 	// proxy at the system CA store level (/etc/ssl/certs/ca-certificates.crt) without root.

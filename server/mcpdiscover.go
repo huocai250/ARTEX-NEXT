@@ -126,7 +126,18 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 		}
 	}
 	cl, err := connectMCP(ctx, m, workDir)
+	if err != nil && sandbox.IsDockerUnavailableError(err) {
+		// Docker 中途不可用（如 Windows 未开 Docker Desktop）：降级本地进程重试一次，
+		// 不把原始 docker.sock 错误抛给界面。
+		if mgr := sandbox.Default(); mgr != nil && mgr.DegradeToLocal() {
+			log.Printf("[mcp] %s 沙箱 Docker 不可用，已降级本地进程重试工具发现", m.Name)
+		}
+		cl, err = connectMCP(ctx, m, s.m.dir)
+	}
 	if err != nil {
+		if sandbox.IsDockerUnavailableError(err) {
+			return fmt.Errorf("Docker 不可用且本地进程启动失败，请确认本机已安装 Node.js/npx 后重试（browser MCP 需要 npx @playwright/mcp）")
+		}
 		return err
 	}
 	defer cl.Close()

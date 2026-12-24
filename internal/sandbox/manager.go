@@ -113,6 +113,58 @@ func (m *Manager) Enabled() bool {
 	return m.cfg.Mode == ModeDocker && m.docker != nil
 }
 
+// PingDocker checks Docker daemon reachability. Local mode returns nil.
+func (m *Manager) PingDocker(ctx context.Context) error {
+	if m == nil || !m.Enabled() {
+		return nil
+	}
+	m.mu.RLock()
+	dc := m.docker
+	m.mu.RUnlock()
+	if dc == nil {
+		return fmt.Errorf("docker client unavailable")
+	}
+	return dc.Ping(ctx)
+}
+
+// DegradeToLocal switches a Docker-mode manager to local execution (no Docker
+// daemon, e.g. Windows exe without Docker Desktop). Returns true if it switched.
+// Callers log a friendly notice; tool/MCP processes then run on the host.
+func (m *Manager) DegradeToLocal() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode != ModeDocker {
+		return false
+	}
+	m.cfg.Mode = ModeLocal
+	m.docker = nil
+	return true
+}
+
+// IsDockerUnavailableError reports whether err looks like a missing/dead Docker
+// daemon (socket absent, connection refused, dead network) rather than a real
+// sandbox operation failure.
+func IsDockerUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, pat := range []string{
+		"docker.sock", "dead network", "connection refused",
+		"no such file or directory", "cannot connect to the docker daemon",
+		"docker daemon is not running", "inspect sandbox container",
+		"docker ping failed", "dial unix", "dial tcp",
+	} {
+		if strings.Contains(s, pat) {
+			return true
+		}
+	}
+	return false
+}
+
 // Config returns a copy of the current sandbox configuration.
 func (m *Manager) Config() Config {
 	if m == nil {

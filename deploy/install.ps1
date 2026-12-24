@@ -199,6 +199,8 @@ function Install-Local {
   Ask-LlmKeys
   $port = Ask-Port
   Env-Set "ARTEX_PORT" "$port"
+  # 本地 exe 无 Docker 沙箱：写 local，避免 browser MCP 报 docker.sock 错误
+  Env-Set "ARTEX_SANDBOX_MODE" "local"
   Write-Host "[ok] 配置已写入 .env"
 
   if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "未检测到 Go，请先安装 Go（>=1.26）：https://go.dev/dl/" }

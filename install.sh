@@ -149,6 +149,9 @@ install_local(){
 }
 JSON
   ok_l "已生成 config.json" "Generated config.json"
+  # 本地运行无 Docker 沙箱：写 local，避免 browser MCP 报 docker.sock 错误
+  [ -f .env ] || cp .env.example .env
+  env_set ARTEX_SANDBOX_MODE local .env
 
   command -v go >/dev/null 2>&1 || die_l "未检测到 Go，请先安装 Go（>=1.26）：https://go.dev/dl/" \
                                          "Go not found; please install Go (>=1.26): https://go.dev/dl/"
