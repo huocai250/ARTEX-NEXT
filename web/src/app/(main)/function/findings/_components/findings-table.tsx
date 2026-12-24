@@ -231,6 +231,13 @@ export function FindingsTable({
         </TableHeader>
       ) : null}
       <TableBody>
+        {rows.length === 0 ? (
+          <TableRow>
+            <TableCell colSpan={9} className="py-10 text-center text-muted-foreground text-sm">
+              {ui("screen.367839ef9f8c2f") === "严重程度" ? "暂无发现（无数据或加载失败，请刷新重试）" : "No findings yet"}
+            </TableCell>
+          </TableRow>
+        ) : null}
         {rows.map((row) => {
           if (row.case) return <FindingFolderTableRows key={`case:${row.case.id}`} row={row} shared={shared} />;
           const f = row.finding;

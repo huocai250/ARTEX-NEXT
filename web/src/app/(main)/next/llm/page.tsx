@@ -132,6 +132,7 @@ export default function Page() {
 
   // 保存到后端：只有服务端确认后才更新本地状态；失败保留原状态并明确提示。
   async function persist(next: LlmConfig, note?: string): Promise<boolean> {
+    if (!loaded) return false; // 配置未加载完成禁止保存，防空配置覆盖后端
     setSaving(true);
     setMsg("");
     setMsgFailed(false);

@@ -454,6 +454,8 @@ export default function SkillsPage() {
       setDirty(false);
       return;
     }
+    setFileContent(""); // 切文件先清空，防旧内容覆盖新文件
+    setDirty(false);
     setFileLoading(true);
     api
       .readSkillFile(selected.skill, selected.path)
