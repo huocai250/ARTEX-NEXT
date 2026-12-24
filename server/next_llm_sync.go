@@ -83,7 +83,13 @@ func (s *Server) syncNextLLMFromProfiles() {
 	defer nextLLMSyncing.Store(false)
 
 	profiles, err := s.m.pg.ListProfiles()
-	if err != nil || len(profiles) == 0 {
+	if err != nil {
+		return
+	}
+	if len(profiles) == 0 {
+		// 无模型接入配置：已落库的出厂默认 deepseek（无真 Key）也清掉，
+		// 管理中心保持空，不显示用不了的默认条目。
+		s.stripDefaultSeedIfNoKey()
 		return
 	}
 	stack := s.nextLLMAdmin.CurrentStack()
@@ -302,4 +308,66 @@ func (s *Server) installProfileKeyResolver() {
 		}
 		return p.APIKey, nil
 	}
+}
+
+// stripDefaultSeedIfNoKey 无真 DEEPSEEK_API_KEY 时，从当前配置移除
+// 出厂默认 deepseek Provider/Gateway/模型及指向它的默认/分配，落库。
+func (s *Server) stripDefaultSeedIfNoKey() {
+	if next.EnvSecretConfigured("DEEPSEEK_API_KEY") {
+		return
+	}
+	stack := s.nextLLMAdmin.CurrentStack()
+	if stack == nil {
+		return
+	}
+	cfg := stack.Config
+	hasSeed := false
+	for _, p := range cfg.Providers {
+		if p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY" {
+			hasSeed = true
+		}
+	}
+	if !hasSeed {
+		return
+	}
+	providers := cfg.Providers[:0:0]
+	for _, p := range cfg.Providers {
+		if !(p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY") {
+			providers = append(providers, p)
+		}
+	}
+	gateways := cfg.Gateways[:0:0]
+	for _, g := range cfg.Gateways {
+		if g.Name != "deepseek-official" {
+			gateways = append(gateways, g)
+		}
+	}
+	models := cfg.Models[:0:0]
+	exists := map[string]bool{}
+	for _, m := range cfg.Models {
+		if m.Provider == "deepseek" && m.ID == "deepseek-v4.1-flash" {
+			continue
+		}
+		models = append(models, m)
+		exists[m.ID] = true
+	}
+	cfg.Providers, cfg.Gateways, cfg.Models = providers, gateways, models
+	if !exists[cfg.DefaultModel] {
+		cfg.DefaultModel = ""
+	}
+	if !exists[cfg.FallbackModel] {
+		cfg.FallbackModel = ""
+	}
+	assignments := cfg.Assignments[:0:0]
+	for _, a := range cfg.Assignments {
+		if exists[a.ModelID] {
+			assignments = append(assignments, a)
+		}
+	}
+	cfg.Assignments = assignments
+	if err := s.nextLLMAdmin.ReplaceConfig(context.Background(), cfg); err != nil {
+		log.Printf("[next] 清除默认 deepseek 条目失败: %v", err)
+		return
+	}
+	log.Printf("[next] 无模型接入配置且无 DEEPSEEK_API_KEY，已清除默认 deepseek 条目")
 }

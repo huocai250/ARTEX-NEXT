@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/mcphttp"
+	"github.com/Autumn-27/artex/next"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -108,6 +109,9 @@ func connectMCP(ctx context.Context, m *db.MCPServer, workDir string) (mcpClient
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
+	// 工具发现（启动预初始化/手动刷新/添加后发现）只列工具、不碰目标：
+	// 带发现标记放行门控，不要求先配授权范围；任务执行不带标记照常门控。
+	ctx = next.WithMCPDiscovery(ctx)
 	workDir := s.m.dir
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && m.Transport == "stdio" {
 		if _, hasTarget := sandbox.TargetFrom(ctx); !hasTarget {

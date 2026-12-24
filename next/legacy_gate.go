@@ -523,6 +523,20 @@ func SubmitLegacyCritical(ctx context.Context, approvals *ApprovalManager, kind,
 
 type legacyScopeKey struct{}
 
+type mcpDiscoveryKey struct{}
+
+// WithMCPDiscovery 标记 MCP 工具发现（tools/list 预初始化/手动刷新）：
+// 管理员配置面的本地进程启动，只列工具不导航目标，无任务 Scope 也放行；
+// 真正执行任务时不带此标记，仍按任务 Scope 门控。
+func WithMCPDiscovery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mcpDiscoveryKey{}, true)
+}
+
+func mcpDiscoveryFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(mcpDiscoveryKey{}).(bool)
+	return v
+}
+
 // WithLegacyScope 把任务级授权范围挂到 ctx（旧任务执行时注入，
 // 优先于全局 ScopeFromEnv）。
 func WithLegacyScope(ctx context.Context, scope Scope) context.Context {
@@ -709,6 +723,15 @@ func (g *LegacyGate) scopeFor(ctx context.Context) Scope {
 var mcpProxyArgPat = regexp.MustCompile(`--proxy-server(?:=|\s+)\S+`)
 
 func (g *LegacyGate) Check(ctx context.Context, kind, detail string) error {
+	if kind == "mcp" && mcpDiscoveryFrom(ctx) {
+		if EmergencyStopStatus("global") {
+			return fmt.Errorf("%w: %s", ErrEmergencyStop, kind)
+		}
+		if g.Logger != nil {
+			g.Logger.WithCategory(LogAudit).Info(ctx, "legacy gate pass (mcp discovery)", "kind", kind)
+		}
+		return nil
+	}
 	if kind == "mcp" {
 		detail = mcpProxyArgPat.ReplaceAllString(detail, "--proxy-server <infra>")
 	}

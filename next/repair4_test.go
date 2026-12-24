@@ -522,7 +522,12 @@ func (f *fakeSecretStore) Delete(_ context.Context, name string) error {
 
 // 中低: 预算任务/项目 + 路由成本速度。
 func TestRepair4BudgetAndRouting(t *testing.T) {
-	cfg := DefaultLLMConfig(func(string) string { return "" })
+	cfg := DefaultLLMConfig(func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "sk-test-real-key-123456"
+		}
+		return ""
+	})
 	cfg.ProjectBudgets = map[string]BudgetEntry{"proj1": {MaxTokens: 10}}
 	cfg.Assignments = []AssignmentEntry{{AgentKind: "advisor", ModelID: cfg.DefaultModel,
 		BudgetTokens: 100000}}

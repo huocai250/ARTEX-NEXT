@@ -47,3 +47,42 @@ func TestEgressAddAllowHostsRuntime(t *testing.T) {
 		t.Fatalf("duplicate added=%d want 0", n)
 	}
 }
+
+// 手动刷新工具列表（发现标记）：命令形态再怪（Windows 路径/代理参数）
+// 也放行；不带标记的任务执行仍须 Scope。
+func TestMCPDiscoveryRefreshNoScope(t *testing.T) {
+	g := &LegacyGate{}
+	detail := `browser C:\Program Files\nodejs\npx.cmd -y @playwright/mcp --headless --proxy-server http://127.0.0.1:8788 --proxy-bypass <-loopback>`
+	if err := g.Check(WithMCPDiscovery(context.Background()), "mcp", detail); err != nil {
+		t.Fatalf("manual refresh discovery should pass without scope: %v", err)
+	}
+	if err := g.Check(context.Background(), "mcp", detail+" https://evil.example.com/"); err == nil {
+		t.Fatal("task execution without scope must still be rejected")
+	}
+}
+
+// 无真 Key 时默认配置为空，不生成 deepseek/deepseek-official。
+func TestDefaultLLMConfigNoKeyEmpty(t *testing.T) {
+	for _, env := range []map[string]string{
+		{},
+		{"DEEPSEEK_API_KEY": "sk-your-api-key"},
+		{"DEEPSEEK_API_KEY": "DEEPSEEK_API_KEY"},
+	} {
+		cfg := DefaultLLMConfig(func(k string) string { return env[k] })
+		if len(cfg.Providers) != 0 || len(cfg.Gateways) != 0 || len(cfg.Models) != 0 || cfg.DefaultModel != "" {
+			t.Fatalf("no-key default must be empty: %+v", cfg)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("empty default must validate: %v", err)
+		}
+	}
+	cfg := DefaultLLMConfig(func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "sk-test-real-key-123456"
+		}
+		return ""
+	})
+	if len(cfg.Providers) != 1 || cfg.Providers[0].Name != "deepseek" {
+		t.Fatalf("real key should seed deepseek: %+v", cfg.Providers)
+	}
+}

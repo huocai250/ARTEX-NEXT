@@ -372,7 +372,12 @@ func TestRepair12H2Provider(t *testing.T) {
 // H3：custom/ollama/azure 进 LLM 配置校验与构建；
 // Agent 分配默认全 8 项。
 func TestRepair12H3LLMConfig(t *testing.T) {
-	cfg := DefaultLLMConfig(func(string) string { return "" })
+	cfg := DefaultLLMConfig(func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "sk-test-real-key-123456"
+		}
+		return ""
+	})
 	if len(cfg.Assignments) != 8 {
 		t.Fatalf("默认 Agent 分配应 8 项: %d", len(cfg.Assignments))
 	}

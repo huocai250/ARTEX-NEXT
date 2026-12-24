@@ -16,7 +16,12 @@ import (
 
 // 1/2/5: 默认 DeepSeek 配置、Key 只存变量名、价格非 0、Assignment 路由。
 func TestDefaultLLMConfigAndStack(t *testing.T) {
-	cfg := DefaultLLMConfig(func(string) string { return "" })
+	cfg := DefaultLLMConfig(func(k string) string {
+		if k == "DEEPSEEK_API_KEY" {
+			return "sk-test-real-key-123456"
+		}
+		return ""
+	})
 	if cfg.DefaultModel != "deepseek-v4.1-flash" {
 		t.Fatalf("默认模型应 DeepSeek V4.1 Flash: %s", cfg.DefaultModel)
 	}

@@ -108,9 +108,10 @@ type LLMConfig struct {
 	FailoverEnabled bool                   `json:"failover_enabled,omitempty"` // 开启时分配 Fallbacks 含 FallbackModel
 }
 
-// DefaultLLMConfig 默认配置：主力 DeepSeek V4.1 Flash（只是默认配置，
-// 可经环境变量或管理中心自由更换供应商/网关/模型，V4.0 第八章）。
-// 价格为估算占位（PriceEstimated=true），部署方应在管理中心按实际账单修正。
+// DefaultLLMConfig 默认配置：仅当 Key 环境变量里有真实（非占位符）
+// Key 时才生成 DeepSeek V4.1 Flash 默认条目；无 Key（清库/全新安装、
+// 也没在模型接入里配）返回空配置，管理中心不显示用不了的默认
+// deepseek/deepseek-official。价格为估算占位（PriceEstimated=true）。
 func DefaultLLMConfig(getenv func(string) string) LLMConfig {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -126,6 +127,9 @@ func DefaultLLMConfig(getenv func(string) string) LLMConfig {
 	keyEnv := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_API_KEY_ENV"))
 	if keyEnv == "" {
 		keyEnv = "DEEPSEEK_API_KEY"
+	}
+	if v := strings.TrimSpace(getenv(keyEnv)); v == keyEnv || IsPlaceholderSecretValue(v) {
+		return LLMConfig{Providers: []ProviderEntry{}, Gateways: []GatewayEntry{}, Models: []ModelEntry{}}
 	}
 	kind := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_KIND"))
 	if kind == "" {
