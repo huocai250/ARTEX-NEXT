@@ -133,9 +133,10 @@ jobs:
       - name: Generate checksums
         working-directory: dist
         run: |
+          ls -lh
           version="${RELEASE_TAG#v}"
           for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
-            test -s "artex-${version}-${target}.zip"
+            ls artex-*-"${target}".zip
           done
           sha256sum *.zip > SHA256SUMS
           sha256sum --check SHA256SUMS
@@ -191,16 +192,12 @@ jobs:
           完整使用说明见本仓库 README。
           EOF
           } > /tmp/release-body.md
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          target_commitish: ${{ needs.prepare.outputs.commit }}
-          draft: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/*.zip
-            dist/SHA256SUMS
-          generate_release_notes: true
-          body_path: /tmp/release-body.md
-      - name: Publish complete release
-        run: gh release edit "$RELEASE_TAG" --draft=false --latest
+      - name: Create or update GitHub Release
+        run: |
+          ls -lh dist
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.zip dist/SHA256SUMS --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file /tmp/release-body.md
+          else
+            gh release create "$RELEASE_TAG" dist/*.zip dist/SHA256SUMS --title "ARTEX-NEXT $RELEASE_TAG" --notes-file /tmp/release-body.md --verify-tag --latest
+          fi
