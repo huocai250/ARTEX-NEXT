@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -328,28 +327,12 @@ func (s *Server) proxyReconnectSuccess() {
 	s.proxyReconnectSuccessWithGuards(s.snapshotProxyReconnectGuards(false), nil)
 }
 
-func (s *Server) proxyReconnectSuccessFor(taskID string, generation uint64, attempt int) {
-	s.proxyReconnectSuccessWithGuards(map[string]proxyReconnectGuard{
-		taskID: {generation: generation, attempt: attempt, checkAttempt: true},
-	}, nil)
-}
-
 // proxyReconnectSuccessWithHook is kept small and private so tests can
 // deterministically place a competing pause immediately after admission has
 // released concMu. Production callers use proxyReconnectSuccess without a
 // hook.
 func (s *Server) proxyReconnectSuccessWithHook(afterAdmission func()) {
 	s.proxyReconnectSuccessWithGuards(s.snapshotProxyReconnectGuards(false), afterAdmission)
-}
-
-func (s *Server) proxyReconnectSuccessWithGuard(expectedID string, expectedGeneration uint64, expectedAttempt int, afterAdmission func()) {
-	guards := s.snapshotProxyReconnectGuards(false)
-	if expectedID != "" {
-		guards = map[string]proxyReconnectGuard{
-			expectedID: {generation: expectedGeneration, attempt: expectedAttempt, checkAttempt: true},
-		}
-	}
-	s.proxyReconnectSuccessWithGuards(guards, afterAdmission)
 }
 
 func (s *Server) proxyReconnectSuccessWithGuards(guards map[string]proxyReconnectGuard, afterAdmission func()) {
@@ -415,30 +398,6 @@ func (s *Server) proxyReconnectSuccessWithGuards(guards map[string]proxyReconnec
 			v.ReconnectLastError = ""
 		})
 	}
-}
-
-func (s *Server) testTaskProxy(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	t, ok := s.m.Task(id)
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	proxy := strings.TrimSpace(s.m.GlobalProxy())
-	guards := s.snapshotProxyReconnectGuardsWithExhausted(false, true)
-	if proxy == "" {
-		writeJSON(w, 200, map[string]any{"ok": true, "direct": true})
-		s.proxyReconnectSuccessWithGuards(guards, nil)
-		return
-	}
-	res := s.runProxyProbe(r.Context(), proxy, "", s.m.egressProbes(), 10*time.Second)
-	if res.OK {
-		s.proxyReconnectSuccessWithGuards(guards, nil)
-	}
-	if !res.OK && res.Error == "" {
-		res.Error = "代理探测失败"
-	}
-	writeJSON(w, 200, map[string]any{"ok": res.OK, "error": res.Error, "task_id": t.ID})
 }
 
 func (s *Server) setProxyReconnectSettings(max, interval *int) error {

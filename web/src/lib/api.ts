@@ -5,7 +5,7 @@
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
-import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
+import { mockTaskFileURL } from "@/lib/mock/task-files";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -250,7 +250,10 @@ export class ApiError extends Error {
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  if (MOCK) {
+    const { mockHandle } = await import("@/lib/mock/handler");
+    return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  }
   const token = getToken();
   const r = await apiFetch(`/api${path}`, {
     ...init,

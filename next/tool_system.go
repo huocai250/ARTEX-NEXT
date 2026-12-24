@@ -665,11 +665,6 @@ func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d T
 	return finish("ok", nil)
 }
 
-func (s *ToolSystem) capOutput(raw string) string {
-	out, _, _ := s.capOutputReport(raw)
-	return out
-}
-
 // effectiveMaxOutput 实际保留上限：显式字段优先，未设
 // （<=0，结构体字面构造）读 env/默认，不再无上限。
 func (s *ToolSystem) effectiveMaxOutput() int {

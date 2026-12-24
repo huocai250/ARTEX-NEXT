@@ -3,7 +3,12 @@
 import * as React from "react";
 
 import { Card, CardContent } from "@/components/ui/card";
-import { ExplorationGraph } from "@/components/exploration-graph";
+import dynamic from "next/dynamic";
+
+const ExplorationGraph = dynamic(
+  () => import("@/components/exploration-graph").then((m) => m.ExplorationGraph),
+  { ssr: false },
+);
 import { api } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";
 

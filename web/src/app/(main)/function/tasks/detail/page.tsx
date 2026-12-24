@@ -46,7 +46,12 @@ import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
-import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
+import dynamic from "next/dynamic";
+
+const CoverageGraphTab = dynamic(
+  () => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab),
+  { ssr: false },
+);
 import { FilesTab } from "./_tabs/files-tab";
 import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";

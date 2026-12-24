@@ -248,8 +248,6 @@ func (m *Manager) ProxyPoolSnapshot() ([]ProxyPoolEntry, string, []ProxySwitchLo
 	return entries, m.proxyPool.active, logs
 }
 
-func (m *Manager) ActiveProxy() string { return m.GlobalProxy() }
-
 func (m *Manager) proxyPoolEntries() []proxyPoolEntry {
 	if m.proxyPool == nil {
 		return nil

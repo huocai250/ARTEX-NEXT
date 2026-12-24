@@ -160,13 +160,6 @@ func (u *UnifiedTasks) Restore(mappings map[string]string) {
 	}
 }
 
-func (u *UnifiedTasks) NextID(legacyID string) (string, bool) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	id, ok := u.byOld[legacyID]
-	return id, ok
-}
-
 // --- 旧资产/findings 喂入与回写（#1 闭环） ---
 
 // LegacyAsset 旧 assets 表行（最小字段，server 层适配）。

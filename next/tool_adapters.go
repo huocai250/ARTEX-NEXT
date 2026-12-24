@@ -344,24 +344,6 @@ func serviceFingerprintAdapter(ctx context.Context, args map[string]any) (any, [
 	}, nil, nil
 }
 
-func assetImportAdapter(ctx context.Context, args map[string]any) (any, []any, error) {
-	return map[string]any{
-		"source": argString(args, "source"), "status": "ready",
-		"note": "资产经攻击面 API/共享上下文导入，本工具只做来源登记校验",
-	}, nil, nil
-}
-
-func reportGenerateAdapter(ctx context.Context, args map[string]any) (any, []any, error) {
-	format := argString(args, "format")
-	if format == "" {
-		format = "md"
-	}
-	return map[string]any{
-		"format": format, "status": "ready",
-		"note": "报告由 Report Agent 基于共享上下文生成（/api/next/report）",
-	}, nil, nil
-}
-
 // builtinAdapters 内置适配器表（高风险工具不在内，防假执行）。
 var builtinAdapters = map[string]ToolAdapter{
 	"dns_lookup":          dnsLookupAdapter,

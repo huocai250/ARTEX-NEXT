@@ -626,11 +626,6 @@ func WithMCPDiscovery(ctx context.Context) context.Context {
 	return context.WithValue(ctx, mcpDiscoveryKey{}, true)
 }
 
-func mcpDiscoveryFrom(ctx context.Context) bool {
-	v, _ := ctx.Value(mcpDiscoveryKey{}).(bool)
-	return v
-}
-
 // WithLegacyScope 把任务级授权范围挂到 ctx（旧任务执行时注入，
 // 优先于全局 ScopeFromEnv）。
 func WithLegacyScope(ctx context.Context, scope Scope) context.Context {

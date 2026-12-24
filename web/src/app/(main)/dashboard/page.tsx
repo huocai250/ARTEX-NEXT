@@ -18,12 +18,11 @@ import {
   TargetIcon,
   ZapIcon,
 } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import type { ChartConfig } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
@@ -49,7 +48,17 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { EnvironmentLifecycleRow } from "./_components/environment-lifecycle-row";
+import dynamic from "next/dynamic";
+
+const EnvironmentLifecycleRow = dynamic(
+  () => import("./_components/environment-lifecycle-row").then((m) => m.EnvironmentLifecycleRow),
+  { ssr: false },
+);
+
+const DailyTokenChart = dynamic(
+  () => import("./_components/daily-token-chart").then((m) => m.DailyTokenChart),
+  { ssr: false },
+);
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -205,24 +214,6 @@ export default function DashboardPage() {
 
   React.useEffect(() => {
     let alive = true;
-    const load = async () => {
-      try {
-        const next = await api.systemMetrics();
-        if (alive) setSystemMetrics(next);
-      } catch {
-        /* retry on the next interval */
-      }
-    };
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-  React.useEffect(() => {
-    let alive = true;
     let loading = false;
     const load = async (progressive: boolean) => {
       if (loading) return;
@@ -309,7 +300,7 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests] = await Promise.all([
+        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests, metrics] = await Promise.all([
           api.findings(),
           api.stats(),
           api.settings(),
@@ -318,6 +309,7 @@ export default function DashboardPage() {
           api.tokenStats(),
           api.conversationTokens(),
           api.activeFindingRetests().catch(() => [] as ActiveFindingRetest[]),
+          api.systemMetrics().catch(() => null),
         ]);
         if (!alive) return;
         setFindings(findings);
@@ -328,6 +320,7 @@ export default function DashboardPage() {
         setTokens(tokens.total ?? null);
         setConvTokens(conversationTokens);
         setActiveRetests(retests);
+        if (metrics) setSystemMetrics(metrics);
       } catch {
         // Preserve stale data and retry on the next interval.
       } finally {
@@ -957,46 +950,7 @@ export default function DashboardPage() {
                 {translate("overview.noData")}
               </div>
             ) : (
-              <ChartContainer config={dailyTrendConfig} className="h-[200px] w-full">
-                <BarChart data={dailyTokenData} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} maxBarSize={40}>
-                  <CartesianGrid vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    tickMargin={6}
-                    interval="preserveStartEnd"
-                  />
-                  <YAxis
-                    tickFormatter={(v) => fmtTokens(Number(v))}
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fontSize: 10 }}
-                    width={44}
-                  />
-                  <ChartTooltip
-                    cursor={false}
-                    content={
-                      <ChartTooltipContent
-                        indicator="line"
-                        formatter={(value, name) => (
-                          <div className="flex w-full items-center justify-between gap-4">
-                            <span>
-                              {(dailyTrendConfig as Record<string, { label: string }>)[String(name)]?.label ??
-                                String(name)}
-                            </span>
-                            <span className="font-mono font-semibold tabular-nums">{fmtTokens(Number(value))}</span>
-                          </div>
-                        )}
-                      />
-                    }
-                  />
-                  <Bar dataKey="input" stackId="1" fill="var(--color-input)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="output" stackId="1" fill="var(--color-output)" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="cacheRead" stackId="1" fill="var(--color-cacheRead)" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ChartContainer>
+              <DailyTokenChart data={dailyTokenData} config={dailyTrendConfig} />
             )}
           </div>
         </div>

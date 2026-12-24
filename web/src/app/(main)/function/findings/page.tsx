@@ -642,8 +642,10 @@ export default function FindingsPage() {
       }
     };
     refresh();
-    if (view === "asset") return;
-    const timer = setInterval(refresh, 5000);
+    const timer = setInterval(() => {
+      if (view !== "asset") refresh();
+      void refreshStatsRef.current();
+    }, 5000);
     return () => clearInterval(timer);
   }, [activeRetestFingerprint, loadFlat, loadGroup, preferencesHydrated, refreshGroups, view]);
 
@@ -680,14 +682,15 @@ export default function FindingsPage() {
   }, [statsQuery, statsFingerprint]);
 
   // Counts use the current filters and asset subtree, independently of pagination.
+  // Polling is merged into the main refresh timer above via refreshStatsRef.
+  const refreshStatsRef = React.useRef(refreshStats);
+  refreshStatsRef.current = refreshStats;
   React.useEffect(() => {
     if (!preferencesHydrated) return;
     void activeRetestFingerprint;
     void refreshStats();
-    const t = setInterval(() => void refreshStats(), 5000);
     return () => {
       statsRequest.current++;
-      clearInterval(t);
     };
   }, [preferencesHydrated, refreshStats, activeRetestFingerprint]);
 

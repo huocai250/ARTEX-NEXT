@@ -1,7 +1,12 @@
 "use client";
 import * as React from "react";
 
-import { ExplorationGraph } from "@/components/exploration-graph";
+import dynamic from "next/dynamic";
+
+const ExplorationGraph = dynamic(
+  () => import("@/components/exploration-graph").then((m) => m.ExplorationGraph),
+  { ssr: false },
+);
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";

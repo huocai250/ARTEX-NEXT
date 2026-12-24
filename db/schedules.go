@@ -372,27 +372,6 @@ ORDER BY s.id DESC LIMIT $3 OFFSET $4`, pat, q, limit, offset)
 	return out, total, nil
 }
 
-func (d *DB) ListEnabledTaskSchedules() ([]*TaskSchedule, error) {
-	rows, err := d.Query(`SELECT ` + scheduleCols + ` FROM task_schedules WHERE enabled ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*TaskSchedule{}
-	for rows.Next() {
-		s, err := scanSchedule(rows)
-		if err != nil {
-			return nil, err
-		}
-		s.TaskIDs, err = d.scheduleTaskIDs(s.ID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
 func (d *DB) scheduleTaskIDs(id int64) ([]int64, error) {
 	rows, err := d.Query(`SELECT task_id FROM task_schedule_tasks WHERE schedule_id=$1 ORDER BY task_id`, id)
 	if err != nil {
