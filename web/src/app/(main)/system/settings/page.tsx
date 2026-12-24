@@ -586,6 +586,7 @@ export default function SystemSettingsPage() {
           )}
         </main>
       </div>
+      <p className="text-muted-foreground text-xs">{t("next.footer")}</p>
     </div>
   );
 }

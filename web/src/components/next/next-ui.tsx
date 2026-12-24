@@ -28,7 +28,6 @@ export function PageShell({ title, desc, children }: { title: string; desc: stri
         </span>
       </div>
       {children}
-      <p className="text-muted-foreground text-xs">{ui("next.footer")}</p>
     </div>
   );
 }
