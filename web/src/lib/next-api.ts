@@ -552,7 +552,10 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
         ...prev, // 保留 capability_states/priority/max_output_tokens/price_estimated 等后端字段
         id: m.id,
         provider: providerName(m.providerId),
-        upstream_model: m.name.trim(),
+        // m.name 是显示名（如「magpie · group/never-stuck」），未改名时
+        // 保留后端 upstream_model，不能把显示名当上游模型名回写污染配置。
+        upstream_model:
+          prev.upstream_model && m.name.trim() === str(prev.name) ? prev.upstream_model : m.name.trim(),
         name: m.name.trim(),
         gateway: m.gatewayId ? gatewayName(m.gatewayId) : undefined,
         context_tokens: toInt(m.contextWindow),

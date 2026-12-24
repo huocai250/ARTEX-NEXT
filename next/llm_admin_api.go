@@ -51,6 +51,9 @@ type LLMAdminAPI struct {
 	// OnSave 用户经管理中心保存配置后回调（server 双向同步回模型接入）。
 	// 程序化 ReplaceConfig 不触发，避免同步回环。
 	OnSave func(LLMConfig)
+	// OnGet 读取配置前回调（server 先把模型接入激活状态镜像进来，
+	// 保证管理中心默认模型与模型接入激活配置一致，不显示旧状态）。
+	OnGet func()
 }
 
 func (api *LLMAdminAPI) CurrentStack() *LLMStack {
@@ -74,6 +77,9 @@ func (api *LLMAdminAPI) Register(mux *http.ServeMux) {
 }
 
 func (api *LLMAdminAPI) getConfig(w http.ResponseWriter, r *http.Request) {
+	if api.OnGet != nil {
+		api.OnGet() // 先同步模型接入激活状态，再返回，避免默认模型显示旧值
+	}
 	stack := api.CurrentStack()
 	if stack == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "LLM 未接线")

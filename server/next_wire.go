@@ -204,6 +204,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		Stack: stack, Store: configStore, Usage: usage, Logger: logger,
 		Fallback: fallback, OnChange: applyStack,
 		OnSave: s.syncProfilesFromNext, // 管理中心→模型接入回写
+		OnGet:  s.syncNextLLMFromProfiles, // 读配置前先镜像激活状态，默认模型不显示旧值
 	}
 	s.nextLLMAdmin = llmAdmin
 	s.installProfileKeyResolver() // profile:<id> Key 引用解析

@@ -6,7 +6,7 @@
 // API Key 只填环境变量名、绝不填/不回显明文（9.1）；连接测试调后端真实测试
 // （POST /api/next/llm/test，后端用环境变量中的 Key 请求 Provider）。
 // 保存以服务端返回为准，失败明确提示不假成功。文案走 i18n；用量 15s 轮询。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { InfoCard, PageShell, QueryState, useNextQuery } from "@/components/next/next-ui";
 import { Badge } from "@/components/ui/badge";
@@ -103,52 +103,84 @@ export default function Page() {
   const [testing, setTesting] = useState(false);
   const usage = useNextQuery(() => nextApi.usage());
 
+  const savingRef = useRef(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
   useEffect(() => {
     let alive = true;
-    nextApi
-      .llmConfig()
-      .then((config) => {
-        if (!alive) return;
-        const merged = sanitizeLlmConfig({ ...EMPTY_STATE, ...config });
-        // 全 8 项 Agent 分配补齐（后端未返回的项以空模型占位展示）。
-        merged.assignments = AGENTS.map(
-          (agent) =>
-            merged.assignments.find((a) => a.agent === agent) ?? {
-              agent,
-              modelId: "",
-              budgetTokens: "",
-            },
-        );
-        setState(merged);
-        setLoaded(true);
-      })
-      .catch((e: unknown) => {
-        if (alive) setLoadError(e instanceof Error ? e.message : String(e));
-      });
+    const load = (initial: boolean) => {
+      if (!initial && (savingRef.current || document.hidden)) return;
+      nextApi
+        .llmConfig()
+        .then((config) => {
+          if (!alive) return;
+          const merged = sanitizeLlmConfig({ ...EMPTY_STATE, ...config });
+          // 全 8 项 Agent 分配补齐（后端未返回的项以空模型占位展示）。
+          merged.assignments = AGENTS.map(
+            (agent) =>
+              merged.assignments.find((a) => a.agent === agent) ?? {
+                agent,
+                modelId: "",
+                budgetTokens: "",
+              },
+          );
+          // 无变化不替换状态，避免整表重渲染闪烁；有变化（如模型接入
+          // 切换了激活配置）才更新，默认模型随之同步。
+          if (JSON.stringify(merged) !== JSON.stringify(stateRef.current)) setState(merged);
+          setLoaded(true);
+          setLoadError("");
+        })
+        .catch((e: unknown) => {
+          if (alive && initial) setLoadError(e instanceof Error ? e.message : String(e));
+        });
+    };
+    load(true);
+    // 定时+聚焦刷新：模型接入页切换激活后，本页默认模型自动跟随，
+    // 不用手动刷新，也不会拿旧状态整表保存覆盖后端同步结果。
+    const timer = setInterval(() => load(false), 15000);
+    const onFocus = () => load(false);
+    window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
 
-  // 保存到后端：只有服务端确认后才更新本地状态；失败保留原状态并明确提示。
-  async function persist(next: LlmConfig, note?: string): Promise<boolean> {
-    if (!loaded) return false; // 配置未加载完成禁止保存，防空配置覆盖后端
-    setSaving(true);
-    setMsg("");
-    setMsgFailed(false);
+  // 保存到后端。quick（设默认/设备用/启停）：乐观更新、不清提示条、
+  // 不弹保存提示、服务端回显无变化不整表替换——点一下不闪。
+  // 普通保存：服务端确认后更新，失败保留原状态并明确提示。
+  async function persist(next: LlmConfig, note?: string, quick = false): Promise<boolean> {
+    if (!loaded || savingRef.current) return false; // 未加载禁止保存，防空配置覆盖后端
+    savingRef.current = true;
+    const prev = stateRef.current;
+    if (quick) {
+      setState(next); // 乐观更新，徽标立即切换
+    } else {
+      setSaving(true);
+      setMsgFailed(false);
+    }
     try {
       const saved = await nextApi.saveLlmConfig(next);
-      setState(sanitizeLlmConfig({ ...EMPTY_STATE, ...saved }));
+      const merged = sanitizeLlmConfig({ ...EMPTY_STATE, ...saved });
+      merged.assignments = AGENTS.map(
+        (agent) =>
+          merged.assignments.find((a) => a.agent === agent) ?? { agent, modelId: "", budgetTokens: "" },
+      );
+      if (JSON.stringify(merged) !== JSON.stringify(next)) setState(merged);
       setLoaded(true);
       setLoadError("");
-      setMsg(note ?? ui("next.llm.saved"));
+      if (!quick) setMsg(note ?? ui("next.llm.saved"));
       return true;
     } catch (e) {
+      if (quick) setState(prev); // 失败回滚乐观更新
       setMsgFailed(true);
       setMsg(ui("next.llm.saveFailed", { error: e instanceof Error ? e.message : String(e) }));
       return false;
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (!quick) setSaving(false);
     }
   }
   const providerName = (id: string) => state.providers.find((p) => p.id === id)?.name || ui("next.llm.noProviderName");
@@ -307,7 +339,7 @@ export default function Page() {
                   persist({
                     ...state,
                     providers: state.providers.map((x) => (x.id === p.id ? { ...x, enabled: !x.enabled } : x)),
-                  })
+                  }, undefined, true)
                 }
               >
                 {p.enabled ? ui("next.disable") : ui("next.enable")}
@@ -427,7 +459,7 @@ export default function Page() {
                   persist({
                     ...state,
                     gateways: state.gateways.map((x) => (x.id === g.id ? { ...x, enabled: !x.enabled } : x)),
-                  })
+                  }, undefined, true)
                 }
               >
                 {g.enabled ? ui("next.disable") : ui("next.enable")}
@@ -514,7 +546,7 @@ export default function Page() {
                 size="sm"
                 variant="outline"
                 disabled={saving}
-                onClick={() => persist({ ...state, defaultModelId: m.id })}
+                onClick={() => persist({ ...state, defaultModelId: m.id }, undefined, true)}
               >
                 {ui("next.llm.setDefault")}
               </Button>
@@ -522,7 +554,7 @@ export default function Page() {
                 size="sm"
                 variant="outline"
                 disabled={saving}
-                onClick={() => persist({ ...state, fallbackModelId: m.id })}
+                onClick={() => persist({ ...state, fallbackModelId: m.id }, undefined, true)}
               >
                 {ui("next.llm.setFallback")}
               </Button>

@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -91,6 +92,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 		return
 	}
 	cfg := stack.Config
+	beforeJSON, _ := json.Marshal(cfg) // 幂等判断：无变化不重建/不落库（读配置前同步用）
 
 	// 保留非镜像条目。镜像 Provider 靠 profile:<id> Key 引用（或旧命名）识别，
 	// 镜像模型 ID 与其 Provider 同名（真实名称），镜像 Gateway Kind=profile。
@@ -206,6 +208,9 @@ func (s *Server) syncNextLLMFromProfiles() {
 	}
 	if cfg.FallbackModel != "" && !exists[cfg.FallbackModel] {
 		cfg.FallbackModel = ""
+	}
+	if afterJSON, _ := json.Marshal(cfg); string(afterJSON) == string(beforeJSON) {
+		return // 已同步，无变化
 	}
 	if err := s.nextLLMAdmin.ReplaceConfig(context.Background(), cfg); err != nil {
 		log.Printf("[next] LLM 同步（模型接入→管理中心）失败: %v", err)
