@@ -103,7 +103,7 @@ paths:
       responses: {'200': {description: ok}, '400': {description: 配置无效}}
   /api/next/llm/test:
     post:
-      summary: 真实连接测试（发最小请求，失败显示实际原因）
+      summary: 真实连接测试（mode=quick 默认只发一次最小 completion 测延迟；mode=detailed 逐项探活，失败显示实际原因）
       responses: {'200': {description: 测试结果}}
   /api/next/llm/usage:
     get:
@@ -372,7 +372,7 @@ paths:
       responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
   /api/next/usage:
     get:
-      summary: /api/next/usage（第一轮复审补齐）
+      summary: 用量统计（next_usage+llm_usage 合并，task_id 两表过滤，today_* 为 DB 会话时区自然日，cost 只来自 next_usage）
       responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
   /api/next/approvals/archive:
     get:

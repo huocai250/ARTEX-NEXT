@@ -602,25 +602,7 @@ func (s *PGStore) ListQuota(ctx context.Context, taskID string) ([]QuotaRow, err
 	return out, rows.Err()
 }
 
-func (s *PGStore) UsageSummary(ctx context.Context, taskID string) (map[string]any, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT count(*),coalesce(sum(input_tokens),0),
-		coalesce(sum(output_tokens),0),coalesce(sum(cost),0) FROM next_usage
-		WHERE ($1='' OR task_id=$1)`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]any{"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0}
-	if rows.Next() {
-		var calls, in, outTok int
-		var cost float64
-		if err := rows.Scan(&calls, &in, &outTok, &cost); err != nil {
-			return nil, err
-		}
-		out = map[string]any{"calls": calls, "input_tokens": in, "output_tokens": outTok, "cost": cost}
-	}
-	return out, rows.Err()
-}
+// UsageSummary（next_usage + llm_usage 合并口径）见 usage_summary.go。
 
 func (s *PGStore) Stats(ctx context.Context) (map[string]any, error) {
 	tables := map[string]string{

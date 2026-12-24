@@ -32,6 +32,68 @@ type DetailedConnectionTest struct {
 	Usage    Usage                `json:"usage"`
 	Error    string               `json:"error,omitempty"`
 	Kind     ErrorKind            `json:"error_kind,omitempty"`
+	// LatencyMS quick 模式单次 completion 的真实延迟（逐项模式为 0，
+	// 总延迟由调用方按 items 之和计，旧口径不变）。
+	LatencyMS int64 `json:"latency_ms,omitempty"`
+}
+
+// newTestProviderClient 按 ProviderEntry 构造直连测试 client
+// （不重试，单请求超时 30s）；quick/detailed 共用同一口径。
+func newTestProviderClient(p ProviderEntry) (Client, error) {
+	return NewProviderClient(ProviderConfig{
+		Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
+		APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
+		Timeout: 30 * time.Second, MaxRetries: 0,
+	})
+}
+
+// TestProviderQuick 快速连接测试：只发一次最小 completion 请求
+// （max_tokens=1）测真实延迟，items 只含该项。逐项探活串行多请求
+// 延迟叠加（曾达 45s）只在 mode=detailed 时跑（TestProviderDetailed）。
+// client 可注入（测试 mock）；为 nil 时按 ProviderEntry 真实构造。
+// ok 口径：请求成功返回即连通（max_tokens=1 时推理模型可能只产
+// 推理 token、正文为空，仍证明连通+认证+模型可用，不判失败）。
+func TestProviderQuick(ctx context.Context, p ProviderEntry, m ModelEntry, client Client) DetailedConnectionTest {
+	out := DetailedConnectionTest{Provider: p.Name, Model: m.ID}
+	if client == nil {
+		c, err := newTestProviderClient(p)
+		if err != nil {
+			out.Items = []ConnectionTestItem{{Name: "text", OK: false, Detail: Redact(err.Error())}}
+			out.Error = Redact(err.Error())
+			out.Kind = ClassifyError(err)
+			return out
+		}
+		client = c
+	}
+	upstream := m.UpstreamModel
+	if upstream == "" {
+		upstream = m.ID
+	}
+	start := time.Now()
+	resp, err := client.Complete(ctx, Request{
+		Model: upstream, MaxTokens: 1, Purpose: "connection-test",
+		Messages: []Message{{Role: RoleUser, Content: "ping"}},
+	})
+	out.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		out.Items = []ConnectionTestItem{{
+			Name: "text", OK: false, Detail: Redact(err.Error()),
+			LatencyMS: out.LatencyMS,
+		}}
+		out.Error = Redact(err.Error())
+		out.Kind = ClassifyError(err)
+		return out
+	}
+	out.OK = true
+	out.Usage = resp.Usage
+	detail := truncate(resp.Text, 80)
+	if detail == "" {
+		detail = "completion 成功（正文为空，max_tokens=1）"
+	}
+	out.Items = []ConnectionTestItem{{
+		Name: "text", OK: true, Detail: detail, LatencyMS: out.LatencyMS,
+	}}
+	return out
 }
 
 // TestProviderDetailed 对指定 Provider+模型逐项测试。
@@ -45,11 +107,7 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 		})
 	}
 	if client == nil {
-		c, err := NewProviderClient(ProviderConfig{
-			Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
-			APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
-			Timeout: 30 * time.Second, MaxRetries: 0,
-		})
+		c, err := newTestProviderClient(p)
 		if err != nil {
 			add("provider_config", false, false, err.Error(), time.Now())
 			out.Error = Redact(err.Error())

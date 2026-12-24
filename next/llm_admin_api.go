@@ -130,12 +130,27 @@ type llmTestRequest struct {
 	Provider string     `json:"provider,omitempty"` // 已配置 provider 名
 	Model    string     `json:"model,omitempty"`    // 模型 ID 或上游名
 	Config   *LLMConfig `json:"config,omitempty"`   // 临时配置（不落库）测试
+	// Mode quick（默认，含空值）：只发一次最小 completion 测真实
+	// 延迟；detailed：逐项探活串行多请求（延迟为逐项之和，曾达
+	// 45s），仅显式要求时跑。前端默认 quick。
+	Mode string `json:"mode,omitempty"`
 }
 
-// testConnection 真实连接测试：发最小请求，失败显示实际原因不伪造成功。
+// testConnection 真实连接测试：默认 quick 只发一次最小 completion
+// 测真实延迟（超时 30s）；mode=detailed 才逐项探活（超时 90s，
+// latency_ms 为逐项之和）。失败显示实际原因不伪造成功。
 func (api *LLMAdminAPI) testConnection(w http.ResponseWriter, r *http.Request) {
 	var req llmTestRequest
 	if !decodeJSON(w, r, &req, 1<<20) {
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "quick"
+	}
+	if mode != "quick" && mode != "detailed" {
+		writeAPIError(w, http.StatusBadRequest, "bad_request",
+			"mode 只支持 quick（默认）或 detailed")
 		return
 	}
 	stack := api.CurrentStack()
@@ -174,7 +189,11 @@ func (api *LLMAdminAPI) testConnection(w http.ResponseWriter, r *http.Request) {
 	if modelID == "" {
 		modelID = stack.Config.DefaultModel
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	timeout := 30 * time.Second // quick 单请求
+	if mode == "detailed" {
+		timeout = 90 * time.Second // 逐项串行多请求
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	// 逐项测试直连指定 Provider（不经故障转移掩盖故障，8.10）。
 	var prov ProviderEntry
@@ -195,10 +214,19 @@ func (api *LLMAdminAPI) testConnection(w http.ResponseWriter, r *http.Request) {
 	// 与生产路径一致：应用网关覆盖（BaseURL/APIPath/AuthEnv），
 	// 测试结果才代表真实请求路径（第四轮中低）。
 	prov, gatewayName := applyGatewayOverride(stack.Config, prov, model)
-	detailed := TestProviderDetailed(ctx, prov, model, nil)
+	var detailed DetailedConnectionTest
+	latencyMS := int64(0)
+	if mode == "detailed" {
+		detailed = TestProviderDetailed(ctx, prov, model, nil)
+		latencyMS = totalLatencyMS(detailed.Items) // 旧口径：逐项之和
+	} else {
+		detailed = TestProviderQuick(ctx, prov, model, nil)
+		latencyMS = detailed.LatencyMS // 单次 completion 真实延迟
+	}
 	result := map[string]any{
 		"provider": prov.Name, "model": modelID, "ok": detailed.OK,
-		"items": detailed.Items, "usage": detailed.Usage, "latency_ms": totalLatencyMS(detailed.Items),
+		"mode":  mode,
+		"items": detailed.Items, "usage": detailed.Usage, "latency_ms": latencyMS,
 		"gateway": gatewayName, "effective_origin": urlOrigin(prov.BaseURL),
 	}
 	if detailed.Error != "" {

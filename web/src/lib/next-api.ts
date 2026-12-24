@@ -98,11 +98,45 @@ export interface QuotaRow {
   used: number;
   limit: number;
 }
+// GET /api/next/usage：旧字段 calls/input_tokens/output_tokens/cost 恒有；
+// 扩展字段（total/cache/errors/avg_latency_ms/today_*/by_model/recent）
+// 后端逐步接线，旧后端可能缺失，消费方一律容错（缺失按 0/空展示并注明口径）。
+export interface UsageByModel {
+  model: string;
+  profile?: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  avg_latency_ms?: number;
+  errors?: number;
+  last_at?: string;
+}
+export interface UsageRecentCall {
+  at: string;
+  model: string;
+  profile?: string;
+  worker?: string;
+  input_tokens: number;
+  output_tokens: number;
+  latency_ms?: number;
+  status: string;
+  source?: string;
+}
 export interface UsageSummary {
   calls: number;
   input_tokens: number;
   output_tokens: number;
   cost: number;
+  total_tokens?: number;
+  cache_read?: number;
+  cache_write?: number;
+  errors?: number;
+  avg_latency_ms?: number;
+  today_calls?: number;
+  today_input_tokens?: number;
+  today_output_tokens?: number;
+  by_model?: UsageByModel[];
+  recent?: UsageRecentCall[];
 }
 export interface TopoNode {
   id: string;
@@ -277,12 +311,21 @@ export interface LlmConfig {
   fallbackModelId: string;
   failoverEnabled: boolean;
 }
+// POST /api/next/llm/test 逐项结果（mode=detailed 时返回 items；字段容错归一）。
+export interface LlmTestItem {
+  name: string;
+  ok: boolean;
+  latency_ms?: number;
+  detail?: string;
+}
 export interface LlmTestResult {
   ok: boolean;
+  provider?: string;
   latency_ms?: number;
   model?: string;
   detail?: string;
   error?: string;
+  items?: LlmTestItem[];
 }
 
 const ENV_NAME_RE = /^([A-Z][A-Z0-9_]*|env:[A-Z][A-Z0-9_]*|keyring:[A-Za-z0-9][A-Za-z0-9._-]*|profile:\d+)$/; // profile:<id>=模型接入同步引用
@@ -321,7 +364,7 @@ export function sanitizeLlmConfig(s: LlmConfig): LlmConfig {
 //   POST /api/next/tools/execute         {task_id,suggestion:{source,tool,target,args,evidence_refs}} -> ToolResult
 //   GET  /api/next/llm/config            -> {config: BackendLlmConfig, models: string[]}
 //   PUT  /api/next/llm/config            BackendLlmConfig -> {ok,models}（保存后重新 GET 回显服务端真值）
-//   POST /api/next/llm/test              {provider?,model?} -> {ok,provider,model,latency_ms,error?}
+//   POST /api/next/llm/test              {provider?,model?,mode?:quick|detailed} -> {ok,provider,model,latency_ms,error?,items?}
 //                                        后端用环境变量中的 Key 真实请求 Provider。
 
 const MANUAL_EVIDENCE = "manual:operator-ui"; // 管理员在 UI 手动声明的输入，证据如实标注来源
@@ -810,18 +853,38 @@ export const nextApi = {
     await requestJSON<{ ok: boolean }>("PUT", "/api/next/llm/config", uiToBackendLlm(config));
     return nextApi.llmConfig(); // 以服务端落库回显为准，不假成功
   },
-  testLlm: async (input: { providerId?: string; gatewayId?: string; modelId?: string }): Promise<LlmTestResult> => {
+  testLlm: async (input: {
+    providerId?: string;
+    gatewayId?: string;
+    modelId?: string;
+    mode?: "quick" | "detailed"; // quick=默认快速测；detailed=逐项检查返回 items
+  }): Promise<LlmTestResult> => {
     // 后端按 provider 名/模型 ID 选路真实请求；gatewayId 后端无单独测试入口，不传。
     const r = await postJSON<Record<string, unknown>>("/api/next/llm/test", {
       provider: opt(input.providerId),
       model: opt(input.modelId),
+      mode: input.mode ?? "quick",
     });
+    // items 字段名容错：name/label/key/step、ok/status、detail/message/error。
+    const items = Array.isArray(r.items)
+      ? (r.items as Record<string, unknown>[]).map((it) => ({
+          name: str(it.name) || str(it.label) || str(it.key) || str(it.step) || str(it.check),
+          ok:
+            typeof it.ok === "boolean"
+              ? it.ok
+              : ["ok", "pass", "passed", "success", "up"].includes(str(it.status).toLowerCase()),
+          latency_ms: typeof it.latency_ms === "number" ? it.latency_ms : undefined,
+          detail: str(it.detail) || str(it.message) || str(it.error) || undefined,
+        }))
+      : undefined;
     return {
       ok: r.ok === true,
+      provider: str(r.provider) || undefined,
       latency_ms: typeof r.latency_ms === "number" ? r.latency_ms : undefined,
       model: str(r.served_model) || str(r.model) || undefined,
       detail: r.served_by ? `served_by=${str(r.served_by)}` : undefined,
       error: str(r.error) || undefined,
+      items,
     };
   },
 };

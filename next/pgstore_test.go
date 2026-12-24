@@ -30,6 +30,10 @@ func (r *fakeRows) Scan(dest ...any) error {
 		switch p := d.(type) {
 		case *int:
 			*p = row[i].(int)
+		case *int64:
+			*p = row[i].(int64)
+		case *sql.NullTime:
+			*p = row[i].(sql.NullTime)
 		case *string:
 			*p = row[i].(string)
 		case *bool:
@@ -96,10 +100,19 @@ func (f *fakePGDB) QueryContext(ctx context.Context, q string, args ...any) (Row
 		}
 		f.quota[key]++
 		return &fakeRows{data: [][]any{{f.quota[key]}}}, nil
+	case strings.Contains(q, "to_regclass"):
+		return &fakeRows{data: [][]any{{false}}}, nil
+	case strings.Contains(q, "FROM next_usage") && strings.Contains(q, "GROUP BY"):
+		return &fakeRows{}, nil
+	case strings.Contains(q, "FROM next_usage") && strings.Contains(q, "ORDER BY created_at DESC"):
+		return &fakeRows{}, nil
+	case strings.Contains(q, "FROM next_usage") && strings.Contains(q, "sum(input_tokens)"):
+		// UsageSummary 聚合列序见 usage_summary.go（Stats 的 count(*) 走下面）。
+		return &fakeRows{data: [][]any{{int64(2), int64(100), int64(50),
+			int64(0), int64(0), int64(0), 0.01, int64(0), int64(0),
+			int64(0), int64(0), int64(0)}}}, nil
 	case strings.Contains(q, "count(*)"):
 		return &fakeRows{data: [][]any{{3}}}, nil
-	case strings.Contains(q, "FROM next_usage"):
-		return &fakeRows{data: [][]any{{2, 100, 50, 0.01}}}, nil
 	default:
 		return &fakeRows{}, nil
 	}
