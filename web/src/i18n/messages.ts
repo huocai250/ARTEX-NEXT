@@ -3,6 +3,7 @@ import { chatUIMessages } from "./chat-ui-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
 import { inlineEditorMessages } from "./inline-editor-messages";
+import { nextMessages } from "./next-messages";
 import { notifyMessages } from "./notify-messages";
 import { overviewMessages } from "./overview-messages";
 import { scheduleMessages } from "./schedule-messages";
@@ -19,6 +20,7 @@ export const messages = {
   ...annualReportMessages,
   ...taskMessages,
   ...notifyMessages,
+  ...nextMessages,
   ...findingMessages,
   ...inlineEditorMessages,
   ...scheduleMessages,
