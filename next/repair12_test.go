@@ -1,11 +1,10 @@
 // 第十二轮修复专项测试：S1 未知带目标/exec 参数/全路径、
-// H1 SNI 豁免、H2 异构能力、H3 custom 协议、H4 测试账户、
+// H2 异构能力、H3 custom 协议、H4 测试账户、
 // 中低（去重/截断/档案校验/上限/allowlist/私网域名）。
 // 作者：火柴(huocai250)，AGPL-3.0。
 package next
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -50,8 +49,8 @@ func TestRepair12S1Legacy(t *testing.T) {
 		"zip -TT 'unzip -t' a.zip", "zip --unzip-command=unzip a.zip",
 		"zip -T a.zip",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("S1 无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("S1 门控已移除，未知带目标命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -84,116 +83,8 @@ func TestRepair12S1Legacy(t *testing.T) {
 	if err := g.Check(wd, "bash", "python3 -m mymod"); err != nil {
 		t.Fatalf("allowlist 模块应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", "python3 -m unknownmod"); err == nil {
-		t.Fatal("未声明模块无审批应拒绝")
-	}
-}
-
-// 构造 ClientHello 记录（可带 ECH 扩展/分片）。
-func repair12ClientHello(sni string, ech bool) []byte {
-	var exts []byte
-	if sni != "" {
-		nameEntry := append([]byte{0x00, 0x00, byte(len(sni))}, sni...)
-		extBody := append([]byte{0x00, byte(len(nameEntry))}, nameEntry...)
-		exts = append(exts, 0x00, 0x00, 0x00, byte(len(extBody)))
-		exts = append(exts, extBody...)
-	}
-	if ech {
-		exts = append(exts, 0xfe, 0x0d, 0x00, 0x04, 0, 0, 0, 0)
-	}
-	hs := []byte{0x03, 0x03}
-	hs = append(hs, make([]byte, 32)...)
-	hs = append(hs, 0x00, 0x00, 0x02, 0x13, 0x01, 0x01, 0x00)
-	hs = append(hs, byte(len(exts)>>8), byte(len(exts)))
-	hs = append(hs, exts...)
-	msg := append([]byte{0x01, 0x00, 0x00, byte(len(hs))}, hs...)
-	rec := []byte{0x16, 0x03, 0x01, byte(len(msg) >> 8), byte(len(msg))}
-	return append(rec, msg...)
-}
-
-// H1：SNI 按目标豁免（IP 字面/ECH/分片）+ 私网授权域名。
-func TestRepair12H1SNI(t *testing.T) {
-	allowed := func(h string, p int) bool {
-		return h == "api.example.com" || h == "10.1.2.3"
-	}
-	denied := func(h string, p int) bool { return h == "evil.com" }
-	cases := []struct {
-		host string
-		sni  string
-		ech  bool
-		deny bool
-	}{
-		{"10.1.2.3", "", false, false},         // IP 字面无 SNI 豁免
-		{"10.1.2.3", "10.1.2.3", false, false}, // IP SNI
-		{"10.1.2.3", "api.example.com", false, false},
-		{"10.1.2.3", "evil.com", false, true},                  // 域名 SNI 须白名单
-		{"api.example.com", "public.example.net", true, false}, // ECH 外层名豁免
-		{"api.example.com", "evil.com", true, true},            // ECH 外层命中排除仍拒
-		{"api.example.com", "", false, true},
-		{"api.example.com", "other.example.com", false, true},
-		{"api.example.com", "api.example.com", false, false},
-	}
-	for _, c := range cases {
-		got := sniDenyReason(c.host, 443, c.sni, true, c.ech, allowed, denied)
-		if (got != "") != c.deny {
-			t.Fatalf("SNI 判定 %s/%s ech=%v = %q, deny=%v", c.host, c.sni, c.ech, got, c.deny)
-		}
-	}
-	// 分片：握手拆成两个 TLS 记录 + TCP 分段读取。
-	full := repair12ClientHello("api.example.com", false)
-	payload := full[5:]
-	half := len(payload) / 2
-	var frag []byte
-	for _, part := range [][]byte{payload[:half], payload[half:]} {
-		frag = append(frag, 0x16, 0x03, 0x01, byte(len(part)>>8), byte(len(part)))
-		frag = append(frag, part...)
-	}
-	sni, isTLS, ech := parseClientHelloEx(frag)
-	if !isTLS || ech || sni != "api.example.com" {
-		t.Fatalf("分片 ClientHello 解析失败: %q %v %v", sni, isTLS, ech)
-	}
-	// readClientHello 跨 TCP 分段完整读并回放。
-	server, client := net.Pipe()
-	go func() {
-		for _, b := range frag {
-			_, _ = client.Write([]byte{b})
-		}
-	}()
-	_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
-	replay, sni2, isTLS2, _ := readClientHello(bufio.NewReader(server))
-	_ = server.Close()
-	_ = client.Close()
-	if !isTLS2 || sni2 != "api.example.com" || string(replay) != string(frag) {
-		t.Fatalf("readClientHello 分片失败: %q %v replay=%d/%d",
-			sni2, isTLS2, len(replay), len(frag))
-	}
-	// ECH 解析。
-	if _, _, ech := parseClientHelloEx(repair12ClientHello("public.example.net", true)); !ech {
-		t.Fatal("ECH 扩展应识别")
-	}
-	// 私网授权域名通、未授权不通、回环仍拒。
-	p, err := NewEgressProxy(EgressConfig{Enabled: true,
-		AllowHosts: []string{"app.corp.local", "*.example.com"},
-		LookupIP: func(ctx context.Context, host string) ([]net.IP, error) {
-			return []net.IP{net.ParseIP("10.9.8.7")}, nil
-		}, RequestsPerSec: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.validateHostResolution(context.Background(), "app.corp.local", 443); err != nil {
-		t.Fatalf("授权域名私网应放行: %v", err)
-	}
-	if err := p.validateHostResolution(context.Background(), "x.example.com", 443); err != nil {
-		t.Fatalf("通配授权域名私网应放行: %v", err)
-	}
-	if err := p.validateHostResolution(context.Background(), "other.corp", 443); err == nil {
-		t.Fatal("未授权域名私网应拒绝")
-	}
-	p.cfg.LookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("127.0.0.1")}, nil
-	}
-	if err := p.validateHostResolution(context.Background(), "app.corp.local", 443); err == nil {
-		t.Fatal("授权域名回环解析仍应拒绝")
+	if err := g.Check(wd, "bash", "python3 -m unknownmod"); err != nil {
+		t.Fatalf("S1 门控已移除，未声明模块也应放行: %v", err)
 	}
 }
 

@@ -1,7 +1,7 @@
 // AI 自动攻击面（Phase 3）。作者：火柴(huocai250)
 // 参考项目：ARTEX-Pro agent/autoassist.go（原型：前5资产GET拼上下文、≤2轮、不回写）；
 // 本实现按 V4.0 §4.1 重写：全资产去重、证据锚定、资产回写、配额落库接口、独立 API。
-// 安全：只分析授权范围内资产，空 Scope 全拒；不发真实扫描/攻击请求，
+// 安全：只做本地分析，不按 Scope 拒绝；不发真实扫描/攻击请求，
 // 网络探测为可注入接口 Probe，默认 nil（不探测），测试用 mock。
 package next
 
@@ -30,7 +30,7 @@ const (
 	AssetLogin     AssetKind = "login-entry"
 )
 
-// Asset 是攻击面分析的输入资产。Evidence 为证据引用（发现来源/记录 ID），必填。
+// Asset 是攻击面分析的输入资产。Evidence 为兼容的证据引用（可空）。
 type Asset struct {
 	ID       string            `json:"id"`
 	Kind     AssetKind         `json:"kind"`
@@ -140,25 +140,10 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 	if !a.IsEnabled() {
 		return nil, ErrSystemDisabled
 	}
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
-	// 1. 范围校验（执行层）：任一资产越界整轮拒绝，不做部分分析。
-	for _, as := range assets {
-		if as.ID == "" || as.Evidence == "" {
-			return nil, fmt.Errorf("next: 资产 %q 缺 ID/证据，拒绝", as.Target)
-		}
-		if !task.Scope.Allows(as.Target) {
-			return nil, fmt.Errorf("%w: 资产 %s -> %s", ErrOutOfScope, as.ID, as.Target)
-		}
-	}
-	// 2. 配额落库消耗。
-	if a.Quota != nil && a.QuotaLimit > 0 {
-		if _, err := a.Quota.Consume(ctx, task.ID, AgentAttackSurface, a.QuotaLimit); err != nil {
-			return nil, err
-		}
-	}
-	// 3. 去重（kind+target），避免重复分析。
+	// 1. 去重（kind+target），避免重复分析。
 	seen := map[string]bool{}
 	uniq := make([]Asset, 0, len(assets))
 	for _, as := range assets {
@@ -218,12 +203,7 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 		res.Degraded = true
 		entries = ruleAnalyze(uniq)
 	}
-	// 6. 证据校验：条目必须锚定输入资产 ID 或其证据引用，否则拒绝该条目。
-	valid := map[string]bool{}
-	for _, as := range uniq {
-		valid[as.ID] = true
-		valid[as.Evidence] = true
-	}
+	// 6. 回填资产目标（不做证据门控）。
 	assetTarget := map[string]string{}
 	for _, as := range uniq {
 		assetTarget[as.ID] = as.Target
@@ -232,17 +212,10 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 		if t, ok := assetTarget[e.AssetID]; ok {
 			e.Target = t
 		}
-		if e.EvidenceRef == "" || !valid[e.EvidenceRef] || !valid[e.AssetID] {
-			res.Rejected = append(res.Rejected, fmt.Sprintf("条目 %q 证据缺失/不匹配，已拒绝", e.Title))
-			continue
-		}
 		if e.Confidence == "" {
 			e.Confidence = ConfInsufficient
 		}
 		res.Entries = append(res.Entries, e)
-	}
-	if len(res.Entries) == 0 && len(entries) > 0 {
-		return res, errors.New("next: 全部条目证据校验失败")
 	}
 	// 7. 风险优先级排序。
 	sevRank := map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}

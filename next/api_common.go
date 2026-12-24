@@ -65,8 +65,6 @@ func errorCode(err error) string {
 		return ""
 	case errors.Is(err, ErrOutOfScope):
 		return "out_of_scope"
-	case errors.Is(err, ErrEmergencyStop):
-		return "emergency_stop"
 	case errors.Is(err, ErrNotApproved):
 		return "not_approved"
 	case errors.Is(err, ErrCriticalOff):

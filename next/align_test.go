@@ -22,8 +22,11 @@ func TestAlignHelpers(t *testing.T) {
 	}
 	bg := NewBudgetGuard()
 	bg.Set(Budget{Scope: "task:t1", MaxTokens: 10, OnExceed: "pause"})
-	if err := bg.Charge("task:t1", UsageRecord{Usage: Usage{InputTokens: 20}}); err == nil {
-		t.Fatal("预算超限应报错")
+	if err := bg.Charge("task:t1", UsageRecord{Usage: Usage{InputTokens: 20}}); err != nil {
+		t.Fatalf("预算超限也不得报错: %v", err)
+	}
+	if got := bg.Spent("task:t1").Usage.InputTokens; got != 20 {
+		t.Fatalf("超限后仍应记账: %d", got)
 	}
 	r := TestConnection(context.Background(), "p", FuncClient(func(ctx context.Context, req Request) (Response, error) {
 		return Response{}, errors.New("HTTP 429 rate")

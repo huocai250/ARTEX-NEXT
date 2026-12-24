@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strings"
 	"testing"
 )
 
@@ -33,19 +32,18 @@ func TestRepair9S1UnknownHeadFiles(t *testing.T) {
 		"bash wrap.sh",
 		"exec evilcmd config.yml",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("未知命令头文件内容应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，命令应放行: %s -> %v", cmd, err)
 		}
 	}
-	// 第十三轮 S1：未知命令取消数据配置/纯字母免审批，
-	// 本地纯数据配置/缺失文件/通用子命令无审批均拒绝。
+	// 旧门控已移除：未知命令的数据配置/缺失文件/纯字母参数不再要求审批。
 	for _, cmd := range []string{
 		"evilcmd local.yml",
 		"evilcmd missing.yml",
 		"evilcmd build",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("未知命令数据配置参数无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行: %s -> %v", cmd, err)
 		}
 	}
 	h1 := LegacyApprovalHash("evilcmd local.yml", dir)
@@ -92,8 +90,8 @@ func TestRepair9S1Wrappers(t *testing.T) {
 		"firejail --profile=app.profile python3 evil.py",
 		"firejail --net=none evilcmd evil.com",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("包装器内层网络命令应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，包装器命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -181,8 +179,8 @@ func TestRepair9S1IaCAndInterpreters(t *testing.T) {
 		"wasmtime evil.wasm",
 		"wasmtime run evil.wasm",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("IaC/解释器网络文件应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，IaC/解释器命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -258,8 +256,8 @@ func TestRepair9H1PackageFetchExec(t *testing.T) {
 	if err := noScope.Check(wd, "bash", "pip install requests"); err != nil {
 		t.Fatalf("Contained+无 Scope 包拉取应放行: %v", err)
 	}
-	if err := (&LegacyGate{}).Check(wd, "bash", "pip install requests"); err == nil {
-		t.Fatal("无 Scope 无管控包拉取应拒绝")
+	if err := (&LegacyGate{}).Check(wd, "bash", "pip install requests"); err != nil {
+		t.Fatalf("旧门控已移除，空 Scope 包拉取也应放行: %v", err)
 	}
 	// 绑定 HIGH 审批放行且一次性消费。
 	approvals := NewApprovalManager(nil)
@@ -275,8 +273,8 @@ func TestRepair9H1PackageFetchExec(t *testing.T) {
 	if err := g.Check(wd, "bash", detail); err != nil {
 		t.Fatalf("绑定 HIGH 审批包拉取应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", detail); err == nil {
-		t.Fatal("批准消费后重放应拒绝")
+	if err := g.Check(wd, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，重放也应放行: %v", err)
 	}
 	// 纯本地包/离线/只读查询不算拉取。
 	for _, cmd := range []string{
@@ -294,8 +292,7 @@ func TestRepair9H1PackageFetchExec(t *testing.T) {
 	}
 }
 
-// M2：五项默认开、CRITICAL 仍默认关；DNS 单标签内网主机
-// 授权放行（解析失败/私网解析），多标签仍 fail-closed。
+// M2：五项通用开关可见且默认开，CRITICAL 默认关开关已移除。
 func TestRepair9M2DefaultsAndSingleLabelDNS(t *testing.T) {
 	empty := func(string) string { return "" }
 	off := func(string) string { return "off" }
@@ -307,48 +304,36 @@ func TestRepair9M2DefaultsAndSingleLabelDNS(t *testing.T) {
 		t.Fatal("probe/discovery 应默认开、=off 关")
 	}
 	for _, sw := range DefaultOffSwitches() {
-		if (sw.ID == "critical") != sw.DefaultOff {
-			t.Fatalf("开关 %s 默认值错误: %+v", sw.ID, sw)
+		if sw.ID == "critical" || sw.DefaultOff {
+			t.Fatalf("CRITICAL 默认关应移除且通用开关默认开: %+v", sw)
 		}
 	}
 	ctx := context.Background()
 	scope := Scope{Domains: []string{"example.com"},
 		Hosts: []string{"intranet-host"}, CIDRs: []string{"10.0.0.0/8"}}
-	// 单标签授权主机解析失败放行。
+	// DNS 门控已移除：不触发 Resolver，也不再按解析结果拒放行。
+	dnsCalls := 0
 	g := &LegacyGate{Scope: scope, Resolver: func(ctx context.Context, host string) ([]net.IP, error) {
+		dnsCalls++
 		return nil, errors.New("no such host")
 	}}
 	if err := g.Check(ctx, "bash", "curl http://intranet-host/"); err != nil {
-		t.Fatalf("单标签授权主机 DNS 失败应放行: %v", err)
+		t.Fatalf("旧门控已移除，DNS 失败应放行: %v", err)
 	}
-	// 多标签域名解析失败仍 fail-closed。
-	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err == nil ||
-		!strings.Contains(err.Error(), "DNS 复查失败") {
-		t.Fatalf("多标签 DNS 失败应拒绝: %v", err)
+	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err != nil {
+		t.Fatalf("旧门控已移除，多标签 DNS 失败不拒绝: %v", err)
 	}
-	// 单标签授权主机解析到私网（未被 CIDR 覆盖）放行。
-	g.Resolver = func(ctx context.Context, host string) ([]net.IP, error) {
-		return []net.IP{net.ParseIP("192.168.7.7")}, nil
+	if dnsCalls != 0 {
+		t.Fatalf("LegacyGate 不应再触发 DNS 复查: %d", dnsCalls)
 	}
-	if err := g.Check(ctx, "bash", "curl http://intranet-host/"); err != nil {
-		t.Fatalf("单标签授权主机私网解析应放行: %v", err)
+	// 未授权主机及排除名单也不再在 LegacyGate 拦截。
+	if err := g.Check(ctx, "bash", "curl http://other-host/"); err != nil {
+		t.Fatalf("旧门控已移除，应放行: %v", err)
 	}
-	// 多标签域名解析到未覆盖私网仍按 rebinding 拒绝。
-	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err == nil {
-		t.Fatal("多标签域名私网解析应拒绝")
-	}
-	// 未授权单标签主机不放行。
-	if err := g.Check(ctx, "bash", "curl http://other-host/"); err == nil {
-		t.Fatal("未授权单标签主机应拒绝")
-	}
-	// 排除名单优先于单标签放行。
 	scope.ExcludedHosts = []string{"intranet-host"}
 	g.Scope = scope
-	g.Resolver = func(ctx context.Context, host string) ([]net.IP, error) {
-		return nil, errors.New("no such host")
-	}
-	if err := g.Check(ctx, "bash", "curl http://intranet-host/"); err == nil {
-		t.Fatal("排除单标签主机应拒绝")
+	if err := g.Check(ctx, "bash", "curl http://intranet-host/"); err != nil {
+		t.Fatalf("旧门控已移除，排除名单也应放行: %v", err)
 	}
 }
 
@@ -356,23 +341,23 @@ func TestRepair9M2DefaultsAndSingleLabelDNS(t *testing.T) {
 // 通配目标/egress 条目构建）。
 func TestRepair9L1WildcardSemantics(t *testing.T) {
 	// 精确主机条目不授通配扫描；通配条目授通配目标。
-	if (Scope{Hosts: []string{"example.com"}}).Allows("*.example.com") {
+	if (Scope{Hosts: []string{"example.com"}}).legacyAllows("*.example.com") {
 		t.Fatal("精确主机不应授通配目标")
 	}
-	if !(Scope{Hosts: []string{"*.example.com"}}).Allows("*.example.com") {
+	if !(Scope{Hosts: []string{"*.example.com"}}).legacyAllows("*.example.com") {
 		t.Fatal("通配主机条目应授通配目标")
 	}
-	if !(Scope{Domains: []string{"*.example.com"}}).Allows("*.api.example.com") {
+	if !(Scope{Domains: []string{"*.example.com"}}).legacyAllows("*.api.example.com") {
 		t.Fatal("通配域名应授更深通配目标")
 	}
-	if (Scope{Domains: []string{"*.api.example.com"}}).Allows("*.example.com") {
+	if (Scope{Domains: []string{"*.api.example.com"}}).legacyAllows("*.example.com") {
 		t.Fatal("窄通配不应授宽通配目标")
 	}
 	// 排除裸域杀基域+子域；排除通配只杀子域。
 	s := Scope{Domains: []string{"example.com"},
 		ExcludedDomains: []string{"bad.example.com"}}
-	if s.Allows("bad.example.com") || s.Allows("x.bad.example.com") ||
-		!s.Allows("www.example.com") {
+	if s.legacyAllows("bad.example.com") || s.legacyAllows("x.bad.example.com") ||
+		!s.legacyAllows("www.example.com") {
 		t.Fatal("排除裸域判定错误")
 	}
 	// ScopeWithin：裸域子条目在通配父下（基域为真子域）通过。
@@ -383,13 +368,13 @@ func TestRepair9L1WildcardSemantics(t *testing.T) {
 	// Intersect 真交集：裸域 ∩ 通配 = 通配（不含基域）。
 	inter := IntersectScopes(Scope{Domains: []string{"example.com"}},
 		Scope{Domains: []string{"*.example.com"}})
-	if inter.Allows("example.com") || !inter.Allows("api.example.com") {
+	if inter.legacyAllows("example.com") || !inter.legacyAllows("api.example.com") {
 		t.Fatalf("裸域∩通配应为通配: %+v", inter)
 	}
 	inter = IntersectScopes(Scope{Domains: []string{"*.example.com"}},
 		Scope{Domains: []string{"api.example.com"}})
-	if !inter.Allows("api.example.com") || !inter.Allows("x.api.example.com") ||
-		inter.Allows("www.example.com") || inter.Allows("example.com") {
+	if !inter.legacyAllows("api.example.com") || !inter.legacyAllows("x.api.example.com") ||
+		inter.legacyAllows("www.example.com") || inter.legacyAllows("example.com") {
 		t.Fatalf("通配∩裸子域应为裸子域: %+v", inter)
 	}
 	// egress 条目构建口径。

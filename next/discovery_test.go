@@ -25,11 +25,11 @@ func TestDiscoverDisabledByDefault(t *testing.T) {
 		called = true
 		return nil, nil
 	}
-	_, err := DiscoverAssets(context.Background(), DiscoverConfig{
+	got, err := DiscoverAssets(context.Background(), DiscoverConfig{
 		Scope: Scope{Domains: []string{"example.com"}},
 	}, []Asset{{ID: "a1", Target: "www.example.com"}}, probe)
-	if !errors.Is(err, ErrDiscoveryDisabled) || called {
-		t.Fatalf("默认关应拒绝且零探测: err=%v called=%v", err, called)
+	if err != nil || !called || len(got) != 1 {
+		t.Fatalf("Enabled 不再门控: err=%v called=%v got=%+v", err, called, got)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestDiscoverNilProbeUnavailable(t *testing.T) {
 	}
 }
 
-func TestDiscoverOutOfScopeRejectsWholeRound(t *testing.T) {
+func TestDiscoverNoScopeGate(t *testing.T) {
 	var calls atomic.Int32
 	probe := func(ctx context.Context, a Asset) (map[string]string, error) {
 		calls.Add(1)
@@ -49,20 +49,20 @@ func TestDiscoverOutOfScopeRejectsWholeRound(t *testing.T) {
 	}
 	targets := []Asset{
 		{ID: "a1", Target: "www.example.com"},
-		{ID: "a2", Target: "evil.other.com"}, // 越界
+		{ID: "a2", Target: "evil.other.com"},
 	}
-	_, err := DiscoverAssets(context.Background(), discoverCfg(), targets, probe)
-	if !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("越界应整轮拒绝, got %v", err)
+	got, err := DiscoverAssets(context.Background(), discoverCfg(), targets, probe)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("不应按范围拒绝, err=%v got=%+v", err, got)
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("越界时不应发出任何探测, calls=%d", calls.Load())
+	if calls.Load() != 2 {
+		t.Fatalf("应探测全部目标, calls=%d", calls.Load())
 	}
-	// 空 Scope 全拒。
+	// 空 Scope 不再拒绝。
 	cfg := discoverCfg()
 	cfg.Scope = Scope{}
-	if _, err := DiscoverAssets(context.Background(), cfg, targets[:1], probe); !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("空 Scope 应拒绝, got %v", err)
+	if _, err := DiscoverAssets(context.Background(), cfg, targets[:1], probe); err != nil {
+		t.Fatalf("空 Scope 不应拒绝, got %v", err)
 	}
 }
 

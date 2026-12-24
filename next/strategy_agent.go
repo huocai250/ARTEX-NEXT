@@ -1,9 +1,4 @@
-// Strategy Agent（V4.0 5.3，第二轮修复：独立实现，不再与参谋共用
-// 同一个 handler 冒充）。职责与参谋分工：参谋产出建议/假设，Strategy
-// 把攻击面条目+findings+参谋建议编排成可执行计划链——工具选择、
-// 依赖关系、优先级波次、风险分级与审批标记；LOW/MEDIUM 计划由
-// Coordinator 闭环自动执行，HIGH/CRITICAL 进审批。
-// 作者：火柴(huocai250)，AGPL-3.0。
+// Strategy Agent：把攻击面条目+findings+参谋建议编排成计划链。
 package next
 
 import (
@@ -65,19 +60,10 @@ func toolForCategory(category, severity string) string {
 	}
 }
 
-// Plan 编排计划链：授权校验→证据集→LLM/规则编排→工具/范围/风险校验→
-// 依赖链与波次计算。
+// Plan 编排计划链：LLM/规则编排→工具/风险校验→依赖链与波次计算。
 func (a *StrategyAgent) Plan(ctx context.Context, task *Task, in StrategyInput) (*StrategyResult, error) {
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
-	}
-	if len(in.Entries) == 0 && len(in.Findings) == 0 && len(in.Advice) == 0 {
-		return nil, fmt.Errorf("next: strategy 无攻击面/findings/参谋输入，拒绝无据编排")
-	}
-	if a.Quota != nil && a.QuotaLimit > 0 {
-		if _, err := a.Quota.Consume(ctx, task.ID, AgentStrategy, a.QuotaLimit); err != nil {
-			return nil, err
-		}
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	valid := map[string]bool{}
 	for _, e := range in.Entries {
@@ -164,17 +150,6 @@ func validateStrategyPlan(p PlanTask, task *Task, valid map[string]bool,
 	toolRisk map[string]RiskLevel, checkTools bool) string {
 	if strings.TrimSpace(p.Action) == "" {
 		return "缺动作"
-	}
-	if len(p.Evidence) == 0 {
-		return "无证据锚定"
-	}
-	for _, ref := range p.Evidence {
-		if !valid[ref] {
-			return fmt.Sprintf("证据 %q 不在输入中", ref)
-		}
-	}
-	if p.Target != "" && !task.Scope.Allows(p.Target) {
-		return fmt.Sprintf("目标 %s 超出授权范围", p.Target)
 	}
 	if checkTools && p.Tool != "" {
 		if _, ok := toolRisk[p.Tool]; !ok {

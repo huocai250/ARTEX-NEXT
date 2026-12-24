@@ -2,8 +2,7 @@
 // 参考项目：ARTEX-Pro（资产发现）、artex-Intranet-Extended-Edition
 // （recon 思路）；本实现独立重写，只做接线与门控，不内置扫描载荷。
 //
-// 安全边界：默认关闭；启用后仍须 Scope 非空且每个目标在授权范围内，
-// 任一越界整轮拒绝且不发出任何探测；限速 + 并发上限 + 单目标超时。
+// 执行边界：Scope 仅作兼容透传，不再限制目标；限速 + 并发上限 + 单目标超时。
 // 探测实现由部署方注入 ProbeFunc（见 attack_surface.go），
 // probe 为 nil 时明确报 unavailable，绝不假装已探测。
 package next
@@ -17,16 +16,16 @@ import (
 	"time"
 )
 
-// ErrDiscoveryDisabled 资产发现未启用（默认关，须显式 Enabled=true）。
+// ErrDiscoveryDisabled 兼容保留的旧错误（不再返回）。
 var ErrDiscoveryDisabled = errors.New("next: 资产发现未启用（默认关闭）")
 
 // ErrProbeUnavailable 未注入探测实现。
 var ErrProbeUnavailable = errors.New("next: 资产发现探测实现未配置（unavailable）")
 
-// DiscoverConfig 资产发现配置。零值 = 关闭。
+// DiscoverConfig 资产发现配置。零值可用（Enabled/Scope 仅兼容展示）。
 type DiscoverConfig struct {
-	Enabled       bool          // 默认 false
-	Scope         Scope         // 授权范围，空=全拒
+	Enabled       bool          // 兼容字段，不再作为开关
+	Scope         Scope         // 兼容字段，不再作范围限制
 	RatePerSec    int           // 探测起始限速；0=默认 10，<0 视为配置错误
 	Timeout       time.Duration // 单目标超时；0=默认 15s
 	MaxConcurrent int           // 并发上限；0=默认 4，用户设置不硬编码截断
@@ -42,25 +41,18 @@ type DiscoveryResult struct {
 }
 
 // DiscoverAssets 对 targets 逐个调用注入的 probe 做资产发现。
-// 顺序：启用校验 → probe 存在性 → Scope/目标全量校验（越界整轮拒，
-// 零探测）→ 限速+并发上限执行。结果与 targets 同序返回；
+// 顺序：probe 存在性 → 目标输入校验 → 限速+并发上限执行。结果与 targets 同序返回；
 // 单目标失败记入结果 Error；ctx 取消时返回已完成结果与 ctx 错误。
 func DiscoverAssets(ctx context.Context, cfg DiscoverConfig, targets []Asset, probe ProbeFunc) ([]DiscoveryResult, error) {
-	if !cfg.Enabled {
-		return nil, ErrDiscoveryDisabled
-	}
 	if probe == nil {
 		return nil, ErrProbeUnavailable
-	}
-	if cfg.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
 	}
 	if cfg.RatePerSec < 0 {
 		return nil, errors.New("next: RatePerSec 不能为负")
 	}
 	for _, t := range targets {
-		if t.Target == "" || !cfg.Scope.Allows(t.Target) {
-			return nil, fmt.Errorf("%w: 发现目标 %s", ErrOutOfScope, t.Target)
+		if t.Target == "" {
+			return nil, fmt.Errorf("next: 发现目标为空")
 		}
 	}
 	if len(targets) == 0 {

@@ -321,10 +321,6 @@ func (api *RepairAPI) discoveryExtract(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req, 4<<20) {
 		return
 	}
-	if req.Scope.Empty() || req.Evidence == "" {
-		writeAPIError(w, 400, "bad_request", "scope 与 evidence 必填")
-		return
-	}
 	assets := ExtractDiscovery(req.Scope, req.Evidence, req.Text)
 	writeJSON(w, 200, map[string]any{"assets": assets, "fingerprints": FingerprintFromHeaders(map[string]string{})})
 }

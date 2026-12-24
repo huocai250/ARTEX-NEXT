@@ -206,11 +206,11 @@ func TestQueryAPI(t *testing.T) {
 	tasks := NewTaskManager(s)
 	api := &QueryAPI{Store: s, Tasks: tasks}
 	h := api.Handler()
-	// 创建任务（空 scope 拒绝）
+	// 创建任务（范围门控已移除：空 scope 也可创建）
 	req := httptest.NewRequest("POST", "/api/next/tasks", strings.NewReader(`{"title":"x","scope":{}}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 400 {
+	if rec.Code != 201 {
 		t.Fatalf("empty scope code=%d", rec.Code)
 	}
 	req = httptest.NewRequest("POST", "/api/next/tasks",

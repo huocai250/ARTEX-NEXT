@@ -1,74 +1,15 @@
-// 授权模型补全（V4.0 7.1/7.3）：紧急停止注册表 + 执行并发/速率限流。
+// 授权模型补全（V4.0 7.1/7.3）：执行并发/速率限流。
 // 作者：火柴(huocai250)，参考 ARTEX 授权范围思路，AGPL-3.0。
 package next
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"sync"
 	"time"
 )
-
-// ErrEmergencyStop 紧急停止已触发，全部执行拒绝（V4.0 7.1/7.3）。
-var ErrEmergencyStop = errors.New("next: 紧急停止已触发，拒绝执行")
-
-var emergencyStops = struct {
-	sync.RWMutex
-	stopped map[string]bool
-}{stopped: map[string]bool{}}
-
-func (s Scope) stopID() string {
-	if id := strings.TrimSpace(s.EmergencyStopID); id != "" {
-		return id
-	}
-	if s.Subject != "" || s.Record != "" {
-		return s.Subject + "|" + s.Record
-	}
-	return ""
-}
-
-// EmergencyStopped 静态开关或注册表命中即停。
-func (s Scope) EmergencyStopped() bool {
-	if s.EmergencyStop {
-		return true
-	}
-	id := s.stopID()
-	if id == "" {
-		return false
-	}
-	emergencyStops.RLock()
-	defer emergencyStops.RUnlock()
-	return emergencyStops.stopped[id]
-}
-
-// StopEmergency 触发紧急停止（按 Scope 的 stopID）。返回实际使用的 ID。
-func StopEmergency(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return ""
-	}
-	emergencyStops.Lock()
-	emergencyStops.stopped[id] = true
-	emergencyStops.Unlock()
-	return id
-}
-
-// ResumeEmergency 解除紧急停止（须经管理 API/人工确认后调用）。
-func ResumeEmergency(id string) {
-	emergencyStops.Lock()
-	delete(emergencyStops.stopped, strings.TrimSpace(id))
-	emergencyStops.Unlock()
-}
-
-// EmergencyStopStatus 查询某 ID 是否处于紧急停止。
-func EmergencyStopStatus(id string) bool {
-	emergencyStops.RLock()
-	defer emergencyStops.RUnlock()
-	return emergencyStops.stopped[strings.TrimSpace(id)]
-}
 
 // ExecLimiter 按 Scope 的并发/速率上限限流（工具与探测共用）。
 // 零值上限用安全默认：并发 4、速率 10/s。Acquire 阻塞等待或 ctx 取消。
@@ -362,9 +303,6 @@ func MergeProjectConstraints(child, parent Scope) Scope {
 		(child.RatePerSec <= 0 || child.RatePerSec > parent.RatePerSec) {
 		child.RatePerSec = parent.RatePerSec
 	}
-	if parent.EmergencyStop {
-		child.EmergencyStop = true
-	}
 	// 风险上限/审批门槛取更严者，任务不能放宽项目授权。
 	if pMax, ok := parent.MaxRisk(); ok {
 		if cMax, cOk := child.MaxRisk(); !cOk || cMax > pMax {
@@ -381,9 +319,8 @@ func MergeProjectConstraints(child, parent Scope) Scope {
 
 // IntersectScopes 两 Scope 取交集（第六轮 H3，Worker 本地 Scope
 // 与集群任务 Scope）：允许条目只保留被对方覆盖者，排除/禁止
-// 取并集，测试类型/时间窗/风险/审批/并发/速率取更严者，紧急
-// 停止任一触发即停。任一为空或无共同允许条目时结果 Empty，
-// 调用方必须拒绝执行。
+// 取并集，测试类型/时间窗/风险/审批/并发/速率取更严者。任一为空
+// 或无共同允许条目时结果 Empty，调用方必须拒绝执行。
 func IntersectScopes(a, b Scope) Scope {
 	coveredBy := func(host string, s Scope) bool {
 		// 整段条目整段覆盖判定（第七轮 H1）。
@@ -542,8 +479,6 @@ func IntersectScopes(a, b Scope) Scope {
 		threshold = b.ApprovalThreshold()
 	}
 	out.ApprovalFrom = ApprovalThresholdName(threshold)
-	out.EmergencyStop = a.EmergencyStop || b.EmergencyStop ||
-		a.EmergencyStopped() || b.EmergencyStopped()
 	out.Subject = b.Subject
 	if out.Subject == "" {
 		out.Subject = a.Subject
@@ -551,10 +486,6 @@ func IntersectScopes(a, b Scope) Scope {
 	out.Record = b.Record
 	if out.Record == "" {
 		out.Record = a.Record
-	}
-	out.EmergencyStopID = b.EmergencyStopID
-	if out.EmergencyStopID == "" {
-		out.EmergencyStopID = a.EmergencyStopID
 	}
 	return out
 }

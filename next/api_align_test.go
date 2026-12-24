@@ -22,7 +22,6 @@ func alignMux(t *testing.T, upstreamURL string) http.Handler {
 	reg := NewToolRegistry()
 	reg.Approver = approvals.Approver()
 	tools := NewToolSystem(reg)
-	tools.Approvals = approvals
 	if err := tools.RegisterBuiltins(); err != nil {
 		t.Fatal(err)
 	}

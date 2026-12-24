@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,16 +134,17 @@ func TestConnection(ctx context.Context, name string, c Client, model string) Co
 	return r
 }
 
-// Budget 是按 Agent/任务/项目的 Token 预算（V4.0 9.3），超限暂停/降级不无限调用。
+// Budget 是按 Agent/任务/项目记录的用量预算配置（V4.0 9.3）。
+// 仅用于展示与用量统计：超限不阻断、不降级、不暂停。
 type Budget struct {
 	Scope     string // agent:<kind> | task:<id> | project:<id>
-	MaxTokens int
+	MaxTokens int    // 历史配置字段：保留展示，不作调用门槛
 	MaxCost   float64
-	// OnExceed: pause | degrade | confirm
+	// OnExceed 历史策略字段（pause | degrade | confirm）：保留兼容，不再生效。
 	OnExceed string
 }
 
-// BudgetGuard 校验预算。
+// BudgetGuard 按 scope 累计 token/成本用量（统计用，永不因预算拒绝调用）。
 type BudgetGuard struct {
 	mu      sync.Mutex
 	budgets map[string]Budget
@@ -155,7 +155,7 @@ func NewBudgetGuard() *BudgetGuard {
 	return &BudgetGuard{budgets: map[string]Budget{}, spent: map[string]UsageRecord{}}
 }
 
-// Get 返回某 scope 预算配置。
+// Get 返回某 scope 的预算配置（展示用）。
 func (g *BudgetGuard) Get(scope string) (Budget, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -169,6 +169,7 @@ func (g *BudgetGuard) Set(b Budget) {
 	g.budgets[b.Scope] = b
 }
 
+// Charge 记账某 scope 的用量与成本并始终返回 nil：预算超限不拒绝、不降级。
 func (g *BudgetGuard) Charge(scope string, r UsageRecord) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -177,16 +178,6 @@ func (g *BudgetGuard) Charge(scope string, r UsageRecord) error {
 	s.Usage.OutputTokens += r.Usage.OutputTokens
 	s.Cost += r.Cost
 	g.spent[scope] = s
-	b, ok := g.budgets[scope]
-	if !ok {
-		return nil
-	}
-	if b.MaxTokens > 0 && s.Usage.Total() > b.MaxTokens {
-		return fmt.Errorf("next: 预算 %s token 超限 %d/%d，策略 %s", scope, s.Usage.Total(), b.MaxTokens, b.OnExceed)
-	}
-	if b.MaxCost > 0 && s.Cost > b.MaxCost {
-		return fmt.Errorf("next: 预算 %s 成本超限 %.4f/%.4f，策略 %s", scope, s.Cost, b.MaxCost, b.OnExceed)
-	}
 	return nil
 }
 

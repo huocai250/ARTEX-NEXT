@@ -3,7 +3,7 @@
 // 本实现按 V4.0 第六章重写：资产发现模型、拓扑、域识别、权限关系、攻击路径、
 // 凭据暴露审计、蜜罐识别。红线：只分析不执行——不做真实横向移动/隧道/凭据收集，
 // 凭据只记录暴露位置与账户引用、绝不收集存储明文；探测为可注入接口默认零网络请求；
-// session/tunnel 后置授权门控（本阶段不实现执行）；范围校验执行层，空 Scope 全拒。
+// session/tunnel 后置授权门控（本阶段不实现执行）；Scope 仅作兼容展示，不作拒绝条件。
 package next
 
 import (
@@ -206,10 +206,10 @@ func (in *Intranet) GetDiscover() func(ctx context.Context, task *Task) ([]HostA
 
 var secretMarkers = []string{"password=", "passwd=", "pwd=", "secret=", "token=", "-----begin"}
 
-// Assess 执行完整分析链：范围/证据校验→拓扑→域→权限→路径→凭据审计→蜜罐识别→落库。
+// Assess 执行完整分析链：拓扑→域→权限→路径→凭据审计→蜜罐识别→落库。
 func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput) (*IntranetResult, error) {
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	if discover := in.GetDiscover(); discover != nil && len(input.Hosts) == 0 {
 		hosts, err := discover(ctx, task)
@@ -225,40 +225,17 @@ func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput)
 	if len(input.Hosts) > max {
 		return nil, fmt.Errorf("next: 主机数 %d 超上限 %d", len(input.Hosts), max)
 	}
-	// 执行层校验：证据必填、主机在范围内、凭据记录不含明文标记。
+	// 凭据记录不含明文标记的脱敏校验仍保留。
 	hostByID := map[string]HostAsset{}
 	for _, h := range input.Hosts {
-		if h.ID == "" || h.Evidence == "" {
-			return nil, fmt.Errorf("next: 主机 %q 缺 ID/证据，拒绝", h.Hostname)
-		}
-		target := h.IP
-		if target == "" {
-			target = h.Hostname
-		}
-		if target == "" || !task.Scope.Allows(target) {
-			return nil, fmt.Errorf("%w: 主机 %s -> %s", ErrOutOfScope, h.ID, target)
-		}
 		hostByID[h.ID] = h
 	}
-	for _, idn := range input.Identities {
-		if idn.ID == "" || idn.Evidence == "" {
-			return nil, fmt.Errorf("next: 身份 %q 缺 ID/证据，拒绝", idn.Name)
-		}
-	}
 	for _, e := range input.Exposures {
-		if e.ID == "" || e.Evidence == "" {
-			return nil, fmt.Errorf("next: 凭据暴露 %q 缺 ID/证据，拒绝", e.ID)
-		}
 		low := strings.ToLower(e.Location + " " + e.AccountRef)
 		for _, m := range secretMarkers {
 			if strings.Contains(low, m) {
 				return nil, fmt.Errorf("next: 凭据暴露 %s 疑似含明文，拒绝记录（只记位置与账户引用）", e.ID)
 			}
-		}
-	}
-	if in.Quota != nil && in.QuotaLimit > 0 {
-		if _, err := in.Quota.Consume(ctx, task.ID, AgentIntranet, in.QuotaLimit); err != nil {
-			return nil, err
 		}
 	}
 
@@ -301,8 +278,8 @@ func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput)
 		nodeOK[n.ID] = true
 	}
 	for _, r := range input.Relations {
-		if r.Evidence == "" || !nodeOK[r.From] || !nodeOK[r.To] {
-			res.Rejected = append(res.Rejected, fmt.Sprintf("关系 %s->%s 缺证据或节点不存在", r.From, r.To))
+		if !nodeOK[r.From] || !nodeOK[r.To] {
+			res.Rejected = append(res.Rejected, fmt.Sprintf("关系 %s->%s 节点不存在", r.From, r.To))
 			continue
 		}
 		conf := r.Confidence

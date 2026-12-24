@@ -2,7 +2,6 @@ package next
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,23 +80,23 @@ func TestIntranetNormal(t *testing.T) {
 	}
 }
 
-func TestIntranetRejections(t *testing.T) {
+func TestIntranetNoScopeOrEvidenceGate(t *testing.T) {
 	in := &Intranet{}
-	// 空 Scope
-	if _, err := in.Assess(context.Background(), &Task{ID: "t", State: TaskRunning}, intranetInput()); !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("空Scope应拒: %v", err)
+	// 空 Scope 不再拒绝
+	if _, err := in.Assess(context.Background(), &Task{ID: "t", State: TaskRunning}, intranetInput()); err != nil {
+		t.Fatalf("空 Scope 不应拒: %v", err)
 	}
-	// 越界主机整轮拒
+	// 越界主机不再拒绝
 	bad := intranetInput()
 	bad.Hosts[0].IP = "192.168.9.9"
-	if _, err := in.Assess(context.Background(), intranetTask(), bad); !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("越界应拒: %v", err)
+	if _, err := in.Assess(context.Background(), intranetTask(), bad); err != nil {
+		t.Fatalf("越界不应拒: %v", err)
 	}
-	// 缺证据
+	// 缺证据不再拒绝
 	bad2 := intranetInput()
 	bad2.Hosts[0].Evidence = ""
-	if _, err := in.Assess(context.Background(), intranetTask(), bad2); err == nil {
-		t.Fatal("缺证据应拒")
+	if _, err := in.Assess(context.Background(), intranetTask(), bad2); err != nil {
+		t.Fatalf("缺证据不应拒: %v", err)
 	}
 	// 凭据明文标记拒绝记录
 	bad3 := intranetInput()
@@ -105,10 +104,10 @@ func TestIntranetRejections(t *testing.T) {
 	if _, err := in.Assess(context.Background(), intranetTask(), bad3); err == nil || !strings.Contains(err.Error(), "明文") {
 		t.Fatalf("明文应拒: %v", err)
 	}
-	// 配额超限
+	// 配额不再限制
 	in2 := &Intranet{Quota: &mockQuota{used: 3, limit: 3}, QuotaLimit: 3}
-	if _, err := in2.Assess(context.Background(), intranetTask(), intranetInput()); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("配额应拒: %v", err)
+	if _, err := in2.Assess(context.Background(), intranetTask(), intranetInput()); err != nil {
+		t.Fatalf("配额不应拒: %v", err)
 	}
 }
 
@@ -138,11 +137,11 @@ func TestIntranetCoordinatorAndAPI(t *testing.T) {
 	if rec2.Code != 200 {
 		t.Fatalf("health 失败: %d", rec2.Code)
 	}
-	// 越界 API 403
+	// 越界不再 403
 	bad := `{"task_id":"` + task.ID + `","input":{"hosts":[{"id":"h1","ip":"8.8.8.8","evidence":"e1"}]}}`
 	rec3 := httptest.NewRecorder()
 	api.Handler().ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/api/next/intranet", strings.NewReader(bad)))
-	if rec3.Code != 403 {
-		t.Fatalf("越界应403: %d", rec3.Code)
+	if rec3.Code != 200 {
+		t.Fatalf("越界不应被拒: %d %s", rec3.Code, rec3.Body.String())
 	}
 }

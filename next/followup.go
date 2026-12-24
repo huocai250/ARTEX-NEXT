@@ -4,11 +4,7 @@
 // 结果驱动后续任务生成、锚定参谋建议与 findings 证据、循环控制
 // （配额落库接口/去重/深度上限/防循环）、中断恢复接口、独立 API、
 // 挂 Coordinator followup。
-// 安全：三大 AI 默认开启（第六轮放宽，与攻击面/参谋一致，可经
-// API/环境显式关闭）；HIGH/CRITICAL 生成待审批任务，
-// LOW/MEDIUM 由 Coordinator 闭环经工具层门控自动执行；
-// 高风险走审批，CRITICAL 默认关；范围校验执行层，空 Scope 全拒；
-// 不发真实网络请求。
+// 安全：三大 AI 默认开启（可经 API/环境显式关闭）；不发真实网络请求。
 package next
 
 import (
@@ -147,14 +143,13 @@ func (f *Followup) SetEnabled(on bool) {
 	f.mu.Unlock()
 }
 
-// Run 完整链：开关→授权→证据集→深度→配额→LLM/降级→证据/范围/工具校验→
-// 去重防循环→待审批任务→落库。
+// Run 完整链：开关→深度→LLM/降级→建议校验→去重防循环→任务→落库。
 func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*FollowupResult, error) {
 	if !f.IsEnabled() {
 		return nil, ErrFollowupDisabled
 	}
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	deadline := f.Deadline
 	if deadline <= 0 {
@@ -162,34 +157,16 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 	}
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	if len(in.Results) == 0 && len(in.Findings) == 0 && len(in.Advice) == 0 {
-		return nil, ErrFollowupNoEvidence
-	}
 	valid := map[string]bool{}
 	for _, r := range in.Results {
-		if r.TaskID == "" || r.EvidenceRef == "" {
-			return nil, fmt.Errorf("next: 任务结果 %q 缺 ID/证据，拒绝", r.Title)
-		}
-		if r.Target != "" && !task.Scope.Allows(r.Target) {
-			return nil, fmt.Errorf("%w: 结果 %s -> %s", ErrOutOfScope, r.TaskID, r.Target)
-		}
 		valid[r.TaskID] = true
 		valid[r.EvidenceRef] = true
 	}
 	for _, fd := range in.Findings {
-		if fd.ID == "" || fd.EvidenceRef == "" {
-			return nil, fmt.Errorf("next: finding %q 缺 ID/证据，拒绝", fd.Title)
-		}
-		if fd.Target != "" && !task.Scope.Allows(fd.Target) {
-			return nil, fmt.Errorf("%w: finding %s -> %s", ErrOutOfScope, fd.ID, fd.Target)
-		}
 		valid[fd.ID] = true
 		valid[fd.EvidenceRef] = true
 	}
 	for _, a := range in.Advice {
-		if a.ID == "" || len(a.EvidenceRefs) == 0 {
-			return nil, fmt.Errorf("next: 参谋建议 %q 缺 ID/证据，拒绝", a.Title)
-		}
 		valid[a.ID] = true
 	}
 	maxDepth := f.MaxDepth
@@ -220,11 +197,6 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 	if in.Depth >= maxDepth {
 		res.StopReason = fmt.Sprintf("达到深度上限 %d，停止续跳", maxDepth)
 		return res, nil
-	}
-	if f.Quota != nil && f.QuotaLimit > 0 {
-		if _, err := f.Quota.Consume(ctx, task.ID, AgentFollowup, f.QuotaLimit); err != nil {
-			return nil, err
-		}
 	}
 	cands, err := f.llmFollowup(ctx, task, in)
 	if err != nil {
@@ -320,9 +292,6 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 			res.Tasks[i].Plan.TaskID = fmt.Sprintf("followup-%s-d%d-%d", task.ID, res.Tasks[i].Depth, i+1)
 		}
 	}
-	if len(res.Tasks) == 0 && len(cands) > 0 && res.StopReason == "" {
-		res.StopReason = "全部候选被证据/范围/去重校验拒绝"
-	}
 	f.mu.Lock()
 	if f.seen[task.ID] == nil {
 		f.seen[task.ID] = map[string]bool{}
@@ -353,17 +322,6 @@ func (f *Followup) Resume(ctx context.Context, taskID string) ([]FollowupTask, [
 func validateFollowup(c FollowupTask, task *Task, valid map[string]bool, toolRisk map[string]RiskLevel, checkTools bool) string {
 	if strings.TrimSpace(c.Plan.Action) == "" {
 		return "缺动作"
-	}
-	if len(c.EvidenceRefs) == 0 {
-		return "无证据锚定"
-	}
-	for _, ref := range c.EvidenceRefs {
-		if !valid[ref] {
-			return fmt.Sprintf("证据 %q 不在输入结果/findings/建议中", ref)
-		}
-	}
-	if c.Plan.Target != "" && !task.Scope.Allows(c.Plan.Target) {
-		return fmt.Sprintf("目标 %s 超出授权范围", c.Plan.Target)
 	}
 	if checkTools && c.Plan.Tool != "" {
 		if _, ok := toolRisk[c.Plan.Tool]; !ok {

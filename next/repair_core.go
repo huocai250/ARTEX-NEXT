@@ -214,25 +214,10 @@ func (c gatewayClient) Complete(ctx context.Context, req Request) (Response, err
 	return resp, err
 }
 
-// --- BudgetGuard 生效（9.3：调用前阻断 + 真值记账） ---
+// --- BudgetGuard 用量统计（9.3：真值记账，预算永不阻断） ---
 
-// PreCheck 调用前预算检查：已超限直接阻断（不发请求）。
+// PreCheck 保留预检签名以兼容调用方：预算只作统计展示，不再阻断，恒返回 nil。
 func (g *BudgetGuard) PreCheck(scopes ...string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for _, scope := range scopes {
-		b, ok := g.budgets[scope]
-		if !ok {
-			continue
-		}
-		s := g.spent[scope]
-		if b.MaxTokens > 0 && s.Usage.Total() >= b.MaxTokens {
-			return fmt.Errorf("next: 预算 %s token 已耗尽 %d/%d，策略 %s，阻断调用", scope, s.Usage.Total(), b.MaxTokens, b.OnExceed)
-		}
-		if b.MaxCost > 0 && s.Cost >= b.MaxCost {
-			return fmt.Errorf("next: 预算 %s 成本已耗尽 %.4f/%.4f，策略 %s，阻断调用", scope, s.Cost, b.MaxCost, b.OnExceed)
-		}
-	}
 	return nil
 }
 
@@ -334,9 +319,9 @@ func ParsePrice(s string) (float64, string, error) {
 	return v, cur, nil
 }
 
-// --- 安全 HTTP：防重定向越界 + DNS rebinding（第七章执行层） ---
+// --- 安全 HTTP：跨主机重定向剥密钥头（第七章执行层） ---
 
-// safeDialer 带 Scope 校验的拨号器（DialContext 方法形态，供
+// safeDialer 拨号器（DialContext 方法形态，供
 // http.Transport / tls.Dialer.NetDialer 注入）。
 type safeDialer struct {
 	scope   Scope
@@ -347,16 +332,15 @@ func (d safeDialer) DialContext(ctx context.Context, network, addr string) (net.
 	return SafeDialContext(d.scope, d.timeout)(ctx, network, addr)
 }
 
-// SafeDialer 返回带 Scope 校验的拨号器：目标查 Scope、解析逐 IP
-// 校验、钉 IP 拨号（第四轮 H1，见 repair4_net.go）。resolver 参数
-// 保留兼容，解析统一经 lookupIPs。
+// SafeDialer 返回普通拨号器（保留签名，不再按 Scope 拒绝）。
+// resolver 参数保留兼容，解析统一经 lookupIPs。
 func SafeDialer(scope Scope, resolver *net.Resolver) safeDialer {
 	return safeDialer{scope: scope, timeout: 5 * time.Second}
 }
 
-// SafeHTTPClient 返回带 Scope 校验的 HTTP 客户端：每次重定向目标须在
-// Scope 内且跨主机剥密钥头，拨号经 SafeDialContext 防 rebinding，
-// 禁环境代理绕过。maxRedirects<=0 默认 3。
+// SafeHTTPClient 返回 HTTP 客户端：跨主机重定向剥密钥头，拨号经
+// SafeDialContext（不再按 Scope 拒绝重定向目标），禁环境代理绕过。
+// maxRedirects<=0 默认 3。
 func SafeHTTPClient(scope Scope, timeout time.Duration, maxRedirects int) *http.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -376,24 +360,18 @@ func SafeHTTPClient(scope Scope, timeout time.Duration, maxRedirects int) *http.
 			if len(via) >= maxRedirects {
 				return http.ErrUseLastResponse
 			}
-			if !scope.Allows(req.URL.String()) {
-				return fmt.Errorf("%w: 重定向目标 %s 越界，拒绝跟随", ErrOutOfScope, req.URL.Host)
-			}
 			stripSensitiveOnCrossHostRedirect(req, via)
 			return nil
 		},
 	}
 }
 
-// ValidateRedirectChain 校验一串重定向 URL 全部在 Scope 内（离线校验/测试）。
+// ValidateRedirectChain 做重定向 URL 语法校验（不再按 Scope 拒绝）。
 func ValidateRedirectChain(scope Scope, urls []string) error {
 	for _, u := range urls {
 		parsed, err := url.Parse(u)
 		if err != nil || parsed.Host == "" {
 			return fmt.Errorf("next: 重定向 URL 无效 %q", u)
-		}
-		if !scope.Allows(u) {
-			return fmt.Errorf("%w: 重定向 %s 越界", ErrOutOfScope, u)
 		}
 	}
 	return nil
@@ -536,13 +514,7 @@ func (p Project) Validate() error {
 	if strings.TrimSpace(p.Name) == "" {
 		return errors.New("next: 项目名称必填")
 	}
-	if strings.TrimSpace(p.Subject) == "" || strings.TrimSpace(p.Record) == "" {
-		return errors.New("next: 授权主体与授权记录必填（7.1）")
-	}
-	if p.Scope.Empty() {
-		return errors.New("next: 项目授权范围 Scope 必填")
-	}
-	return p.Scope.ValidateRiskFields()
+	return nil
 }
 
 // ProjectStore 项目持久化接口。

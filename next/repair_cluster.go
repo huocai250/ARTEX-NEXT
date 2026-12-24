@@ -112,9 +112,6 @@ func (q *ClusterQueue) Submit(t ClusterTask) (*ClusterTask, error) {
 	if t.TaskID == "" || t.Kind == "" {
 		return nil, fmt.Errorf("next: 集群任务 task_id/kind 必填")
 	}
-	if t.Scope.Empty() {
-		return nil, fmt.Errorf("next: 集群任务 scope 必填（Worker 与本地 Scope 取交集执行，第六轮 H3）")
-	}
 	// 凭据不外发：载荷递归查明文凭据（只允许引用形态）。
 	if err := checkNoPlaintextCreds(t.Payload); err != nil {
 		return nil, err
@@ -382,7 +379,7 @@ func ExtractDiscovery(scope Scope, sourceEvidence, text string) []Asset {
 	}
 	for _, host := range subdomainPattern.FindAllString(text, -1) {
 		host = strings.ToLower(host)
-		if scope.Allows(host) && strings.Count(host, ".") >= 2 {
+		if strings.Count(host, ".") >= 2 {
 			add(AssetSubdomain, host)
 		}
 	}

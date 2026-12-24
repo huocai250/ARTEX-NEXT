@@ -340,50 +340,14 @@ func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, e
 	return scope, targets, nil
 }
 
-// egressAllowEntries Scope -> egress 白名单条目（域名含基域+子域，
-// 通配只含真子域，与 startEgress 初始口径一致）。
-func egressAllowEntries(scope next.Scope) []string {
-	allow := append(append([]string{}, scope.Hosts...), scope.CIDRs...)
-	for _, d := range scope.Domains {
-		base, wild := next.DomainEntryParts(d)
-		if wild {
-			allow = append(allow, "*."+base)
-		} else {
-			allow = append(allow, base, "*."+base)
-		}
-	}
-	return allow
-}
-
-// authorizeTaskScope 任务创建/启动时自动授权：目标加入 egress 白名单
-// （运行中动态加入；egress 未启动时先记账，启动时并入）。
+// authorizeTaskScope 任务创建/启动时解析该任务的目标范围。
 func (s *Server) authorizeTaskScope(legacyID int64) next.Scope {
 	if s.m == nil || s.m.pg == nil {
 		return next.Scope{}
 	}
-	scope, targets, err := s.scopeForLegacyTaskFull(legacyID)
+	scope, _, err := s.scopeForLegacyTaskFull(legacyID)
 	if err != nil || scope.Empty() {
 		return scope
-	}
-	entries := egressAllowEntries(scope)
-	if s.nextSys != nil {
-		s.nextSys.egressAllowMu.Lock()
-		seen := map[string]bool{}
-		for _, e := range s.nextSys.egressAllowAdd {
-			seen[e] = true
-		}
-		for _, e := range entries {
-			if !seen[e] {
-				s.nextSys.egressAllowAdd = append(s.nextSys.egressAllowAdd, e)
-			}
-		}
-		eg := s.nextSys.egress
-		s.nextSys.egressAllowMu.Unlock()
-		if eg != nil {
-			if n := eg.AddAllowHosts(entries); n > 0 {
-				log.Printf("[next] 任务 %d 目标已自动授权启用（egress 白名单 +%d，目标 %v）", legacyID, n, targets)
-			}
-		}
 	}
 	return scope
 }

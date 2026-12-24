@@ -72,27 +72,27 @@ func TestAttackSurfaceNormal(t *testing.T) {
 	}
 }
 
-func TestAttackSurfaceEvidenceRejected(t *testing.T) {
+func TestAttackSurfaceEvidenceNotGated(t *testing.T) {
 	a := &AttackSurface{LLM: mockLLM{text: `[{"asset_id":"a1","category":"web","title":"无据","severity":"high","confidence":"confirmed","evidence_ref":"nope","rationale":"r"},{"asset_id":"a1","category":"web","title":"有据","severity":"low","confidence":"suspected","evidence_ref":"ev1","rationale":"r"}]`}}
 	res, err := a.Analyze(context.Background(), testTask(), testAssets())
-	if err != nil || len(res.Entries) != 1 || len(res.Rejected) != 1 {
-		t.Fatalf("证据校验失败: %+v err=%v", res, err)
+	if err != nil || len(res.Entries) != 2 {
+		t.Fatalf("证据不应门控: %+v err=%v", res, err)
 	}
 }
 
-func TestAttackSurfaceQuotaAndScope(t *testing.T) {
+func TestAttackSurfaceNoQuotaOrScopeGate(t *testing.T) {
 	a := &AttackSurface{Quota: &mockQuota{used: 1}, QuotaLimit: 1}
-	if _, err := a.Analyze(context.Background(), testTask(), testAssets()); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("配额超限未拒: %v", err)
+	if _, err := a.Analyze(context.Background(), testTask(), testAssets()); err != nil {
+		t.Fatalf("配额不应拒: %v", err)
 	}
 	b := &AttackSurface{}
 	out := []Asset{{ID: "x", Kind: AssetWeb, Target: "https://evil.test", Evidence: "e"}}
-	if _, err := b.Analyze(context.Background(), testTask(), out); err == nil || !strings.Contains(err.Error(), "不在授权范围") {
-		t.Fatalf("范围外未拒: %v", err)
+	if _, err := b.Analyze(context.Background(), testTask(), out); err != nil {
+		t.Fatalf("范围外不应拒: %v", err)
 	}
 	empty := &Task{ID: "t2", State: TaskRunning}
-	if _, err := b.Analyze(context.Background(), empty, testAssets()); err == nil {
-		t.Fatal("空 Scope 未拒")
+	if _, err := b.Analyze(context.Background(), empty, testAssets()); err != nil {
+		t.Fatalf("空 Scope 不应拒: %v", err)
 	}
 }
 

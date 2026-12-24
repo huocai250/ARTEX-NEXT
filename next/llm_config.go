@@ -79,8 +79,8 @@ type AssignmentEntry struct {
 	AgentKind    string   `json:"agent_kind"`
 	ModelID      string   `json:"model_id"`
 	Fallbacks    []string `json:"fallbacks,omitempty"`
-	BudgetTokens int      `json:"budget_tokens,omitempty"` // Agent Token 预算（管理中心配置）
-	BudgetCost   float64  `json:"budget_cost,omitempty"`   // Agent 成本预算
+	BudgetTokens int      `json:"budget_tokens,omitempty"` // 历史预算字段：仅展示统计，不阻断调用
+	BudgetCost   float64  `json:"budget_cost,omitempty"`   // 历史成本字段：仅展示统计
 	// 路由偏好（第四轮）：备用段按成本/速度重排，价格上限硬过滤备用。
 	PreferCheap   bool    `json:"prefer_cheap,omitempty"`
 	PreferFast    bool    `json:"prefer_fast,omitempty"`
@@ -100,7 +100,7 @@ type LLMConfig struct {
 	Gateways    []GatewayEntry    `json:"gateways,omitempty"`
 	Models      []ModelEntry      `json:"models"`
 	Assignments []AssignmentEntry `json:"assignments,omitempty"`
-	// 任务/项目预算（第四轮）：任务默认预算 + 按项目预算，调用前阻断。
+	// 任务/项目预算（第四轮）：保留展示与统计，不再作为调用门槛。
 	TaskBudget      BudgetEntry            `json:"task_budget,omitempty"`
 	ProjectBudgets  map[string]BudgetEntry `json:"project_budgets,omitempty"`
 	DefaultModel    string                 `json:"default_model,omitempty"`
@@ -310,8 +310,8 @@ type LLMStack struct {
 	Assignments map[AgentKind]AssignmentEntry
 	Prices      *PriceTable
 	Gateways    map[string]*GatewayRuntime // GatewayEntry 生产消费（配额/审计/健康）
-	Budget      *BudgetGuard               // Agent/任务/项目预算生效（调用前阻断）
-	// TaskResolver 按任务 ID 解析任务（Quota/ProjectID 预算来源），
+	Budget      *BudgetGuard               // Agent/任务/项目用量统计（永不阻断）
+	// TaskResolver 按任务 ID 解析任务（用来补 ProjectID 归集用量），
 	// 生产接线注入 TaskManager.Get；为空时只用配置预算。
 	TaskResolver func(taskID string) (*Task, error)
 	Usage        *UsageTracker
@@ -445,7 +445,7 @@ func (s *LLMStack) AgentClient(kind AgentKind) Client {
 }
 
 // agentClient Agent 主链路 Client（Complete + StreamComplete 共用
-// 选路/预算逻辑，避免两条路径漂移）。
+// 选路逻辑，避免两条路径漂移）。
 type agentClient struct {
 	stack *LLMStack
 	kind  AgentKind
@@ -458,37 +458,13 @@ var (
 
 func (c agentClient) route(req Request) (RouteRequest, Request, error) {
 	s := c.stack
-	// 任务/项目预算解析：任务 Quota 与 ProjectID 经 TaskResolver，
-	// 配置 TaskBudget 作默认；预算真 Set 进 BudgetGuard 并预检。
+	// 任务解析：经 TaskResolver 补齐 ProjectID，用量按项目归集。
+	// 预算只作统计展示，不在此设置门槛、不预检拦截。
 	if req.TaskID != "" && s.TaskResolver != nil {
 		if task, err := s.TaskResolver(req.TaskID); err == nil && task != nil {
 			if req.ProjectID == "" {
 				req.ProjectID = task.ProjectID
 			}
-			if s.Budget != nil && (task.Quota.MaxTokens > 0 || task.Quota.MaxCost > 0) {
-				s.Budget.Set(Budget{Scope: "task:" + req.TaskID,
-					MaxTokens: task.Quota.MaxTokens, MaxCost: task.Quota.MaxCost,
-					OnExceed: "pause"})
-			}
-		}
-	}
-	if s.Budget != nil {
-		if req.TaskID != "" && (s.Config.TaskBudget.MaxTokens > 0 || s.Config.TaskBudget.MaxCost > 0) {
-			if _, ok := s.Budget.Get("task:" + req.TaskID); !ok {
-				s.Budget.Set(Budget{Scope: "task:" + req.TaskID,
-					MaxTokens: s.Config.TaskBudget.MaxTokens,
-					MaxCost:   s.Config.TaskBudget.MaxCost, OnExceed: "pause"})
-			}
-		}
-		scopes := []string{"agent:" + string(c.kind)}
-		if req.TaskID != "" {
-			scopes = append(scopes, "task:"+req.TaskID)
-		}
-		if req.ProjectID != "" {
-			scopes = append(scopes, "project:"+req.ProjectID)
-		}
-		if err := s.Budget.PreCheck(scopes...); err != nil {
-			return RouteRequest{}, req, err
 		}
 	}
 	// 严格选路：首选 + Assignment 备用 +（开启故障转移时）全局备用
@@ -549,7 +525,7 @@ func (c agentClient) Complete(ctx context.Context, req Request) (Response, error
 	return resp, err
 }
 
-// StreamComplete 流式主链路：预算预检→Router 流式选路→用量记账。
+// StreamComplete 流式主链路：Router 流式选路→用量记账（不做预算拦截）。
 func (c agentClient) StreamComplete(ctx context.Context, req Request,
 	onChunk func(StreamChunk) error) error {
 	rr, req, err := c.route(req)

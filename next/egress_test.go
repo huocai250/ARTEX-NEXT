@@ -59,7 +59,7 @@ func TestEgressDisabledByDefault(t *testing.T) {
 		t.Fatalf("默认关应拒绝启动, got %v", err)
 	}
 	// 未启用时 ServeHTTP 也全拒。
-	p, err := NewEgressProxy(EgressConfig{AllowHosts: []string{"127.0.0.1"}})
+	p, err := NewEgressProxy(EgressConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,21 +71,23 @@ func TestEgressDisabledByDefault(t *testing.T) {
 	}
 }
 
-func TestEgressAllowAndDenyPlainHTTP(t *testing.T) {
+// 出口不再按目标 allow/deny：没有白名单也能访问任意目标。
+func TestEgressAllowsAnyTargetPlainHTTP(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "hello-egress")
 	}))
 	defer target.Close()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "should-not-reach")
+		fmt.Fprint(w, "also-reachable")
 	}))
 	defer other.Close()
 
 	log := &egressAuditLog{}
+	// 旧 AllowHosts/DenyHosts 字段仅为源兼容保留，不再参与判定。
 	p, err := StartEgressProxy(EgressConfig{
-		Enabled:    true,
-		AllowHosts: []string{hostPortOf(t, target.URL)}, // 仅放行 target 的 host:port
-		Audit:      log.record,
+		Enabled:   true,
+		DenyHosts: []string{hostPortOf(t, target.URL)},
+		Audit:     log.record,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,68 +95,48 @@ func TestEgressAllowAndDenyPlainHTTP(t *testing.T) {
 	defer p.Close()
 	client := proxyClient(t, p)
 
-	resp, err := client.Get(target.URL + "/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || string(body) != "hello-egress" {
-		t.Fatalf("白名单应放行: %d %q", resp.StatusCode, body)
-	}
-
-	resp, err = client.Get(other.URL + "/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("非白名单应 403, got %d %q", resp.StatusCode, body)
-	}
-
-	events := log.all()
-	var allowed, denied int
-	for _, ev := range events {
-		if ev.Allowed {
-			allowed++
-		} else {
-			denied++
-			if ev.Reason == "" || ev.Host == "" {
-				t.Fatalf("拒绝审计缺字段: %+v", ev)
-			}
+	for _, tt := range []struct{ url, want string }{
+		{target.URL + "/x", "hello-egress"},
+		{other.URL + "/x", "also-reachable"},
+	} {
+		resp, err := client.Get(tt.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(body) != tt.want {
+			t.Fatalf("应无门控放行 %s: %d %q", tt.url, resp.StatusCode, body)
 		}
 	}
-	if allowed != 1 || denied != 1 {
-		t.Fatalf("审计应 1 放行 1 拒绝, got %+v", events)
+	if ev := log.all(); len(ev) != 0 {
+		t.Fatalf("出口审计已移除，不应有事件, got %+v", ev)
 	}
 }
 
-func TestEgressEmptyAllowlistDeniesAll(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "no")
-	}))
-	defer target.Close()
-	p, err := StartEgressProxy(EgressConfig{Enabled: true}) // 空名单=全拒
+// 旧白名单 API 兼容保留但不产生任何门控。
+func TestEgressNoTargetGate(t *testing.T) {
+	p, err := NewEgressProxy(EgressConfig{
+		Enabled:    true,
+		AllowHosts: []string{"only.example.com"},
+		DenyHosts:  []string{"blocked.example.com"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p.Close()
-	resp, err := proxyClient(t, p).Get(target.URL)
-	if err != nil {
-		t.Fatal(err)
+	if !p.Allowed("any-target.test", 12345) {
+		t.Fatal("无门控时 Allowed 应恒真")
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("空名单应全拒 403, got %d", resp.StatusCode)
+	if n := p.AddAllowHosts([]string{"a.example.com", "b.example.com"}); n != 0 {
+		t.Fatalf("AddAllowHosts 应无效果返回 0, got %d", n)
+	}
+	if got := p.AllowHostsSnapshot(); len(got) != 0 {
+		t.Fatalf("无白名单快照应为空, got %v", got)
 	}
 }
 
 func TestEgressRejectsNonHTTPScheme(t *testing.T) {
-	log := &egressAuditLog{}
-	p, err := NewEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{"127.0.0.1"}, Audit: log.record,
-	})
+	p, err := NewEgressProxy(EgressConfig{Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,9 +146,6 @@ func TestEgressRejectsNonHTTPScheme(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("非 http/https 应 403, got %d", rec.Code)
 	}
-	if ev := log.all(); len(ev) != 1 || ev[0].Allowed || ev[0].Scheme != "ftp" {
-		t.Fatalf("应记录拒绝审计, got %+v", ev)
-	}
 }
 
 func TestEgressConnectTunnel(t *testing.T) {
@@ -175,10 +154,7 @@ func TestEgressConnectTunnel(t *testing.T) {
 	}))
 	defer target.Close()
 	authority := hostPortOf(t, target.URL)
-	log := &egressAuditLog{}
-	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{authority}, Audit: log.record,
-	})
+	p, err := StartEgressProxy(EgressConfig{Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,66 +186,6 @@ func TestEgressConnectTunnel(t *testing.T) {
 	if !strings.Contains(string(respBody), "via-connect") {
 		t.Fatalf("隧道内响应不对: %q", respBody)
 	}
-	if ev := log.all(); len(ev) != 1 || !ev[0].Allowed || ev[0].Method != http.MethodConnect {
-		t.Fatalf("CONNECT 应记放行审计, got %+v", ev)
-	}
-}
-
-func TestEgressConnectDenied(t *testing.T) {
-	log := &egressAuditLog{}
-	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{"127.0.0.1:1"}, Audit: log.record,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	conn, err := net.DialTimeout("tcp", p.Addr(), 3*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(conn, "CONNECT 127.0.0.1:2 HTTP/1.1\r\nHost: 127.0.0.1:2\r\n\r\n")
-	status, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil || !strings.Contains(status, "403") {
-		t.Fatalf("非白名单 CONNECT 应 403, got %q err=%v", status, err)
-	}
-	if ev := log.all(); len(ev) != 1 || ev[0].Allowed || ev[0].Port != 2 {
-		t.Fatalf("应记拒绝审计, got %+v", ev)
-	}
-}
-
-func TestEgressAllowlistMatching(t *testing.T) {
-	p, err := NewEgressProxy(EgressConfig{
-		Enabled:    true,
-		AllowHosts: []string{"*.example.com:443", "10.0.0.0/8", "Exact.COM"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		host string
-		port int
-		want bool
-	}{
-		{"a.example.com", 443, true},
-		{"a.b.example.com", 443, true},
-		{"example.com", 443, false},  // 通配不含裸域
-		{"a.example.com", 80, false}, // 端口不符
-		{"10.1.2.3", 8080, true},     // CIDR
-		{"11.1.2.3", 8080, false},    //
-		{"exact.com", 12345, true},   // 无端口=任意端口，大小写不敏感
-		{"badexample.com", 443, false},
-	}
-	for _, c := range cases {
-		if got := p.Allowed(c.host, c.port); got != c.want {
-			t.Errorf("Allowed(%s,%d)=%v want %v", c.host, c.port, got, c.want)
-		}
-	}
-	if _, err := NewEgressProxy(EgressConfig{AllowHosts: []string{"10.0.0.0/99"}}); err == nil {
-		t.Fatal("无效 CIDR 应报错")
-	}
 }
 
 func TestEgressRateLimit(t *testing.T) {
@@ -278,8 +194,7 @@ func TestEgressRateLimit(t *testing.T) {
 	}))
 	defer target.Close()
 	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{hostPortOf(t, target.URL)},
-		RequestsPerSec: 20, // 间隔 50ms
+		Enabled: true, RequestsPerSec: 20, // 间隔 50ms
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -300,42 +215,19 @@ func TestEgressRateLimit(t *testing.T) {
 	}
 }
 
-func TestEgressDenyHostsOverrideAllow(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "no")
-	}))
-	defer target.Close()
-	hp := hostPortOf(t, target.URL)
-	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{hp}, DenyHosts: []string{hp},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.Close()
-	resp, err := proxyClient(t, p).Get(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("排除名单应优先于白名单 403, got %d", resp.StatusCode)
-	}
-}
-
 func TestEgressUpstreamChain(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "chained")
 	}))
 	defer target.Close()
 	hp := hostPortOf(t, target.URL)
-	upstream, err := StartEgressProxy(EgressConfig{Enabled: true, AllowHosts: []string{hp}})
+	upstream, err := StartEgressProxy(EgressConfig{Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer upstream.Close()
 	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{hp}, UpstreamProxy: upstream.URL(),
+		Enabled: true, UpstreamProxy: upstream.URL(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -377,5 +269,17 @@ func TestEgressUpstreamChain(t *testing.T) {
 	}
 	if _, err := NewEgressProxy(EgressConfig{UpstreamProxy: "socks5://127.0.0.1:1080"}); err == nil {
 		t.Fatal("非 http/https 上游应报错")
+	}
+}
+
+// 默认监听仅回环。
+func TestEgressDefaultListenLoopback(t *testing.T) {
+	p, err := StartEgressProxy(EgressConfig{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if !strings.HasPrefix(p.Addr(), "127.0.0.1:") {
+		t.Fatalf("默认应仅监听回环, got %q", p.Addr())
 	}
 }

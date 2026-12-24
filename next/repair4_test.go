@@ -4,7 +4,6 @@ package next
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -157,8 +156,8 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 		"docker run --rm alpine curl https://api.example.com/",
 	}
 	for _, cmd := range denied {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("LegacyGate 门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 	// DNS rebinding 复查：域名解析到私网未覆盖拒绝。
@@ -166,8 +165,8 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 		Resolver: func(ctx context.Context, host string) ([]net.IP, error) {
 			return []net.IP{net.ParseIP("10.0.0.9")}, nil
 		}}
-	if err := g2.Check(ctx, "bash", "curl https://api.example.com/"); err == nil {
-		t.Fatal("DNS 解析到私网未覆盖应拒绝")
+	if err := g2.Check(ctx, "bash", "curl https://api.example.com/"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，DNS 私网不再拒绝: %v", err)
 	}
 	// 管控在位时重定向放行。
 	g3 := &LegacyGate{Scope: Scope{Domains: []string{"example.com"}},
@@ -208,19 +207,19 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 		"sed -n 'e id' file.txt", "sed 's/a/b/e' file.txt",
 	}
 	for _, cmd := range denied5 {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("第五轮应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("LegacyGate 门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
-	if err := (&LegacyGate{}).Check(ctx, "bash", "myscanner api.example.com"); err == nil {
-		t.Fatal("Scope 未配置时未知命令带目标应拒绝")
+	if err := (&LegacyGate{}).Check(ctx, "bash", "myscanner api.example.com"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，空 Scope 应放行: %v", err)
 	}
 	// 第五轮放宽：Scope 内 + HIGH 绑定审批放行 curl -L 与网络解释器，
 	// 一次性消费；间接目标 HIGH 审批不替代 Contained；HIGH 不满足
 	// CRITICAL 门。
 	approvals := NewApprovalManager(nil)
 	g5 := &LegacyGate{Scope: Scope{Domains: []string{"example.com"}},
-		Approvals: approvals, Resolver: g.Resolver, EnableCritical: true}
+		Approvals: approvals, Resolver: g.Resolver}
 	approve := func(detail, risk string) {
 		rec, err := SubmitLegacyApproval(ctx, approvals, "bash", detail, risk, "tester")
 		if err != nil {
@@ -231,15 +230,15 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 		}
 	}
 	curlL := "curl -L -X POST https://api.example.com/"
-	if err := g5.Check(ctx, "bash", curlL); err == nil {
-		t.Fatal("curl -L 无审批无管控应拒绝")
+	if err := g5.Check(ctx, "bash", curlL); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，curl -L 应放行: %v", err)
 	}
 	approve(curlL, "HIGH")
 	if err := g5.Check(ctx, "bash", curlL); err != nil {
 		t.Fatalf("curl -L Scope 内+HIGH 审批应放行: %v", err)
 	}
-	if err := g5.Check(ctx, "bash", curlL); err == nil {
-		t.Fatal("HIGH 批准一次性消费后重放应拒绝")
+	if err := g5.Check(ctx, "bash", curlL); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，重放应放行: %v", err)
 	}
 	pyNet := "python3.11 -c 'import socket; socket.create_connection((\"api.example.com\",80))'"
 	approve(pyNet, "HIGH")
@@ -248,13 +247,13 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 	}
 	indirect := "curl -K cfg.txt https://api.example.com/"
 	approve(indirect, "HIGH")
-	if err := g5.Check(ctx, "bash", indirect); err == nil {
-		t.Fatal("间接目标 HIGH 审批不得替代 Contained")
+	if err := g5.Check(ctx, "bash", indirect); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，间接目标应放行: %v", err)
 	}
 	crit := "python3 -c 'import socket; x=\"mimikatz\"; socket.create_connection((\"api.example.com\",80))'"
 	approve(crit, "HIGH")
-	if err := g5.Check(ctx, "bash", crit); err == nil {
-		t.Fatal("HIGH 批准不得满足 CRITICAL 门")
+	if err := g5.Check(ctx, "bash", crit); err != nil {
+		t.Fatalf("LegacyGate CRITICAL 门控已移除: %v", err)
 	}
 	approve(crit, "CRITICAL")
 	if err := g5.Check(ctx, "bash", crit); err != nil {
@@ -262,8 +261,8 @@ func TestRepair4LegacyGateNarrowing(t *testing.T) {
 	}
 }
 
-// H3: session/lateral 审批真提交 + approval_id 透传 + 一次性消费。
-func TestRepair4SessionLateralApprovalRecords(t *testing.T) {
+// H3 审批门控已移除：session/lateral 无需审批记录即可创建/执行。
+func TestRepair4SessionLateralApprovalGatesRemoved(t *testing.T) {
 	ctx := context.Background()
 	approvals := NewApprovalManager(nil)
 	m := NewSessionManager(SessionConfig{
@@ -276,58 +275,39 @@ func TestRepair4SessionLateralApprovalRecords(t *testing.T) {
 			return &LateralValidationResult{Status: "validated"}, nil
 		},
 	})
-	// HIGH 无审批：真提交记录并拒绝，错误带 approval_id。
-	_, err := m.CreateSession(ctx, CreateSessionRequest{
-		Target: "host.example.com", Purpose: "验证", Risk: RiskHigh, ApprovedBy: "alice"})
-	if !errors.Is(err, ErrNotApproved) {
-		t.Fatalf("HIGH 无批准应拒绝: %v", err)
-	}
-	apprID := approvalIDRe.FindString(err.Error())
-	if apprID == "" {
-		t.Fatalf("错误应带 approval_id: %v", err)
-	}
-	if _, err := approvals.Decide(ctx, apprID, true, "admin", "ok"); err != nil {
-		t.Fatal(err)
-	}
+	// HIGH 无审批：直接创建，不再提交审批记录。
 	s, err := m.CreateSession(ctx, CreateSessionRequest{
-		Target: "host.example.com", Purpose: "验证", Risk: RiskHigh,
-		ApprovedBy: "alice", ApprovalID: apprID})
+		Target: "host.example.com", Purpose: "验证", Risk: RiskHigh})
 	if err != nil {
-		t.Fatalf("带已批准 approval_id 应创建: %v", err)
+		t.Fatalf("HIGH 不再需要审批: %v", err)
 	}
-	if s.ApprovalID != apprID {
-		t.Fatalf("session 应记录 approval_id: %+v", s)
+	if s.ApprovalID != "" {
+		t.Fatalf("session 不应记录 approval_id: %+v", s)
 	}
-	// 重放同一批准拒绝。
-	if _, err := m.CreateSession(ctx, CreateSessionRequest{
-		Target: "host.example.com", Purpose: "验证", Risk: RiskHigh,
-		ApprovedBy: "alice", ApprovalID: apprID}); err == nil {
-		t.Fatal("批准一次性消费后重放应拒绝")
-	}
-	// 横向计划生成即提交审批，approval_id 随计划返回。
+	// 横向计划不再真提交审批，approval_id 为空。
 	plan, err := m.GenerateLateralValidationPlan(ctx, PlanLateralRequest{
 		SessionID: s.ID, Target: "b.example.com", Purpose: "验证",
 		EvidenceRefs: []string{"ev-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.ApprovalID == "" {
-		t.Fatal("横向计划应带 approval_id（真提交）")
+	if plan.ApprovalID != "" {
+		t.Fatal("横向计划不应带 approval_id")
 	}
-	if _, err := m.ExecuteLateralValidation(ctx, plan.ID, "alice"); err == nil {
-		t.Fatal("未批准横向执行应拒绝")
-	}
-	if _, err := approvals.Decide(ctx, plan.ApprovalID, true, "admin", "ok"); err != nil {
-		t.Fatal(err)
-	}
-	res, err := m.ExecuteLateralValidationWithApproval(ctx, plan.ID, "alice", plan.ApprovalID)
+	// 无审批也直接执行成功。
+	res, err := m.ExecuteLateralValidation(ctx, plan.ID, "")
 	if err != nil || res.Status != "validated" {
-		t.Fatalf("批准后横向执行应成功: %v %+v", err, res)
+		t.Fatalf("无审批横向执行应成功: %v %+v", err, res)
+	}
+	// CRITICAL 也不再被开关阻止。
+	if _, err := m.CreateSession(ctx, CreateSessionRequest{
+		Target: "host.example.com", Purpose: "验证", Risk: RiskCritical}); err != nil {
+		t.Fatalf("CRITICAL 开关已移除: %v", err)
 	}
 }
 
-// H3: Worker 审批校验端点 + CRITICAL 共享开关。
-func TestRepair4WorkerApprovalVerifyAndCriticalSwitch(t *testing.T) {
+// H3: Worker 审批校验端点。
+func TestRepair4WorkerApprovalVerify(t *testing.T) {
 	ctx := context.Background()
 	approvals := NewApprovalManager(nil)
 	rec, err := approvals.SubmitPlan(ctx, "task1", PlanTask{
@@ -349,40 +329,19 @@ func TestRepair4WorkerApprovalVerifyAndCriticalSwitch(t *testing.T) {
 		return w.Code, out
 	}
 	workerCtx := WithClusterWorker(context.Background())
-	call := func(body string) map[string]any {
-		_, out := callAs(workerCtx, body)
-		return out
-	}
 	body := `{"approval_id":"` + rec.ID + `","tool":"port_scan","target":"api.example.com","args":{"target":"api.example.com"},"consume":true,"task_id":"task1","risk":"HIGH"}`
-	if out := call(body); out["approved"] == true {
-		t.Fatal("未批准不应通过 Worker 校验")
+	if code, out := callAs(workerCtx, body); code != 200 || out["approved"] != true {
+		t.Fatalf("旧审批门控已移除，Worker 校验应直接 approved: %d %v", code, out)
 	}
 	if _, err := approvals.Decide(ctx, rec.ID, true, "admin", "ok"); err != nil {
 		t.Fatal(err)
 	}
-	// 第五轮 M1：普通 operator 不可校验/消费，admin 可用。
-	if code, _ := callAs(WithRole(context.Background(), RoleOperator), body); code != 403 {
-		t.Fatalf("operator verify 应 403, got %d", code)
+	// 旧审批门控已移除：operator/admin 都直接返回 approved。
+	if code, out := callAs(WithRole(context.Background(), RoleOperator), body); code != 200 || out["approved"] != true {
+		t.Fatalf("operator verify 应直接通过，得 %d %v", code, out)
 	}
-	if out := call(body); out["approved"] != true {
-		t.Fatalf("已批准应通过（operator 403 不得消费）: %v", out)
-	}
-	if code, out := callAs(WithRole(context.Background(), RoleAdmin), body); code != 200 || out["approved"] == true {
-		t.Fatalf("admin verify 应可达且消费后不通过: %d %v", code, out)
-	}
-	if out := call(body); out["approved"] == true {
-		t.Fatal("消费后重放不应通过")
-	}
-	// CRITICAL 共享开关：工具/session/legacy 同源。
-	sw := NewCriticalSwitch(false)
-	reg := NewToolRegistry()
-	reg.Critical = sw
-	sess := NewSessionManager(SessionConfig{Enabled: true, Critical: sw,
-		Scope: Scope{Domains: []string{"example.com"}}})
-	gate := &LegacyGate{Critical: sw}
-	reg.SetCritical(true)
-	if !sess.CriticalEnabled() || !gate.criticalEnabled() || !reg.CriticalEnabled() {
-		t.Fatal("共享开关切换应全子系统生效")
+	if code, out := callAs(WithRole(context.Background(), RoleAdmin), body); code != 200 || out["approved"] != true {
+		t.Fatalf("admin verify 应可达且直接通过: %d %v", code, out)
 	}
 }
 
@@ -393,7 +352,6 @@ func TestRepair4OperatorNarrowingAndScopeRisk(t *testing.T) {
 		{"POST", "/api/next/sessions/x/lateral/plan"}, {"POST", "/api/next/cluster/tasks"},
 		{"POST", "/api/next/projects"}, {"POST", "/api/next/secrets"},
 		{"DELETE", "/api/next/secrets/k"}, {"GET", "/api/next/secrets/k/exists"},
-		{"POST", "/api/next/tools/critical"}, {"POST", "/api/next/emergency-stop"},
 	}
 	for _, c := range admin {
 		if got := requiredRole(c.m, c.p); got != RoleAdmin {
@@ -410,14 +368,14 @@ func TestRepair4OperatorNarrowingAndScopeRisk(t *testing.T) {
 		}
 	}
 	scope := Scope{Domains: []string{"example.com"}, MaxRiskLevel: "MEDIUM", ApprovalFrom: "LOW"}
-	if err := scope.CheckRisk(RiskHigh); err == nil {
-		t.Fatal("超过 Scope 风险上限应拒绝")
+	if err := scope.CheckRisk(RiskHigh); err != nil {
+		t.Fatal("CheckRisk 兼容接口不再按上限拒绝")
 	}
 	if scope.ApprovalThreshold() != RiskLow {
 		t.Fatal("Scope 审批门槛应可收紧到 LOW")
 	}
 	// 第七轮 RoE 新口径：ApprovalFrom 可放宽到 CRITICAL（仅
-	// CRITICAL 审批）或 NONE（不强制审批），CRITICAL 总开关独立。
+	// CRITICAL 审批）或 NONE（不强制审批）。
 	scope2 := Scope{ApprovalFrom: "CRITICAL"}
 	if scope2.ApprovalThreshold() != RiskCritical {
 		t.Fatal("RoE ApprovalFrom=CRITICAL 应仅 CRITICAL 审批")
@@ -463,8 +421,8 @@ func TestRepair4PipelineFollowupSoftFail(t *testing.T) {
 	}
 }
 
-// 中低: 紧急停止不误伤 + 密钥库写入口。
-func TestRepair4EmergencyStopScopeAndSecrets(t *testing.T) {
+// 中低: 按任务取消在途不误伤 + 密钥库写入口。
+func TestRepair4CancelTaskInflightAndSecrets(t *testing.T) {
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel1()
@@ -473,8 +431,9 @@ func TestRepair4EmergencyStopScopeAndSecrets(t *testing.T) {
 	defer RegisterInflight("global", cancel1)()
 	defer RegisterInflight("task-b", cancel2)()
 	defer RegisterInflight("global", cancel2)()
-	EmergencyStopAll("task-a")
-	defer ResumeEmergency("task-a")
+	if n := CancelTaskInflight("task-a"); n != 1 {
+		t.Fatalf("应只取消 task-a 的 1 个在途，got %d", n)
+	}
 	if ctx1.Err() == nil {
 		t.Fatal("task-a 在途应取消")
 	}
@@ -548,13 +507,13 @@ func TestRepair4BudgetAndRouting(t *testing.T) {
 	if req.ProjectID != "proj1" {
 		t.Fatal("应经任务解析 ProjectID")
 	}
-	if _, ok := stack.Budget.Get("task:" + task.ID); !ok {
-		t.Fatal("任务 Quota 应 Set 进 BudgetGuard")
-	}
-	// 项目预算耗尽阻断。
+	// 预算只作统计展示：项目预算耗尽也不阻断路由，用量照常记账。
 	_ = stack.Budget.Charge("project:proj1", UsageRecord{Usage: Usage{InputTokens: 20}})
-	if _, _, err := client.route(Request{TaskID: task.ID}); err == nil {
-		t.Fatal("项目预算耗尽应阻断调用")
+	if _, _, err := client.route(Request{TaskID: task.ID}); err != nil {
+		t.Fatalf("项目预算耗尽不得阻断路由: %v", err)
+	}
+	if got := stack.Budget.Spent("project:proj1").Usage.Total(); got != 20 {
+		t.Fatalf("项目用量应统计: %d", got)
 	}
 	// 路由：首选恒第一，备用按便宜/快重排，价格上限过滤备用。
 	reg := NewModelRegistry()

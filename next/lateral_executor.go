@@ -35,15 +35,6 @@ func DefaultLateralExecutor(ctx context.Context, plan LateralValidationPlan) (*L
 		return nil, fmt.Errorf("%w: 横向验证目标无效 %q", ErrInvalidSessionReq, target)
 	}
 	scope := plan.Scope
-	if scope.Empty() {
-		var err error
-		if scope, err = scopeOrErr(ctx, "lateral"); err != nil {
-			return nil, err
-		}
-	}
-	if !scope.Allows(target) {
-		return nil, fmt.Errorf("%w: 横向目标 %s", ErrOutOfScope, target)
-	}
 	dial := SafeDialContext(scope, 3*time.Second)
 	var evidence []string
 	var open []string

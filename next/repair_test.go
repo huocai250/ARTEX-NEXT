@@ -99,7 +99,8 @@ func TestGatewayEntryConsumedAndBudget(t *testing.T) {
 		Assignments:  []AssignmentEntry{{AgentKind: "advisor", ModelID: "m1", BudgetTokens: 10}},
 		DefaultModel: "m1",
 	}
-	stack, err := BuildLLMStack(cfg, NewUsageTracker(), nil, nil)
+	usage := NewUsageTracker()
+	stack, err := BuildLLMStack(cfg, usage, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +113,22 @@ func TestGatewayEntryConsumedAndBudget(t *testing.T) {
 	if stack.Gateways["gw1"].Requests != 1 {
 		t.Fatal("网关审计计数应记录")
 	}
-	// 预算 10 token 已花 15，下一轮阻断
-	if _, err := stack.AgentClient(AgentAdvisor).Complete(context.Background(), Request{
+	if got := stack.Budget.Spent("agent:advisor").Usage.Total(); got != 15 {
+		t.Fatalf("首次用量应记账: %d", got)
+	}
+	// 预算 10 token 已花 15（超限）：仍可调用，用量统计继续累计，不报错不降级。
+	resp, err = stack.AgentClient(AgentAdvisor).Complete(context.Background(), Request{
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
-	}); err == nil || !strings.Contains(err.Error(), "预算") {
-		t.Fatalf("BudgetGuard 应阻断: %v", err)
+	})
+	if err != nil || resp.Text != "ok" {
+		t.Fatalf("预算超限不得阻断调用: %v %+v", err, resp)
+	}
+	if got := stack.Budget.Spent("agent:advisor").Usage.Total(); got != 30 {
+		t.Fatalf("超限后仍应累计用量: %d", got)
+	}
+	sum := usage.Summary("")
+	if sum.Calls != 2 || sum.InputTokens != 20 || sum.OutputTokens != 10 {
+		t.Fatalf("用量统计应含两次调用: %+v", sum)
 	}
 }
 
@@ -203,18 +215,21 @@ func TestDiscoveryAndIntranetExtras(t *testing.T) {
 
 func TestLegacyGateAndSafeRedirect(t *testing.T) {
 	gate := &LegacyGate{Scope: Scope{Domains: []string{"example.com"}}}
-	if err := gate.Check(context.Background(), "bash", "curl https://evil.com/x"); err == nil {
-		t.Fatal("越界目标应拒")
+	if err := gate.Check(context.Background(), "bash", "curl https://evil.com/x"); err != nil {
+		t.Fatalf("旧门控已移除，越界目标应放行: %v", err)
 	}
 	if err := gate.Check(context.Background(), "bash", "curl https://a.example.com/x"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Check(context.Background(), "bash", "mimikatz sekurlsa"); err == nil {
-		t.Fatal("CRITICAL 模式默认应拒")
+	if err := gate.Check(context.Background(), "bash", "mimikatz sekurlsa"); err != nil {
+		t.Fatalf("CRITICAL 默认关开关已移除，应放行: %v", err)
 	}
 	if err := ValidateRedirectChain(Scope{Domains: []string{"example.com"}},
-		[]string{"https://a.example.com/", "https://evil.com/"}); err == nil {
-		t.Fatal("重定向越界应拒")
+		[]string{"https://a.example.com/", "https://evil.com/"}); err != nil {
+		t.Fatalf("重定向不再按 Scope 拒绝: %v", err)
+	}
+	if err := ValidateRedirectChain(Scope{}, []string{"://bad"}); err == nil {
+		t.Fatal("无效重定向 URL 仍应校验失败")
 	}
 }
 
@@ -227,8 +242,11 @@ func TestPriceAndProjectAndJSONRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Project{Name: "x"}
-	if p.Validate() == nil {
-		t.Fatal("授权必填应校验")
+	if err := p.Validate(); err != nil {
+		t.Fatalf("授权主体/记录必填已移除，仅名称应可通过: %v", err)
+	}
+	if err := (Project{}).Validate(); err == nil {
+		t.Fatal("项目名称必填应保留")
 	}
 	calls := 0
 	client := FuncClient(func(ctx context.Context, req Request) (Response, error) {

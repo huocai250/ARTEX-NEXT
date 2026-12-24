@@ -49,7 +49,7 @@ const EMPTY_STATE: LlmConfig = {
   providers: [],
   gateways: [],
   models: [],
-  assignments: AGENTS.map((agent) => ({ agent, modelId: "", budgetTokens: "" })),
+  assignments: AGENTS.map((agent) => ({ agent, modelId: "" })),
   defaultModelId: "",
   fallbackModelId: "",
   failoverEnabled: false,
@@ -172,7 +172,6 @@ export default function Page() {
               merged.assignments.find((a) => a.agent === agent) ?? {
                 agent,
                 modelId: "",
-                budgetTokens: "",
               },
           );
           if (JSON.stringify(merged) !== JSON.stringify(stateRef.current)) setState(merged);
@@ -225,7 +224,7 @@ export default function Page() {
       const saved = await nextApi.saveLlmConfig(next);
       const merged = sanitizeLlmConfig({ ...EMPTY_STATE, ...saved });
       merged.assignments = AGENTS.map(
-        (agent) => merged.assignments.find((a) => a.agent === agent) ?? { agent, modelId: "", budgetTokens: "" },
+        (agent) => merged.assignments.find((a) => a.agent === agent) ?? { agent, modelId: "" },
       );
       if (JSON.stringify(merged) !== JSON.stringify(next)) setState(merged);
       setLoaded(true);
@@ -1223,16 +1222,6 @@ export default function Page() {
                   ["", `${ui("next.llm.useDefaultModel")}（${modelName(state.defaultModelId)}）`],
                   ...state.models.map((m) => [m.id, m.name] as [string, string]),
                 ],
-              )}
-              {text(
-                ui("next.llm.tokenBudget"),
-                a.budgetTokens,
-                (v) =>
-                  setState({
-                    ...state,
-                    assignments: state.assignments.map((x) => (x.agent === a.agent ? { ...x, budgetTokens: v } : x)),
-                  }),
-                ui("next.llm.unlimitedPh"),
               )}
             </div>
           ))}

@@ -51,29 +51,29 @@ func TestAdvisorNormal(t *testing.T) {
 	}
 }
 
-func TestAdvisorEvidenceAndScopeRejected(t *testing.T) {
+func TestAdvisorNoEvidenceOrScopeGate(t *testing.T) {
 	a := &Advisor{LLM: mockLLM{text: `{"recommendations":[
 	 {"kind":"plan","title":"无据","rationale":"r","evidence_refs":["nope"],"priority":1,"risk_level":"LOW"},
 	 {"kind":"plan","title":"越界","rationale":"r","evidence_refs":["surface-t1-1"],"priority":2,"risk_level":"LOW","plan":{"action":"x","target":"https://evil.test","evidence":["surface-t1-1"]}},
 	 {"kind":"risk","title":"有据","rationale":"r","evidence_refs":["ev1"],"priority":3,"risk_level":"LOW","confidence":"suspected"}
 	]}`}}
 	res, err := a.Advise(context.Background(), testTask(), AdvisorInput{Entries: testEntries()})
-	if err != nil || len(res.Recommendations) != 1 || len(res.Rejected) != 2 {
-		t.Fatalf("证据/范围校验失败: %+v err=%v", res, err)
+	if err != nil || len(res.Recommendations) != 3 || len(res.Rejected) != 0 {
+		t.Fatalf("证据/范围不应门控: %+v err=%v", res, err)
 	}
-	// 无输入拒绝无据规划；空 Scope 拒绝
-	if _, err := a.Advise(context.Background(), testTask(), AdvisorInput{}); err == nil {
-		t.Fatal("无输入未拒")
+	// 无输入、空 Scope 不再拒绝
+	if _, err := a.Advise(context.Background(), testTask(), AdvisorInput{}); err != nil {
+		t.Fatalf("无输入不应拒: %v", err)
 	}
-	if _, err := a.Advise(context.Background(), &Task{ID: "t2", State: TaskRunning}, AdvisorInput{Entries: testEntries()}); err == nil {
-		t.Fatal("空 Scope 未拒")
+	if _, err := a.Advise(context.Background(), &Task{ID: "t2", State: TaskRunning}, AdvisorInput{Entries: testEntries()}); err != nil {
+		t.Fatalf("空 Scope 不应拒: %v", err)
 	}
 }
 
-func TestAdvisorQuota(t *testing.T) {
+func TestAdvisorNoQuotaGate(t *testing.T) {
 	a := &Advisor{Quota: &mockQuota{used: 1}, QuotaLimit: 1}
-	if _, err := a.Advise(context.Background(), testTask(), AdvisorInput{Entries: testEntries()}); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("配额超限未拒: %v", err)
+	if _, err := a.Advise(context.Background(), testTask(), AdvisorInput{Entries: testEntries()}); err != nil {
+		t.Fatalf("配额不应拒: %v", err)
 	}
 }
 

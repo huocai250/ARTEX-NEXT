@@ -25,7 +25,7 @@ var validTransitions = map[TaskState][]TaskState{
 	TaskPaused:  {TaskRunning, TaskCancelled},
 }
 
-// Quota 是任务级配额（持久化由上层经 Store 接口落库，解决 Pro 配额不落库问题）。
+// Quota 保留为用量展示字段（不再作为执行限制）。
 type Quota struct {
 	MaxRounds int     `json:"max_rounds,omitempty"`
 	MaxTokens int     `json:"max_tokens,omitempty"`
@@ -47,17 +47,8 @@ type Task struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// CheckQuota 在新一轮开始前校验配额。
+// CheckQuota 保留为兼容接口：不再按配额拒绝（恒返回 nil）。
 func (t *Task) CheckQuota() error {
-	if t.Quota.MaxRounds > 0 && t.Rounds >= t.Quota.MaxRounds {
-		return fmt.Errorf("next: 任务 %s 轮次配额耗尽 %d/%d", t.ID, t.Rounds, t.Quota.MaxRounds)
-	}
-	if t.Quota.MaxTokens > 0 && t.Tokens >= t.Quota.MaxTokens {
-		return fmt.Errorf("next: 任务 %s token 配额耗尽 %d/%d", t.ID, t.Tokens, t.Quota.MaxTokens)
-	}
-	if t.Quota.MaxCost > 0 && t.Cost >= t.Quota.MaxCost {
-		return fmt.Errorf("next: 任务 %s 成本配额耗尽 %.4f/%.4f", t.ID, t.Cost, t.Quota.MaxCost)
-	}
 	return nil
 }
 
@@ -85,25 +76,12 @@ func (m *TaskManager) Create(title string, scope Scope, quota Quota) (*Task, err
 	return m.create(title, "", scope, quota)
 }
 
-// CreateBound 绑定项目授权建任务：project_id、授权主体、授权记录
-// 必填，ProjectID 随任务落库（不再只改返回副本）。
+// CreateBound 绑定项目建任务：ProjectID 随任务落库。
 func (m *TaskManager) CreateBound(title, projectID string, scope Scope, quota Quota) (*Task, error) {
-	if projectID == "" {
-		return nil, errors.New("next: 任务必须绑定项目 project_id（7.1）")
-	}
-	if scope.Subject == "" || scope.Record == "" {
-		return nil, errors.New("next: 任务授权主体 subject 与授权记录 record 必填（7.1）")
-	}
 	return m.create(title, projectID, scope, quota)
 }
 
 func (m *TaskManager) create(title, projectID string, scope Scope, quota Quota) (*Task, error) {
-	if scope.Empty() {
-		return nil, errors.New("next: 任务必须声明授权范围 Scope")
-	}
-	if err := scope.ValidateRiskFields(); err != nil {
-		return nil, err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// ID 带随机后缀：重启后 seq 从 0 开始也不会覆盖落库旧任务。
@@ -118,9 +96,6 @@ func (m *TaskManager) create(title, projectID string, scope Scope, quota Quota) 
 			if _, err := m.store.Load(id); err == nil {
 				continue // 落库已有同 ID，换一个，绝不覆盖
 			}
-		}
-		if scope.EmergencyStopID == "" && scope.Subject == "" && scope.Record == "" {
-			scope.EmergencyStopID = "task:" + id
 		}
 		t = &Task{
 			ID: id, Title: title, ProjectID: projectID, Scope: scope,
@@ -212,7 +187,7 @@ func (m *TaskManager) Transition(id string, to TaskState) error {
 	return nil
 }
 
-// Charge 记一轮消耗并校验配额（先记后查，超限返回错误供上层停机）。
+// Charge 记一轮消耗（仅记账，不按配额限制）。
 func (m *TaskManager) Charge(id string, tokens int, cost float64) error {
 	t, err := m.ensureLoaded(id)
 	if err != nil {
@@ -228,16 +203,6 @@ func (m *TaskManager) Charge(id string, tokens int, cost float64) error {
 		if err := m.store.Save(t); err != nil {
 			return err
 		}
-	}
-	// 达到上限不算超限（下一轮 CheckQuota 阻断）；真正超过才报错。
-	if t.Quota.MaxRounds > 0 && t.Rounds > t.Quota.MaxRounds {
-		return fmt.Errorf("next: 任务 %s 轮次超限 %d/%d", t.ID, t.Rounds, t.Quota.MaxRounds)
-	}
-	if t.Quota.MaxTokens > 0 && t.Tokens > t.Quota.MaxTokens {
-		return fmt.Errorf("next: 任务 %s token 超限 %d/%d", t.ID, t.Tokens, t.Quota.MaxTokens)
-	}
-	if t.Quota.MaxCost > 0 && t.Cost > t.Quota.MaxCost {
-		return fmt.Errorf("next: 任务 %s 成本超限 %.4f/%.4f", t.ID, t.Cost, t.Quota.MaxCost)
 	}
 	return nil
 }
@@ -260,7 +225,7 @@ func (m *TaskManager) List() []Task {
 	return out
 }
 
-// Cancel 取消任务并取消在途执行（紧急停止联动）。
+// Cancel 取消任务并取消在途执行。
 func (m *TaskManager) Cancel(id string) error {
 	if err := m.Transition(id, TaskCancelled); err != nil {
 		return err

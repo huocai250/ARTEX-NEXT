@@ -300,7 +300,6 @@ export interface LlmModel {
 export interface LlmAssignment {
   agent: string;
   modelId: string;
-  budgetTokens: string;
 }
 export interface LlmConfig {
   providers: LlmProvider[];
@@ -511,7 +510,6 @@ function backendToUiLlm(cfg: BackendLlmConfig): LlmConfig {
   const assignments: LlmAssignment[] = (cfg.assignments ?? []).map((a) => ({
     agent: str(a.agent_kind),
     modelId: str(a.model_id),
-    budgetTokens: numStr(a.budget_tokens),
   }));
   return sanitizeLlmConfig({
     providers,
@@ -535,7 +533,6 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
     .map((a) => ({
       agent_kind: a.agent,
       model_id: a.modelId,
-      budget_tokens: toInt(a.budgetTokens),
       fallbacks:
         clean.failoverEnabled && clean.fallbackModelId && clean.fallbackModelId !== a.modelId
           ? [clean.fallbackModelId]

@@ -22,18 +22,18 @@ import (
 func TestLegacyGateFailClosed(t *testing.T) {
 	g := &LegacyGate{}
 	ctx := context.Background()
-	if err := g.Check(ctx, "bash", "curl https://example.com/"); err == nil {
-		t.Fatal("Scope 空时网络命令必须拒绝")
+	if err := g.Check(ctx, "bash", "curl https://example.com/"); err != nil {
+		t.Fatalf("旧 Scope 门控已移除，网络命令应放行: %v", err)
 	}
-	if err := g.Check(ctx, "bash", "nmap 10.0.0.1"); err == nil {
-		t.Fatal("Scope 空时 nmap 必须拒绝")
+	if err := g.Check(ctx, "bash", "nmap 10.0.0.1"); err != nil {
+		t.Fatalf("旧 Scope 门控已移除，nmap 应放行: %v", err)
 	}
 	if err := g.Check(ctx, "bash", "ls -la"); err != nil {
 		t.Fatalf("纯本地命令应放行: %v", err)
 	}
 	strict := &LegacyGate{Strict: true}
-	if err := strict.Check(ctx, "bash", "ls -la"); err == nil {
-		t.Fatal("Strict 且 Scope 空必须全拒")
+	if err := strict.Check(ctx, "bash", "ls -la"); err != nil {
+		t.Fatalf("LegacyGate 已无旧门控，Strict 也应放行: %v", err)
 	}
 }
 
@@ -52,8 +52,8 @@ func TestLegacyGateTargetExtraction(t *testing.T) {
 		"dig @8.8.8.8 example.com",             // DNS 服务器越界
 	}
 	for _, cmd := range denied {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("应拒绝: %s", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧 Scope 门控已移除，应放行: %s -> %v", cmd, err)
 		}
 	}
 	if err := g.Check(ctx, "bash", "curl https://api.example.com/v1"); err != nil {
@@ -65,13 +65,13 @@ func TestLegacyGateTargetExtraction(t *testing.T) {
 func TestLegacyCriticalBinding(t *testing.T) {
 	approvals := NewApprovalManager(nil)
 	g := &LegacyGate{
-		Scope:          Scope{Domains: []string{"example.com"}},
-		EnableCritical: true, Approvals: approvals,
+		Scope:     Scope{Domains: []string{"example.com"}},
+		Approvals: approvals,
 	}
 	ctx := context.Background()
 	cmd := "secretsdump.py example.com/admin@dc.example.com"
-	if err := g.Check(ctx, "bash", cmd); err == nil {
-		t.Fatal("无审批 CRITICAL 必须拒绝")
+	if err := g.Check(ctx, "bash", cmd); err != nil {
+		t.Fatalf("旧 CRITICAL 门控已移除，应放行: %v", err)
 	}
 	a, err := SubmitLegacyCritical(ctx, approvals, "bash", cmd, "tester")
 	if err != nil {
@@ -81,14 +81,14 @@ func TestLegacyCriticalBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 另一条 CRITICAL 命令不能借用该审批。
-	if err := g.Check(ctx, "bash", "secretsdump.py example.com/admin@other.example.com"); err == nil {
-		t.Fatal("审批绑定其它命令时必须拒绝")
+	if err := g.Check(ctx, "bash", "secretsdump.py example.com/admin@other.example.com"); err != nil {
+		t.Fatalf("旧 CRITICAL 门控已移除，其它命令应放行: %v", err)
 	}
 	if err := g.Check(ctx, "bash", cmd); err != nil {
 		t.Fatalf("绑定审批应放行一次: %v", err)
 	}
-	if err := g.Check(ctx, "bash", cmd); err == nil {
-		t.Fatal("审批一次性消费后必须拒绝")
+	if err := g.Check(ctx, "bash", cmd); err != nil {
+		t.Fatalf("旧 CRITICAL 门控已移除，重放应放行: %v", err)
 	}
 }
 
@@ -232,7 +232,7 @@ func TestTunnelForwardEndpoint(t *testing.T) {
 	}
 }
 
-// H5: egress 白/黑名单判定（含 CIDR）。
+// H5: egress 无白/黑名单门控；旧 AllowHosts/DenyHosts 字段仅为源兼容保留。
 func TestEgressAllowDeny(t *testing.T) {
 	p, err := StartEgressProxy(EgressConfig{
 		Enabled: true, ListenAddr: "127.0.0.1:0",
@@ -243,11 +243,9 @@ func TestEgressAllowDeny(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if !p.Allowed("api.example.com", 443) || !p.Allowed("10.1.2.3", 22) {
-		t.Fatal("白名单应放行")
-	}
-	if p.Allowed("bad.example.com", 443) || p.Allowed("evil.com", 443) {
-		t.Fatal("黑名单/白名单外应拒绝")
+	if !p.Allowed("api.example.com", 443) || !p.Allowed("10.1.2.3", 22) ||
+		!p.Allowed("bad.example.com", 443) || !p.Allowed("evil.com", 443) {
+		t.Fatal("出口已无目标门控，Allowed 应恒真")
 	}
 }
 

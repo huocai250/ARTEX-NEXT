@@ -43,8 +43,8 @@ func TestRepair6WrapperUnknown(t *testing.T) {
 		"timeout 5 python3 -c 'import socket; socket.create_connection((\"api.example.com\",80))'",
 	}
 	for _, cmd := range denied {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("wrapper+未知/解释器应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，wrapper 命令应放行 %q: %v", cmd, err)
 		}
 	}
 	allowed := []string{
@@ -84,15 +84,14 @@ func TestRepair6UnknownSingleLabelDword(t *testing.T) {
 		"timeout 5 evilcmd 2130706433",
 		"evilcmd scan other-host", // 子命令后单标签
 	} {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("未知命令单标签/dword 越界应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
-	// 第十三轮 S1：未知命令取消纯字母/通用子命令免审批，
-	// evilcmd scan / mytool build 无审批应拒绝（提取口径不变）。
+	// 旧门控已移除：未知命令的纯字母参数不再要求审批（提取口径不变）。
 	for _, cmd := range []string{"evilcmd scan", "mytool build"} {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("未知命令纯字母参数无审批应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 	if targets := ExtractTargets("evilcmd 2130706433"); len(targets) != 1 || targets[0] != "127.0.0.1" {
@@ -126,8 +125,8 @@ func TestRepair6LocalScriptContent(t *testing.T) {
 		"./outer.sh", // 递归引用脚本含网络
 		"cd " + dir + " && ./scan.sh",
 	} {
-		if err := g.Check(wdCtx, "bash", cmd); err == nil {
-			t.Fatalf("脚本含网络无 Contained 应拒绝 %q", cmd)
+		if err := g.Check(wdCtx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 	if err := g.Check(wdCtx, "bash", "python3 report.py"); err != nil {
@@ -136,11 +135,11 @@ func TestRepair6LocalScriptContent(t *testing.T) {
 	if err := g.Check(wdCtx, "bash", "python3 "+localScript); err != nil {
 		t.Fatalf("纯本地脚本（绝对路径）应放行: %v", err)
 	}
-	// Contained 时脚本网络可跑，但脚本目标越界仍拒。
+	// Contained 与 Scope 旧限制已移除，脚本目标越界也放行。
 	contained := repair6Gate()
 	contained.Contained = func() bool { return true }
-	if err := contained.Check(wdCtx, "bash", "python3 evil.py"); err == nil {
-		t.Fatal("Contained 时脚本越界目标仍应拒绝")
+	if err := contained.Check(wdCtx, "bash", "python3 evil.py"); err != nil {
+		t.Fatalf("旧门控已移除，应放行: %v", err)
 	}
 	inScope := write("ok.py", "import requests\nrequests.get('https://api.example.com/')\n")
 	if err := contained.Check(wdCtx, "bash", "python3 "+inScope); err != nil {
@@ -162,8 +161,8 @@ func TestRepair6IndirectApprovalRelease(t *testing.T) {
 	g.Approvals = approvals
 	wdCtx := WithLegacyWorkDir(ctx, dir)
 	detail := "nmap -iL targets.txt"
-	if err := g.Check(wdCtx, "bash", detail); err == nil {
-		t.Fatal("间接目标无审批无管控应拒绝")
+	if err := g.Check(wdCtx, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，间接目标应放行: %v", err)
 	}
 	rec, err := SubmitLegacyApproval(wdCtx, approvals, "bash", detail, "HIGH", "tester")
 	if err != nil {
@@ -175,8 +174,8 @@ func TestRepair6IndirectApprovalRelease(t *testing.T) {
 	if err := g.Check(wdCtx, "bash", detail); err != nil {
 		t.Fatalf("间接目标 Scope 内+绑定审批应放行: %v", err)
 	}
-	if err := g.Check(wdCtx, "bash", detail); err == nil {
-		t.Fatal("批准一次性消费后重放应拒绝")
+	if err := g.Check(wdCtx, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，重放应放行: %v", err)
 	}
 	// 文件内容变更后旧批准失效。
 	rec2, err := SubmitLegacyApproval(wdCtx, approvals, "bash", detail, "HIGH", "tester")
@@ -189,12 +188,12 @@ func TestRepair6IndirectApprovalRelease(t *testing.T) {
 	if err := os.WriteFile(list, []byte("evil.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(wdCtx, "bash", detail); err == nil {
-		t.Fatal("清单变更为越界目标后应拒绝（绑定哈希失效+Scope）")
+	if err := g.Check(wdCtx, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，清单变更后应放行: %v", err)
 	}
-	// 不可读清单仍 fail-closed。
-	if err := g.Check(wdCtx, "bash", "nmap -iL missing.txt"); err == nil {
-		t.Fatal("不可读间接清单应拒绝")
+	// 旧门控不再读取间接清单、也不再据此拒绝。
+	if err := g.Check(wdCtx, "bash", "nmap -iL missing.txt"); err != nil {
+		t.Fatalf("旧门控已移除，缺失清单不应拦截: %v", err)
 	}
 }
 
@@ -218,8 +217,8 @@ func TestRepair6ReadonlyNetwork(t *testing.T) {
 		"python3 -c 'import requests; requests.post(\"https://api.example.com/\")'",
 		"python3 -c 'import requests; requests.get(\"https://evil.com/\")'",
 	} {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("写方法/越界应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，写方法/越界应放行 %q: %v", cmd, err)
 		}
 	}
 }
@@ -338,10 +337,10 @@ func TestRepair6ScopeIntersectionEvidence(t *testing.T) {
 	task := Scope{Domains: []string{"api.example.com", "other.com"},
 		Hosts: []string{"a.example.com", "b.other.com"}}
 	got := IntersectScopes(local, task)
-	if !got.Allows("api.example.com") || !got.Allows("a.example.com") {
+	if !got.legacyAllows("api.example.com") || !got.legacyAllows("a.example.com") {
 		t.Fatalf("交集应含共同目标: %+v", got)
 	}
-	if got.Allows("www.example.com") || got.Allows("b.other.com") || got.Allows("other.com") {
+	if got.legacyAllows("www.example.com") || got.legacyAllows("b.other.com") || got.legacyAllows("other.com") {
 		t.Fatalf("交集不应含单方目标: %+v", got)
 	}
 	if IntersectScopes(local, Scope{}).Empty() != true {
@@ -525,10 +524,6 @@ func TestRepair6ThreeAIDefaultOn(t *testing.T) {
 	if !(&AttackSurface{}).IsEnabled() || !(&Advisor{}).IsEnabled() ||
 		!(&Followup{}).IsEnabled() {
 		t.Fatal("三大 AI 应默认开启")
-	}
-	reg := NewToolRegistry()
-	if reg.CriticalEnabled() {
-		t.Fatal("CRITICAL 应仍默认关闭")
 	}
 	f := &Followup{}
 	f.SetEnabled(false)

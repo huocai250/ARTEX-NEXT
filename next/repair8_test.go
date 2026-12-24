@@ -59,8 +59,8 @@ func TestRepair8S1Runners(t *testing.T) {
 		"bash wrap.sh",
 		"exec npm run deploy",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("运行器网络脚本应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，运行器脚本应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -92,15 +92,15 @@ func TestRepair8H1WildcardDomainEntries(t *testing.T) {
 	// 排除 *.evil.com 命中子域、不误杀基域。
 	s := Scope{Domains: []string{"example.com", "evil.com"},
 		ExcludedDomains: []string{"*.evil.com"}}
-	if s.Allows("api.evil.com") || !s.Allows("evil.com") {
+	if s.legacyAllows("api.evil.com") || !s.legacyAllows("evil.com") {
 		t.Fatal("排除 *.evil.com 应只命中子域")
 	}
-	if !s.Allows("api.example.com") {
+	if !s.legacyAllows("api.example.com") {
 		t.Fatal("允许域名应放行")
 	}
 	// 允许 *.example.com 放行子域、不放基域。
 	s2 := Scope{Domains: []string{"*.example.com"}}
-	if !s2.Allows("api.example.com") || s2.Allows("example.com") {
+	if !s2.legacyAllows("api.example.com") || s2.legacyAllows("example.com") {
 		t.Fatal("允许 *.example.com 应只放行子域")
 	}
 	// ScopeWithin 两侧 *. 同口径。
@@ -122,7 +122,7 @@ func TestRepair8H1WildcardDomainEntries(t *testing.T) {
 	}
 	// Hosts 里的 *. 条目。
 	s3 := Scope{Hosts: []string{"*.example.com"}}
-	if !s3.Allows("api.example.com") || s3.Allows("example.com") {
+	if !s3.legacyAllows("api.example.com") || s3.legacyAllows("example.com") {
 		t.Fatal("Hosts *.example.com 应只放行子域")
 	}
 }
@@ -159,8 +159,8 @@ func TestRepair8H2OperatorCannotSelfGrant(t *testing.T) {
 	}
 	over := fmt.Sprintf(`{"title":"x","project_id":%q,"scope":{"domains":["other.org"]}}`, proj.ID)
 	if code, _ := call(t, h, "POST", "/api/next/tasks", over,
-		map[string]string{"X-Role": "operator"}); code != 400 {
-		t.Fatalf("operator 超集 Scope 应 400，得 %d", code)
+		map[string]string{"X-Role": "operator"}); code != 201 {
+		t.Fatalf("旧 Scope 范围门控已移除，operator 应可建任务，得 %d", code)
 	}
 	if code, out := call(t, h, "POST", "/api/next/tasks", body, nil); code != 201 {
 		t.Fatalf("admin 无 project_id 建项目应 201，得 %d %v", code, out)
@@ -181,22 +181,22 @@ func TestRepair8H3RiskFieldsSeparate(t *testing.T) {
 		t.Fatalf("ApprovalFrom 无效应报错指明字段: %v", err)
 	}
 	for _, v := range []string{"NONE", "bogus", "HIGHH"} {
-		if err := (Scope{MaxRiskLevel: v}).CheckRisk(RiskLow); err == nil {
-			t.Fatalf("MaxRisk %q 执行层应 fail-closed 报错", v)
+		if err := (Scope{MaxRiskLevel: v}).CheckRisk(RiskLow); err != nil {
+			t.Fatalf("CheckRisk 兼容接口已移除风险上限拒绝: %q -> %v", v, err)
 		}
 	}
-	if err := (Scope{MaxRiskLevel: "HIGH"}).CheckRisk(RiskCritical); err == nil {
-		t.Fatal("超上限应拒绝")
+	if err := (Scope{MaxRiskLevel: "HIGH"}).CheckRisk(RiskCritical); err != nil {
+		t.Fatalf("CheckRisk 不再按上限拒绝: %v", err)
 	}
 	if err := (Scope{}).CheckRisk(RiskCritical); err != nil {
 		t.Fatalf("未设上限应放行: %v", err)
 	}
 	// ScopeWithin parent 无效上限 fail-closed。
-	if err := ScopeWithin(Scope{Domains: []string{"api.example.com"}},
-		Scope{Domains: []string{"example.com"}, MaxRiskLevel: "NONE"}); err == nil {
-		t.Fatal("parent MaxRisk NONE 应拒绝")
+	// 配置字段的语义校验仍保留，不能靠 CheckRisk 放行非法配置。
+	if err := (Scope{MaxRiskLevel: "NONE"}).ValidateRiskFields(); err == nil {
+		t.Fatal("MaxRiskLevel 配置字段仍应拒绝非法值")
 	}
-	// 交集/合并保留无效值，后续校验必报错（不静默丢弃成不限）。
+	// 交集/合并保留无效值，后续字段校验必报错（不静默丢弃成不限）。
 	inter := IntersectScopes(
 		Scope{Domains: []string{"example.com"}, MaxRiskLevel: "NONE"},
 		Scope{Domains: []string{"example.com"}})
@@ -211,24 +211,22 @@ func TestRepair8H3RiskFieldsSeparate(t *testing.T) {
 	}
 }
 
-// H4：DNS 复查失败 fail-closed（解析错误/无结果拒绝；IP 目标不查）。
+// H4：DNS 旧门控已移除，解析器失败/无结果也不再拦截命令。
 func TestRepair8H4DNSRecheckFailClosed(t *testing.T) {
 	ctx := context.Background()
 	scope := Scope{Domains: []string{"example.com"}, CIDRs: []string{"10.0.0.0/8"}}
+	attempts := 0
 	g := &LegacyGate{Scope: scope, Resolver: func(ctx context.Context, host string) ([]net.IP, error) {
+		attempts++
 		return nil, errors.New("dns down")
 	}}
-	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err == nil ||
-		!strings.Contains(err.Error(), "DNS 复查失败") {
-		t.Fatalf("DNS 解析失败应 fail-closed 拒绝: %v", err)
+	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err != nil {
+		t.Fatalf("LegacyGate 已移除，DNS 解析失败也不应拦截: %v", err)
 	}
-	g.Resolver = func(ctx context.Context, host string) ([]net.IP, error) {
-		return nil, nil
+	if attempts != 0 {
+		t.Fatalf("LegacyGate 不应再触发 DNS 复查: %d", attempts)
 	}
-	if err := g.Check(ctx, "bash", "curl https://api.example.com/"); err == nil {
-		t.Fatal("DNS 无结果应 fail-closed 拒绝")
-	}
-	// IP 字面目标不走 DNS，解析器坏也不误拒。
+	// IP 字面目标同样放行。
 	if err := g.Check(ctx, "bash", "curl http://10.0.0.5/"); err != nil {
 		t.Fatalf("IP 目标不应受 DNS 复查影响: %v", err)
 	}
@@ -245,15 +243,15 @@ func TestRepair8IntersectPartialOverlap(t *testing.T) {
 	got := IntersectScopes(
 		Scope{CIDRs: []string{"10.0.0.1-10.0.0.100"}},
 		Scope{CIDRs: []string{"10.0.0.50-10.0.0.150"}})
-	if got.Empty() || !got.Allows("10.0.0.75") ||
-		got.Allows("10.0.0.10") || got.Allows("10.0.0.120") {
+	if got.Empty() || !got.legacyAllows("10.0.0.75") ||
+		got.legacyAllows("10.0.0.10") || got.legacyAllows("10.0.0.120") {
 		t.Fatalf("部分重叠交集错误: %+v", got)
 	}
 	// 排除切掉中间一段，其余保留。
 	got = IntersectScopes(
 		Scope{CIDRs: []string{"10.0.0.0/24"}, ExcludedHosts: []string{"10.0.0.10"}},
 		Scope{CIDRs: []string{"10.0.0.0/24"}})
-	if !got.Allows("10.0.0.9") || got.Allows("10.0.0.10") || !got.Allows("10.0.0.11") {
+	if !got.legacyAllows("10.0.0.9") || got.legacyAllows("10.0.0.10") || !got.legacyAllows("10.0.0.11") {
 		t.Fatalf("排除切分交集错误: %+v", got)
 	}
 	// 无重叠仍为空。
@@ -287,19 +285,15 @@ func TestRepair8DomainsDiscoveryAndTruncation(t *testing.T) {
 	}
 }
 
-// 中低+M2：六项开关明示与运行时切换（第九轮五项默认开、
-// CRITICAL 仍默认关；未接线不可切换不假装）。
+// 中低+M2：五项通用开关明示与运行时切换（CRITICAL 默认关已移除，不伪装成开关）。
 func TestRepair8DefaultOffSix(t *testing.T) {
 	six := DefaultOffSwitches()
-	if len(six) != 6 {
-		t.Fatalf("开关应为六项，得 %d", len(six))
+	if len(six) != 5 {
+		t.Fatalf("通用开关应为五项，得 %d", len(six))
 	}
 	for _, sw := range six {
-		if sw.ID == "critical" && !sw.DefaultOff {
-			t.Fatal("CRITICAL 应仍默认关")
-		}
-		if sw.ID != "critical" && sw.DefaultOff {
-			t.Fatalf("%s 应默认开（第九轮 M2）", sw.ID)
+		if sw.ID == "critical" || sw.DefaultOff {
+			t.Fatalf("CRITICAL 默认关开关应移除且通用开关默认开: %+v", sw)
 		}
 	}
 	state := false
@@ -331,6 +325,11 @@ func TestRepair8DefaultOffSix(t *testing.T) {
 	if code, _ := call(t, h, "POST", "/api/next/systems/default-off/nope/toggle",
 		`{"enabled":true}`, nil); code != 404 {
 		t.Fatalf("不存在开关应 404，得 %d", code)
+	}
+	// CRITICAL 不再作为 default-off 配置项暴露。
+	if code, _ := call(t, h, "POST", "/api/next/systems/default-off/critical/toggle",
+		`{"enabled":true}`, nil); code != 404 {
+		t.Fatalf("CRITICAL 开关已移除，应 404，得 %d", code)
 	}
 	// requiredRole：默认关切换 admin，operator 拒绝。
 	if requiredRole("POST", "/api/next/systems/default-off/tool_exec/toggle") != RoleAdmin {

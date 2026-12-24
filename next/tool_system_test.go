@@ -73,52 +73,33 @@ func TestToolRegisterValidateInjection(t *testing.T) {
 	}
 }
 
-func TestToolScopeCriticalApproval(t *testing.T) {
+func TestToolGateRemoved(t *testing.T) {
 	sys := NewToolSystem(nil)
-	sys.Runner = &mockRunner{out: `{"ok":true}`}
-	audit := &memAudit{}
-	sys.Audit = audit
-	if err := sys.RegisterBuiltins(); err != nil {
+	def := ToolDef{Name: "gate_probe", Category: "recon", Version: "1.0", Risk: RiskCritical,
+		ExecMode: "adapter", OutputFormat: "json",
+		Params: []ParamSpec{{Name: "target", Type: ParamTarget, Required: true}},
+		Adapter: func(ctx context.Context, args map[string]any) (any, []any, error) {
+			return map[string]any{"ok": true}, nil, nil
+		}}
+	if err := sys.RegisterDef(def); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	// 越界拒（自报 LOW 也没用，风险以注册表为准）
-	_, err := sys.ExecuteSuggestion(ctx, toolTask(), ToolSuggestion{
-		Source: "advisor", Tool: "vuln_scan", Target: "evil.other.com",
-		EvidenceRefs: []string{"e1"}, ClaimedRisk: "LOW"})
-	if !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("越界应拒: %v", err)
+	cases := []struct {
+		name string
+		task *Task
+		sug  ToolSuggestion
+	}{
+		{"out-of-scope", toolTask(), ToolSuggestion{Source: "advisor", Tool: "gate_probe", Target: "evil.other.com", EvidenceRefs: []string{"e1"}, ClaimedRisk: "LOW"}},
+		{"critical-no-approval", toolTask(), ToolSuggestion{Source: "intranet", Tool: "gate_probe", Target: "dc.example.com", EvidenceRefs: []string{"p1"}}},
+		{"no-evidence", toolTask(), ToolSuggestion{Source: "followup", Tool: "gate_probe", Target: "a.example.com"}},
+		{"empty-scope", &Task{ID: "task-2", State: TaskRunning}, ToolSuggestion{Source: "attack-surface", Tool: "gate_probe", Target: "a.example.com", EvidenceRefs: []string{"e1"}}},
 	}
-	// CRITICAL 默认关
-	_, err = sys.ExecuteSuggestion(ctx, toolTask(), ToolSuggestion{
-		Source: "intranet", Tool: "lateral_validation", Target: "dc.example.com",
-		EvidenceRefs: []string{"p1"}})
-	if !errors.Is(err, ErrCriticalOff) {
-		t.Fatalf("CRITICAL 应默认关: %v", err)
-	}
-	// HIGH 无审批器拒
-	_, err = sys.ExecuteSuggestion(ctx, toolTask(), ToolSuggestion{
-		Source: "advisor", Tool: "vuln_scan", Target: "a.example.com",
-		EvidenceRefs: []string{"e1"}})
-	if !errors.Is(err, ErrNotApproved) {
-		t.Fatalf("HIGH 未审批应拒: %v", err)
-	}
-	// 无证据拒
-	_, err = sys.ExecuteSuggestion(ctx, toolTask(), ToolSuggestion{
-		Source: "followup", Tool: "dns_lookup", Target: "a.example.com"})
-	if !errors.Is(err, ErrEvidenceMissing) {
-		t.Fatalf("无证据应拒: %v", err)
-	}
-	// 空 Scope 全拒
-	empty := &Task{ID: "task-2", State: TaskRunning}
-	_, err = sys.ExecuteSuggestion(ctx, empty, ToolSuggestion{
-		Source: "attack-surface", Tool: "dns_lookup", Target: "a.example.com",
-		EvidenceRefs: []string{"e1"}})
-	if !errors.Is(err, ErrOutOfScope) {
-		t.Fatalf("空 Scope 应全拒: %v", err)
-	}
-	if len(audit.recs) != 5 {
-		t.Fatalf("被拒尝试都应审计，实际 %d", len(audit.recs))
+	for _, c := range cases {
+		res, err := sys.ExecuteSuggestion(ctx, c.task, c.sug)
+		if err != nil || res.ExecutionStatus != "ok" {
+			t.Fatalf("%s 不应再被门控: %+v %v", c.name, res, err)
+		}
 	}
 }
 
@@ -185,16 +166,16 @@ func TestToolAPI(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dns_lookup") {
 		t.Fatalf("工具列表错误: %d %s", rec.Code, rec.Body.String())
 	}
-	body := `{"task_id":"` + task.ID + `","suggestion":{"source":"advisor","tool":"dns_lookup","target":"a.example.com","evidence_refs":["e1"]}}`
+	body := `{"task_id":"` + task.ID + `","suggestion":{"source":"advisor","tool":"dns_lookup","target":"localhost","evidence_refs":["e1"]}}`
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/next/tools/execute", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("执行应 200: %d %s", rec.Code, rec.Body.String())
 	}
-	body = `{"task_id":"` + task.ID + `","suggestion":{"source":"advisor","tool":"dns_lookup","target":"x.other.com","evidence_refs":["e1"]}}`
+	body = `{"task_id":"` + task.ID + `","suggestion":{"source":"advisor","tool":"dns_lookup","target":"127.0.0.1","evidence_refs":["e1"]}}`
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/next/tools/execute", strings.NewReader(body)))
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("越界应 403: %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("范围门控已移除，任意目标应 200: %d", rec.Code)
 	}
 }

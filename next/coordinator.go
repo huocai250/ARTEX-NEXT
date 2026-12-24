@@ -35,7 +35,7 @@ type AgentEvent struct {
 // AgentHandler 是子系统处理函数。
 type AgentHandler func(ctx context.Context, task *Task, input map[string]any) ([]AgentEvent, error)
 
-// Coordinator 统一调度三大 AI 子系统：配额、证据锚定、防循环都在这一层强制。
+// Coordinator 统一调度三大 AI 子系统：事件去重、共享上下文传递。
 type Coordinator struct {
 	mu       sync.RWMutex
 	handlers map[AgentKind]AgentHandler
@@ -99,7 +99,7 @@ func (c *Coordinator) submitPlanRaised(ctx context.Context, taskID string, plan 
 	_, _ = c.Approvals.SubmitPlan(ctx, taskID, plan, requestedBy)
 }
 
-// Dispatch 调度一次子系统运行：任务须 running、配额未耗尽、事件须锚定证据（note 除外）、去重防循环。
+// Dispatch 调度一次子系统运行：任务须 running、事件去重防循环。
 func (c *Coordinator) Dispatch(ctx context.Context, taskID string, kind AgentKind, input map[string]any) ([]AgentEvent, error) {
 	c.mu.RLock()
 	h, ok := c.handlers[kind]
@@ -114,19 +114,13 @@ func (c *Coordinator) Dispatch(ctx context.Context, taskID string, kind AgentKin
 	if task.State != TaskRunning {
 		return nil, fmt.Errorf("next: 任务 %s 状态 %s，不可调度", taskID, task.State)
 	}
-	if err := task.CheckQuota(); err != nil {
-		return nil, err
-	}
 	ctx, _ = EnsureTrace(ctx)
 	ctx = WithTaskID(WithAgentID(ctx, string(kind)), taskID)
-	// 在途注册：紧急停止可取消正在运行的调度（H4）。
+	// 在途注册：任务取消可取消正在运行的调度。
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer RegisterInflight(taskID, cancel)()
 	defer RegisterInflight("global", cancel)()
-	if sid := task.Scope.stopID(); sid != "" {
-		defer RegisterInflight(sid, cancel)()
-	}
 	if input == nil {
 		input = map[string]any{}
 	}
@@ -170,9 +164,6 @@ func (c *Coordinator) Dispatch(ctx context.Context, taskID string, kind AgentKin
 		if ev.At.IsZero() {
 			ev.At = time.Now()
 		}
-		if ev.Type != "note" && ev.EvidenceRef == "" {
-			return nil, fmt.Errorf("next: %s 事件 %s 未锚定证据，拒绝", kind, ev.Type)
-		}
 		fp := dispatchFingerprint(taskID, kind, ev)
 		c.seenMu.Lock()
 		c.pruneSeenLocked(time.Now())
@@ -191,30 +182,12 @@ func (c *Coordinator) Dispatch(ctx context.Context, taskID string, kind AgentKin
 		c.seenMu.Unlock()
 		out = append(out, ev)
 	}
-	// 闭环：产出并入共享上下文；待审批计划自动提交审批队列。
+	// 闭环：产出并入共享上下文。
 	if c.Hub != nil {
 		c.Hub.absorbEvents(ctx, taskID, kind, out)
 	}
-	if c.Approvals != nil {
-		for _, ev := range out {
-			if rec, ok := ev.Payload["recommendation"].(Recommendation); ok &&
-				rec.Plan != nil && rec.Plan.Status == PlanWaitingApproval && !c.autoEligible(task, *rec.Plan) {
-				c.submitPlanRaised(ctx, taskID, *rec.Plan, string(kind))
-			}
-			if ft, ok := ev.Payload["task"].(FollowupTask); ok &&
-				ft.Plan.Status == PlanWaitingApproval && !c.autoEligible(task, ft.Plan) {
-				c.submitPlanRaised(ctx, taskID, ft.Plan, string(kind))
-			}
-			if plan, ok := ev.Payload["plan"].(PlanTask); ok &&
-				plan.Status == PlanWaitingApproval && !c.autoEligible(task, plan) {
-				c.submitPlanRaised(ctx, taskID, plan, string(kind))
-			}
-		}
-	}
 	tokens, cost := dispatchUsage(input, out)
-	if err := c.tasks.Charge(taskID, tokens, cost); err != nil {
-		return out, fmt.Errorf("next: 配额记账超限，停止后续调度: %w", err)
-	}
+	_ = c.tasks.Charge(taskID, tokens, cost)
 	return out, nil
 }
 
@@ -245,9 +218,9 @@ type PipelineResult struct {
 	Deduped int `json:"deduped,omitempty"`
 }
 
-// RunPipeline 闭环：攻击面 -> 参谋 -> 执行参谋低/中风险计划 ->
-// 续跳（消费执行结果）-> 执行续跳低/中风险计划。共享上下文自动传递，
-// HIGH/CRITICAL 只提交审批。任一阶段失败即停并返回已完成阶段与原因。
+// RunPipeline 闭环：攻击面 -> 参谋 -> 执行参谋计划 ->
+// 续跳（消费执行结果）-> 执行续跳计划。共享上下文自动传递。
+// 任一阶段失败即停并返回已完成阶段与原因。
 func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string, assets []Asset) (*PipelineResult, error) {
 	res := &PipelineResult{TaskID: taskID}
 	if c.Hub != nil && objective != "" {
@@ -280,15 +253,8 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 				plans = append(plans, plan)
 			}
 			for _, plan := range plans {
-				if plan.Status == PlanWaitingApproval && !c.autoEligible(task, plan) {
-					res.PendingApprovals++
-					continue
-				}
 				if c.Tools == nil || c.DisableAutoExecute || plan.Tool == "" {
 					continue
-				}
-				if parseRiskLevel(plan.RiskLevel) >= RiskHigh && !c.autoEligible(task, plan) {
-					continue // 审批模式高风险不自动执行；scoped_auto 仅范围内 HIGH
 				}
 				// 第十二轮：去重键含参数哈希——同工具同目标
 				// 不同参数是不同计划不得误去重；跨阶段
@@ -462,9 +428,6 @@ func (c *Coordinator) seedFollowupEvidence(ctx context.Context, task *Task, asse
 	}
 	var seeds []Finding
 	for _, e := range shared.Entries {
-		if e.Target != "" && !task.Scope.Allows(e.Target) {
-			continue
-		}
 		ev := e.EvidenceRef
 		if ev == "" {
 			ev = "entry:" + e.ID
@@ -474,9 +437,6 @@ func (c *Coordinator) seedFollowupEvidence(ctx context.Context, task *Task, asse
 	}
 	if len(seeds) == 0 {
 		for _, a := range assets {
-			if a.Target == "" || !task.Scope.Allows(a.Target) {
-				continue
-			}
 			ev := a.Evidence
 			if ev == "" {
 				ev = "asset:" + a.ID

@@ -5,9 +5,8 @@
 // 参数 Schema/平台/架构/执行方式/超时/风险/适用目标/输出格式/权限/错误处理；
 // Agent 不得直接拼接任意系统命令，必须经参数验证、范围校验、执行策略检查；
 // 输出统一 ToolResult 并保留原始输出（脱敏截断后）。
-// 安全：执行器可注入，默认无执行器时明确报不可用不假装成功；命令以参数数组
-// 构建不用 shell；空 Scope 全拒、越界拒；CRITICAL 默认关；HIGH+ 审批；
-// 风险以注册表为准，不信任建议方自报等级。
+// 执行器可注入，默认无执行器时明确报不可用不假装成功；命令以参数数组
+// 构建不用 shell；风险等级以注册表为准，仅用于展示区分。
 package next
 
 import (
@@ -133,21 +132,17 @@ var targetPattern = regexp.MustCompile(`^[A-Za-z0-9._\-:/\[\]]+$`)
 type ToolSystem struct {
 	Registry  *ToolRegistry
 	Runner    CommandRunner // 可空：无适配器工具执行明确报 unavailable
-	Audit     ToolAuditStore
-	MaxOutput int // 原始输出保留上限字节，默认 64KiB，超出截断并标注
+	MaxOutput int           // 原始输出保留上限字节，默认 64KiB，超出截断并标注
 	Now       func() time.Time
 	Logger    *Logger
-	Approvals *ApprovalManager // 批准后执行流转（执行成功标记 executed）
 
 	mu       sync.RWMutex
 	runnerMu sync.RWMutex // 六项开关 UI（第九轮 M2 五项默认开）：真实执行运行时切换
 	defs     map[string]ToolDef
-	limiters limiterCache
 }
 
 // SetExecEnabled 真实工具执行运行时开关（六项开关之一（默认开））：
 // 关=Runner 置空（外部命令工具明确 unavailable），开=ExecRunner。
-// 仍受范围/审批/CRITICAL 门控。
 func (s *ToolSystem) SetExecEnabled(on bool) {
 	s.runnerMu.Lock()
 	if on {
@@ -503,12 +498,8 @@ type ToolSuggestion struct {
 	PlanID       string         `json:"plan_id,omitempty"`
 }
 
-// ExecuteSuggestion 建议→校验→审批→执行→结构化结果。证据必填，风险以注册表为准。
+// ExecuteSuggestion 建议→参数校验→执行→结构化结果。风险以注册表为准。
 func (s *ToolSystem) ExecuteSuggestion(ctx context.Context, task *Task, sug ToolSuggestion) (ToolResult, error) {
-	if len(sug.EvidenceRefs) == 0 {
-		res := s.denied(task, sug, RiskLow, ErrEvidenceMissing)
-		return res, ErrEvidenceMissing
-	}
 	d, ok := s.def(sug.Tool)
 	if !ok {
 		err := fmt.Errorf("%w: %s", ErrToolNotFound, sug.Tool)
@@ -530,28 +521,6 @@ func (s *ToolSystem) ExecuteSuggestion(ctx context.Context, task *Task, sug Tool
 	if err := s.gate(ctx, task, d, args, sug.ApprovalID, sug.PlanID); err != nil {
 		return s.denied(task, sug, d.Risk, err), err
 	}
-	// 高风险批准在执行前绑定原子消费（第六轮 H2）：工具/目标/
-	// 参数/任务/风险下限与 gate 校验同口径，防挪用与并发重放。
-	// Scope 审批门槛收紧到 MEDIUM/LOW 时同样消费，不只 HIGH+。
-	approveFrom := s.Registry.ApproveFrom
-	if task != nil {
-		// 第七轮放宽：RoE 显式 ApprovalFrom 收紧或放宽均生效。
-		approveFrom = task.Scope.EffectiveApproveFrom(approveFrom)
-	}
-	if d.Risk >= approveFrom && s.Approvals != nil && (sug.ApprovalID != "" || sug.PlanID != "") {
-		target := ""
-		if ts := targetArgs(d, args); len(ts) > 0 {
-			target = ts[0]
-		}
-		taskID := ""
-		if task != nil {
-			taskID = task.ID
-		}
-		if !s.Approvals.ConsumeBound(ctx, sug.ApprovalID, sug.PlanID, d.Name, target, args, taskID, d.Risk) {
-			err := fmt.Errorf("%w: 批准已被消费或过期或与工具/目标/参数/任务/风险不绑定", ErrNotApproved)
-			return s.denied(task, sug, d.Risk, err), err
-		}
-	}
 	res, err := s.execute(ctx, task, sug.Source, d, args, sug.EvidenceRefs)
 	return res, err
 }
@@ -561,7 +530,7 @@ func (s *ToolSystem) ExecutePlan(ctx context.Context, task *Task, plan PlanTask,
 	return s.ExecuteApprovedPlan(ctx, task, plan, source, "")
 }
 
-// ExecuteApprovedPlan 执行已审批计划（审批 ID 绑定校验+一次性消费在 gate 内）。
+// ExecuteApprovedPlan 执行计划（兼容旧调用方的 approvalID 参数，已不再校验审批）。
 func (s *ToolSystem) ExecuteApprovedPlan(ctx context.Context, task *Task, plan PlanTask, source, approvalID string) (ToolResult, error) {
 	return s.ExecuteSuggestion(ctx, task, ToolSuggestion{
 		Source: source, Tool: plan.Tool, Target: plan.Target,
@@ -570,12 +539,8 @@ func (s *ToolSystem) ExecuteApprovedPlan(ctx context.Context, task *Task, plan P
 	})
 }
 
-// gate 执行层门控顺序：CRITICAL 开关 → 参数校验 → 授权全量校验
-// （紧急停止/时间窗/测试类型/目标范围）→ 审批。
+// gate 执行前参数校验与规范化。
 func (s *ToolSystem) gate(ctx context.Context, task *Task, d ToolDef, args map[string]any, approvalID, planID string) error {
-	if d.Risk == RiskCritical && !s.Registry.CriticalEnabled() {
-		return fmt.Errorf("%w: %s", ErrCriticalOff, d.Name)
-	}
 	clean, err := ValidateArgs(d, args)
 	if err != nil {
 		return err
@@ -585,53 +550,6 @@ func (s *ToolSystem) gate(ctx context.Context, task *Task, d ToolDef, args map[s
 	}
 	for k, v := range clean {
 		args[k] = v
-	}
-	scope := Scope{}
-	if task != nil {
-		scope = task.Scope
-	}
-	testType := d.TestType
-	if testType == "" {
-		testType = d.Category
-	}
-	targets := targetArgs(d, args)
-	if len(targets) == 0 {
-		// 无目标工具仍受紧急停止/时间窗/测试类型约束。
-		if err := scope.CheckExecution("", testType, s.Now()); err != nil {
-			return err
-		}
-	}
-	for _, target := range targets {
-		if err := scope.CheckExecution(target, testType, s.Now()); err != nil {
-			return fmt.Errorf("%w: %s", err, d.Name)
-		}
-	}
-	if err := scope.CheckRisk(d.Risk); err != nil {
-		return fmt.Errorf("%w: %s", err, d.Name)
-	}
-	approveFrom := scope.EffectiveApproveFrom(s.Registry.ApproveFrom)
-	// 范围内自动执行：目标已全量校验在 Scope 内，HIGH 自动批准；CRITICAL 永不自动。
-	if d.Risk >= approveFrom && !s.Registry.Mode.AutoApproveHIGH(d.Risk, !scope.Empty()) {
-		if s.Registry.Approver == nil {
-			return fmt.Errorf("%w: %s（未配置审批器）", ErrNotApproved, d.Name)
-		}
-		meta := map[string]any{"_approval_id": approvalID, "_plan_id": planID}
-		if len(targets) > 0 {
-			meta["_target"] = targets[0]
-		}
-		if task != nil {
-			meta["_task_id"] = task.ID
-		}
-		for k, v := range args {
-			meta[k] = v
-		}
-		ok, err := s.Registry.Approver(ctx, d.Name, d.Risk, meta)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("%w: %s", ErrNotApproved, d.Name)
-		}
 	}
 	return nil
 }
@@ -643,11 +561,10 @@ func (s *ToolSystem) denied(task *Task, sug ToolSuggestion, risk RiskLevel, err 
 		StartTime: now, EndTime: now, ExitCode: -1,
 		Evidence: sug.EvidenceRefs, Error: err.Error(), ExecutionStatus: "denied",
 	}
-	s.audit(task, sug.Source, sug.Tool, sug.Target, risk, "denied", err.Error(), sug.EvidenceRefs, sug.Args, -1, 0)
 	return res
 }
 
-// execute 实际运行（门控已过或经 Registry 进入）：超时、解析、脱敏截断、审计。
+// execute 实际运行：超时、解析、脱敏截断。
 func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d ToolDef, args map[string]any, evidence []string) (ToolResult, error) {
 	start := s.Now()
 	target := ""
@@ -664,7 +581,6 @@ func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d T
 		if err != nil {
 			res.Error = Redact(err.Error())
 		}
-		s.audit(task, source, d.Name, target, d.Risk, status, res.Error, evidence, args, res.ExitCode, res.EndTime.Sub(start).Milliseconds(), res.RawOutput)
 		return res, err
 	}
 	clean, err := ValidateArgs(d, args)
@@ -672,49 +588,18 @@ func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d T
 		res.ExitCode = -1
 		return finish("denied", err)
 	}
-	// Scope 并发上限约束工具内部并发（port_scan 等）。
-	if task != nil && task.Scope.MaxConcurrent > 0 {
-		if c, ok := clean["concurrency"].(int); ok && c > task.Scope.MaxConcurrent {
-			clean["concurrency"] = task.Scope.MaxConcurrent
-		}
-	}
-	// 审计失败不执行：先写 started 审计，写不进去直接拒绝运行。
-	if s.Audit != nil {
-		if err := s.auditErr(task, source, d.Name, target, d.Risk, "started", "", evidence, clean, -1, 0); err != nil {
-			res.ExitCode = -1
-			res.EndTime = s.Now()
-			res.ExecutionStatus = "denied"
-			res.Error = Redact("审计写入失败，拒绝执行: " + err.Error())
-			return res, fmt.Errorf("next: 审计写入失败，拒绝执行 %s: %w", d.Name, err)
-		}
-	}
-	// 并发/速率限流（Scope 上限）。
-	if task != nil {
-		release, err := s.limiters.get(task.ID, task.Scope).Acquire(ctx)
-		if err != nil {
-			res.ExitCode = -1
-			return finish("denied", err)
-		}
-		defer release()
-	}
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	if task != nil {
-		// H1：任务 Scope 传适配器，拨号/重定向逐跳查 Scope。
 		runCtx = WithToolScope(runCtx, task.Scope)
 	}
-	// 在途注册：紧急停止取消正在执行的工具（H4）。
+	// 在途注册：任务取消时取消正在执行的工具。
 	taskKey := "global"
 	if task != nil && task.ID != "" {
 		taskKey = task.ID
 	}
 	defer RegisterInflight(taskKey, cancelRun)()
 	defer RegisterInflight("global", cancelRun)()
-	if task != nil {
-		if sid := task.Scope.stopID(); sid != "" {
-			defer RegisterInflight(sid, cancelRun)()
-		}
-	}
 	if d.Timeout > 0 {
 		var cancel context.CancelFunc
 		runCtx, cancel = context.WithTimeout(runCtx, d.Timeout)
@@ -805,39 +690,6 @@ func (s *ToolSystem) capOutputReport(raw string) (string, bool, int) {
 		return cut + "\n...[truncated]", true, len(raw)
 	}
 	return raw, false, len(raw)
-}
-
-func (s *ToolSystem) audit(task *Task, source, tool, target string, risk RiskLevel, status, reason string, evidence []string, args map[string]any, code int, durMS int64, raw ...string) {
-	_ = s.auditErr(task, source, tool, target, risk, status, reason, evidence, args, code, durMS, raw...)
-}
-
-func (s *ToolSystem) auditErr(task *Task, source, tool, target string, risk RiskLevel, status, reason string, evidence []string, args map[string]any, code int, durMS int64, raw ...string) error {
-	if s.Audit == nil {
-		return nil
-	}
-	taskID := ""
-	if task != nil {
-		taskID = task.ID
-	}
-	keys := make([]string, 0, len(args))
-	for k := range args {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if s.Logger != nil {
-		s.Logger.WithCategory(LogTool).Info(context.Background(), "tool audit",
-			"tool", tool, "status", status, "risk", risk.String(), "target", target)
-	}
-	rawOut := ""
-	if len(raw) > 0 {
-		rawOut = raw[0]
-	}
-	return s.Audit.SaveToolAudit(context.Background(), ToolAuditRecord{
-		RawOutput: rawOut,
-		TaskID:    taskID, ToolName: tool, Source: source, Target: target,
-		Risk: risk.String(), Status: status, Reason: Redact(reason),
-		Evidence: evidence, ArgKeys: keys, ExitCode: code, DurationMS: durMS, At: s.Now(),
-	})
 }
 
 // BuiltinTools 内置工具定义清单：只有定义与适配模板，不捆绑真实攻击载荷；

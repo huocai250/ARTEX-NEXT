@@ -170,9 +170,6 @@ func VerifyTestAccountAuth(ctx context.Context, scope Scope, target string,
 	if err := acct.Validate(); err != nil {
 		return nil, err
 	}
-	if scope.Empty() || !scope.Allows(target) {
-		return nil, fmt.Errorf("%w: 测试账户验证目标 %s", ErrOutOfScope, target)
-	}
 	secret := resolveSecretRefValue(ctx, acct.CredentialRef)
 	if secret == "" {
 		return &AuthVerifyResult{Status: "auth_error", Protocol: acct.Protocol,

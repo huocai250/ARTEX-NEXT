@@ -41,19 +41,19 @@ func TestToolRegistryScopedAuto(t *testing.T) {
 	if _, err := reg.Execute(context.Background(), scope, "hi", nil); err != nil || !ran {
 		t.Fatalf("范围内 HIGH 应自动执行: ran=%v err=%v", ran, err)
 	}
-	// 审批模式无审批器拒绝。
+	// 审批模式已无门控：无审批器也直接执行。
 	reg.Mode = NewExecutionModeManager(ModeApproval)
-	if _, err := reg.Execute(context.Background(), scope, "hi", nil); err == nil {
-		t.Fatal("审批模式 HIGH 无审批应拒绝")
+	if _, err := reg.Execute(context.Background(), scope, "hi", nil); err != nil {
+		t.Fatalf("审批模式 HIGH 无审批不应再拒绝: %v", err)
 	}
-	// CRITICAL scoped_auto 仍须审批（开关开、无审批器拒绝）。
+	// CRITICAL 开关已无门控：不再拒绝。
 	reg.Mode = NewExecutionModeManager(ModeScopedAuto)
 	reg.EnableCritical = true
 	_ = reg.Register(ToolSpec{Name: "crit", Risk: RiskCritical,
 		Targets: func(args map[string]any) []string { return []string{"10.0.0.1"} },
 		Run:     func(ctx context.Context, args map[string]any) (any, error) { return "ok", nil }})
-	if _, err := reg.Execute(context.Background(), scope, "crit", nil); err == nil {
-		t.Fatal("CRITICAL scoped_auto 仍须人工审批")
+	if _, err := reg.Execute(context.Background(), scope, "crit", nil); err != nil {
+		t.Fatalf("CRITICAL scoped_auto 不应再拒绝: %v", err)
 	}
 }
 

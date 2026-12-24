@@ -55,7 +55,6 @@ func DefaultOffSwitches() []DefaultOffSwitch {
 		{ID: "session", Name: "session/隧道", Env: "ARTEX_NEXT_SESSION"},
 		{ID: "probe", Name: "资产探测", Env: "ARTEX_NEXT_PROBE"},
 		{ID: "discovery", Name: "内网发现", Env: "ARTEX_NEXT_DISCOVERY"},
-		{ID: "critical", Name: "CRITICAL 工具", Env: "ARTEX_NEXT_ENABLE_CRITICAL", DefaultOff: true},
 		{ID: "egress", Name: "egress 出口代理", Env: "ARTEX_NEXT_EGRESS"},
 	}
 }
@@ -315,12 +314,10 @@ func (api *SystemAPI) listSystems(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, it)
 	}
-	// 开关 UI 状态（第四轮）：session/CRITICAL/紧急停止真实状态。
+	// 开关 UI 状态：session/followup 状态（critical 与 emergency 已移除）。
 	extra := map[string]any{
-		"critical_enabled":  api.Tools != nil && api.Tools.Registry.CriticalEnabled(),
-		"session_enabled":   api.Sessions != nil && api.Sessions.Enabled(),
-		"emergency_stopped": EmergencyStopStatus("global"),
-		"followup_enabled":  api.Followup != nil && api.Followup.IsEnabled(),
+		"session_enabled":  api.Sessions != nil && api.Sessions.Enabled(),
+		"followup_enabled": api.Followup != nil && api.Followup.IsEnabled(),
 	}
 	// 六项开关明示：真实状态/环境变量/默认值（第九轮 M2
 	// 五项默认开、CRITICAL 默认关）/可切换，UI 与自检同读。
@@ -436,66 +433,11 @@ func (api *SystemAPI) followupEnabled(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *SystemAPI) toolsCritical(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if !decodeJSON(w, r, &req, 1<<20) {
-		return
-	}
-	api.Tools.Registry.SetCritical(req.Enabled) // 共享开关：session/legacy 同步生效
-	if api.Logger != nil {
-		api.Logger.WithCategory(LogAudit).Warn(r.Context(), "critical tools toggled", "enabled", req.Enabled)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "critical_enabled": req.Enabled})
+	writeAPIError(w, http.StatusGone, "gone", "CRITICAL 开关已移除")
 }
 
 func (api *SystemAPI) emergencyStop(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID     string `json:"id"`      // Scope emergency_stop_id 或 主体|记录
-		TaskID string `json:"task_id"` // 或按任务 Scope 派生
-		Stop   bool   `json:"stop"`
-	}
-	if !decodeJSON(w, r, &req, 1<<20) {
-		return
-	}
-	id := strings.TrimSpace(req.ID)
-	if id == "" && req.TaskID != "" {
-		if task, err := api.Tasks.Get(req.TaskID); err == nil {
-			id = task.Scope.stopID()
-			if id == "" {
-				id = "task:" + req.TaskID
-				// 任务无主体/记录时以任务 ID 停：需 Scope 带该 ID 才命中，
-				// 此处明确返回派生 ID 供调用方核对。
-			}
-		}
-	}
-	if id == "" {
-		writeAPIError(w, http.StatusBadRequest, "bad_request", "id 或 task_id 必填")
-		return
-	}
-	cancelled := 0
-	revoked := 0
-	if req.Stop {
-		cancelled = EmergencyStopAll(id)
-		if req.TaskID != "" {
-			cancelled += CancelInflight(req.TaskID)
-		}
-		if api.Sessions != nil {
-			revoked = api.Sessions.RevokeForEmergency(id, req.TaskID, "emergency stop "+id)
-		}
-	} else {
-		ResumeEmergency(id)
-	}
-	if api.Store != nil {
-		_ = api.Store.SaveEmergencyStop(r.Context(), id, req.Stop, "api")
-	}
-	if api.Logger != nil {
-		api.Logger.WithCategory(LogAudit).Warn(r.Context(), "emergency stop toggled",
-			"id", id, "stop", req.Stop)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "id": id, "stopped": EmergencyStopStatus(id),
-		"cancelled_inflight": cancelled, "revoked_sessions": revoked})
+	writeAPIError(w, http.StatusGone, "gone", "紧急停止已移除")
 }
 
 // setDiscoveryMaxHosts M1：UI 调发现上限（admin）。未接线 409。

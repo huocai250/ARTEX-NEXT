@@ -1,4 +1,4 @@
-// 旧系统接入与统一任务：紧急停止取消在途、旧资产/findings 喂入三大 AI
+// 旧系统接入与统一任务：在途执行取消、旧资产/findings 喂入三大 AI
 // 并回写、统一任务系统桥。旧执行路径安全门见 legacy_gate.go。
 // 作者：火柴(huocai250)，AGPL-3.0。
 package next
@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// --- 在途取消注册表（紧急停止取消在途执行） ---
+// --- 在途取消注册表（在途执行跟踪与取消） ---
 
 var inflight = struct {
 	sync.Mutex
@@ -61,7 +61,7 @@ func InflightCount() int {
 	return len(seen)
 }
 
-// CancelAllInflight 取消全部在途执行（全局紧急停止）。
+// CancelAllInflight 取消全部在途执行。
 func CancelAllInflight() int {
 	inflight.Lock()
 	var cancels []context.CancelFunc
@@ -82,11 +82,9 @@ func CancelAllInflight() int {
 	return len(cancels)
 }
 
-// EmergencyStopAll 触发紧急停止并取消在途。仅 global 取消全部；
-// 特定 id（任务 ID / Scope stopID）只取消该 id 注册的在途，不误伤
-// 其它任务（第四轮中低：紧急停止不误伤）。
-func EmergencyStopAll(id string) int {
-	StopEmergency(id)
+// CancelTaskInflight 取消指定任务名下的在途执行：传 "global" 取消全部，
+// 其它 id 只取消该 id 与 "task:"+id 注册的在途，不误伤其它任务。
+func CancelTaskInflight(id string) int {
 	if id == "global" {
 		return CancelAllInflight()
 	}
@@ -128,9 +126,6 @@ func (u *UnifiedTasks) Ensure(ref LegacyTaskRef) (*Task, error) {
 		return u.Tasks.Get(id)
 	}
 	u.mu.Unlock()
-	if ref.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 旧任务 %s 无授权范围，不能进统一任务系统", ErrOutOfScope, ref.LegacyID)
-	}
 	t, err := u.Tasks.Create(ref.Title, ref.Scope, Quota{})
 	if err != nil {
 		return nil, err

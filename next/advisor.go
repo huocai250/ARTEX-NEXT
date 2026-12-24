@@ -3,8 +3,7 @@
 // Planner、每任务≤2次、配额内存、不落库、无独立 API）；本实现按 V4.0 §4.2 重写：
 // 消费攻击面条目/任务状态/findings，结构化任务规划/风险判断/工具选择/动态调度/
 // 假设清单，每条建议证据锚定、配额落库接口、独立 API、挂 Coordinator advisor。
-// 安全：参谋只建议不执行；执行仍走 Tool Registry 范围校验+审批，
-// CRITICAL 工具默认关闭状态在建议中明示；不发真实网络请求。
+// 安全：参谋只建议不执行；不发真实网络请求。
 package next
 
 import (
@@ -133,40 +132,23 @@ type AdviceResult struct {
 	Truncated       int              `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxAdvice 被截断的建议数
 }
 
-// Advise 完整链：授权检查→证据集构建→配额→LLM/降级→证据与范围校验→排序→落库。
+// Advise 完整链：LLM/降级→建议校验→排序→落库。
 func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*AdviceResult, error) {
 	if !a.IsEnabled() {
 		return nil, ErrSystemDisabled
 	}
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
-	if len(in.Entries) == 0 && len(in.Findings) == 0 {
-		return nil, errors.New("next: 参谋无攻击面条目/findings 输入，拒绝无据规划")
-	}
-	// 证据集：攻击面条目 ID/证据、finding ID/证据。建议只能锚定这些。
+	// 证据集仅作依赖引用的兼容解析，不再因缺失而拒绝。
 	valid := map[string]bool{}
 	for _, e := range in.Entries {
-		if e.ID == "" || e.EvidenceRef == "" {
-			return nil, fmt.Errorf("next: 攻击面条目 %q 缺 ID/证据，拒绝", e.Title)
-		}
 		valid[e.ID] = true
 		valid[e.EvidenceRef] = true
 	}
 	for _, f := range in.Findings {
-		if f.ID == "" || f.EvidenceRef == "" {
-			return nil, fmt.Errorf("next: finding %q 缺 ID/证据，拒绝", f.Title)
-		}
-		if f.Target != "" && !task.Scope.Allows(f.Target) {
-			return nil, fmt.Errorf("%w: finding %s -> %s", ErrOutOfScope, f.ID, f.Target)
-		}
 		valid[f.ID] = true
 		valid[f.EvidenceRef] = true
-	}
-	if a.Quota != nil && a.QuotaLimit > 0 {
-		if _, err := a.Quota.Consume(ctx, task.ID, AgentAdvisor, a.QuotaLimit); err != nil {
-			return nil, err
-		}
 	}
 	res := &AdviceResult{EntryUsed: len(in.Entries), FindingUsed: len(in.Findings)}
 	recs, err := a.llmAdvise(ctx, task, in)
@@ -249,9 +231,6 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 			kept = append(kept, r)
 		}
 		res.Recommendations = kept
-	}
-	if len(res.Recommendations) == 0 && len(recs) > 0 {
-		return res, errors.New("next: 全部参谋建议证据/范围校验失败")
 	}
 	sort.SliceStable(res.Recommendations, func(i, j int) bool {
 		return res.Recommendations[i].Priority < res.Recommendations[j].Priority
@@ -366,31 +345,15 @@ func validateAdvice(r Recommendation, task *Task, valid map[string]bool, toolRis
 	if strings.TrimSpace(r.Title) == "" {
 		return "缺标题"
 	}
-	if len(r.EvidenceRefs) == 0 {
-		return "无证据锚定"
-	}
-	for _, ref := range r.EvidenceRefs {
-		if !valid[ref] {
-			return fmt.Sprintf("证据 %q 不在输入攻击面/findings 中", ref)
-		}
-	}
 	switch r.Kind {
 	case AdvicePlan, AdviceRisk, AdviceTool, AdviceSchedule, AdviceHypothesis:
 	default:
 		return fmt.Sprintf("种类 %q 不合法", r.Kind)
 	}
 	if r.Plan != nil {
-		if r.Plan.Target != "" && !task.Scope.Allows(r.Plan.Target) {
-			return fmt.Sprintf("计划目标 %s 超出授权范围", r.Plan.Target)
-		}
 		if checkTools && r.Plan.Tool != "" {
 			if _, ok := toolRisk[r.Plan.Tool]; !ok {
 				return fmt.Sprintf("工具 %q 未注册", r.Plan.Tool)
-			}
-		}
-		for _, ref := range r.Plan.Evidence {
-			if !valid[ref] {
-				return fmt.Sprintf("计划证据 %q 不在输入中", ref)
 			}
 		}
 	}

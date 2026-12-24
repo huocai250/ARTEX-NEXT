@@ -75,30 +75,30 @@ func TestFollowupDisabledEvidenceScope(t *testing.T) {
 	if _, err := f.Run(context.Background(), testTask(), followupInput()); !errors.Is(err, ErrFollowupDisabled) {
 		t.Fatalf("显式关闭未拒: %v", err)
 	}
-	// 证据/范围/未注册工具拒绝，有据保留
+	// 证据/范围不再拒绝
 	f2 := &Followup{Enabled: true, LLM: mockLLM{text: `{"tasks":[
 	 {"reason":"无据","evidence_refs":["nope"],"plan":{"action":"x","priority":1}},
 	 {"reason":"越界","evidence_refs":["f1"],"plan":{"action":"y","target":"https://evil.test","priority":2}},
 	 {"reason":"有据","evidence_refs":["rev1"],"confidence":"suspected","plan":{"action":"复核结果","target":"https://www.example.com/login","priority":3}}
 	]}`}}
 	res, err := f2.Run(context.Background(), testTask(), followupInput())
-	if err != nil || len(res.Tasks) != 1 || len(res.Rejected) != 2 {
-		t.Fatalf("证据/范围校验失败: %+v err=%v", res, err)
+	if err != nil || len(res.Tasks) != 3 || len(res.Rejected) != 0 {
+		t.Fatalf("证据/范围不应门控: %+v err=%v", res, err)
 	}
-	// 空 Scope / 无输入拒绝
-	if _, err := f2.Run(context.Background(), &Task{ID: "t2", State: TaskRunning}, followupInput()); err == nil {
-		t.Fatal("空 Scope 未拒")
+	// 空 Scope / 无输入不再拒绝
+	if _, err := f2.Run(context.Background(), &Task{ID: "t2", State: TaskRunning}, followupInput()); err != nil {
+		t.Fatalf("空 Scope 不应拒: %v", err)
 	}
-	if _, err := f2.Run(context.Background(), testTask(), FollowupInput{}); err == nil {
-		t.Fatal("无输入未拒")
+	if _, err := f2.Run(context.Background(), testTask(), FollowupInput{}); err != nil {
+		t.Fatalf("无输入不应拒: %v", err)
 	}
 }
 
 func TestFollowupQuotaDepthDedup(t *testing.T) {
-	// 配额超限
+	// 配额不再拒绝
 	f := &Followup{Enabled: true, Quota: &mockQuota{used: 1}, QuotaLimit: 1}
-	if _, err := f.Run(context.Background(), testTask(), followupInput()); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("配额超限未拒: %v", err)
+	if _, err := f.Run(context.Background(), testTask(), followupInput()); err != nil {
+		t.Fatalf("配额不应拒: %v", err)
 	}
 	// 深度上限停机（不报错，给停止原因）
 	f2 := &Followup{Enabled: true, MaxDepth: 3}

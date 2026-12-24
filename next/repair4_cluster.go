@@ -1,10 +1,5 @@
-// 第四轮修复 H3：Worker 审批校验端点。作者：火柴(huocai250)，AGPL-3.0。
-// Worker 本地无审批记录，HIGH/CRITICAL 执行前经控制面校验
-// approval_id 已批准且绑定工具/目标/参数哈希，并可原子一次性消费；
-// 不能只凭集群载荷自报 approval_id 放行。路径在 /api/next/cluster/
-// 下，Worker 用 X-Cluster-Token 即可达（operator 角色）。
-// 第五轮 M1：verify 含一次性消费，限集群 Worker 身份或 admin，
-// 普通 operator（API token/人类）不得校验或消费他人批准。
+// 第四轮修复 H3：Worker 审批校验端点（兼容保留）。
+// 审批门控已移除：直接返回 approved=true，不再检查/消费任何批准记录。
 package next
 
 import (
@@ -16,15 +11,6 @@ import (
 )
 
 func (api *SystemAPI) verifyClusterApproval(w http.ResponseWriter, r *http.Request) {
-	if !IsClusterWorker(r.Context()) && RoleFromContext(r.Context()) != RoleAdmin {
-		writeAPIError(w, http.StatusForbidden, "forbidden",
-			"集群审批校验限 Worker/admin（operator 不可校验或消费批准）")
-		return
-	}
-	if api.Approvals == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "审批未接线")
-		return
-	}
 	var req struct {
 		ApprovalID string         `json:"approval_id"`
 		PlanID     string         `json:"plan_id"`
@@ -37,28 +23,6 @@ func (api *SystemAPI) verifyClusterApproval(w http.ResponseWriter, r *http.Reque
 		Risk   string `json:"risk"`
 	}
 	if !decodeJSON(w, r, &req, 1<<20) {
-		return
-	}
-	if req.ApprovalID == "" && req.PlanID == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"approved": false, "reason": "无 approval_id/plan_id"})
-		return
-	}
-	// 重启后内存为空时从落库回填。
-	if !api.Approvals.IsApproved(req.ApprovalID, req.PlanID) {
-		_ = api.Approvals.List(r.Context(), "", "approved")
-	}
-	if req.TaskID == "" || req.Risk == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"approved": false, "reason": "task_id/risk 必填（审批绑定任务与风险下限）"})
-		return
-	}
-	minRisk := parseRiskLevel(req.Risk)
-	if !api.Approvals.IsApprovedForWithRisk(req.ApprovalID, req.PlanID, req.Tool, req.Target, req.Args, req.TaskID, minRisk) {
-		writeJSON(w, http.StatusOK, map[string]any{"approved": false, "reason": "未批准或与工具/目标/参数/任务/风险不绑定"})
-		return
-	}
-	if req.Consume && !api.Approvals.ConsumeBound(r.Context(), req.ApprovalID, req.PlanID,
-		req.Tool, req.Target, req.Args, req.TaskID, minRisk) {
-		writeJSON(w, http.StatusOK, map[string]any{"approved": false, "reason": "批准已被消费或过期"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approved": true})

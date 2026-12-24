@@ -69,11 +69,11 @@ func TestInScopeSocketScriptScopedAutoPasses(t *testing.T) {
 	if err := g.Check(wd, "bash", "python probe.py"); err != nil {
 		t.Fatalf("范围内真实目标脚本 scoped_auto 应放行: %v", err)
 	}
-	// 越界真实目标仍拒。
+	// 范围门控已移除：越界真实目标也不再由 LegacyGate 拒绝。
 	repair7Write(t, dir, "out.py",
 		"import socket\ns = socket.create_connection(('www.evil.com', 443))\n")
-	if err := g.Check(wd, "bash", "python out.py"); err == nil {
-		t.Fatal("越界目标脚本应拒绝")
+	if err := g.Check(wd, "bash", "python out.py"); err != nil {
+		t.Fatalf("范围门控已移除，越界目标脚本应放行: %v", err)
 	}
 }
 
@@ -149,14 +149,14 @@ func TestSysScriptPassesGate(t *testing.T) {
 	if err := g.Check(wd, "bash", "python mk.py && python load.py 0"); err != nil {
 		t.Fatalf("含 sys 的范围内脚本不应被拒: %v", err)
 	}
-	// 越界真实域名仍拒（范围门控保留）。
+	// 范围门控已移除：越界真实域名同样放行。
 	repair7Write(t, dir, "out2.py",
 		"import socket, sys\ns = socket.create_connection(('www.evil.com', 443))\nprint(sys.argv)\n")
-	if err := g.Check(wd, "bash", "python out2.py"); err == nil {
-		t.Fatal("越界目标脚本应拒绝")
+	if err := g.Check(wd, "bash", "python out2.py"); err != nil {
+		t.Fatalf("范围门控已移除，越界目标脚本应放行: %v", err)
 	}
-	// 网络工具纯字母单标签无目标可查仍 fail-closed。
-	if err := g.Check(wd, "bash", "curl myhost:8080"); err == nil {
-		t.Fatal("网络工具无可校验目标应拒绝")
+	// 范围门控已移除：无可校验目标不再因旧门控失败。
+	if err := g.Check(wd, "bash", "curl myhost:8080"); err != nil {
+		t.Fatalf("范围门控已移除，无可校验目标应放行: %v", err)
 	}
 }

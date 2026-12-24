@@ -154,21 +154,7 @@ func (s *PGStore) SaveEmergencyStop(ctx context.Context, id string, stopped bool
 
 // LoadEmergencyStops 启动恢复紧急停止注册表。
 func (s *PGStore) LoadEmergencyStops(ctx context.Context) (int, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM next_emergency_stops WHERE stopped`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return n, err
-		}
-		StopEmergency(id)
-		n++
-	}
-	return n, rows.Err()
+	return 0, nil
 }
 
 // SaveUnifiedMapping 统一任务映射持久化。

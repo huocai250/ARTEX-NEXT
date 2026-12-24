@@ -493,9 +493,8 @@ export const nextMessages = {
   "next.llm.assignments": ["Agent 模型分配与故障转移", "Agent model assignment & failover"],
   "next.llm.agent": ["Agent：{{agent}}", "Agent: {{agent}}"],
   "next.llm.useDefaultModel": ["用默认模型", "Use default model"],
-  "next.llm.tokenBudget": ["Token 预算", "Token budget"],
   "next.llm.failover": ["故障转移（失败切备用模型：{{model}}）", "Failover (switch to fallback on failure: {{model}})"],
-  "next.llm.saveAll": ["保存全部分配/预算", "Save all assignments/budgets"],
+  "next.llm.saveAll": ["保存全部分配", "Save all assignments"],
   "next.llm.test": ["模型连接测试", "Test model connection"],
   "next.llm.testing": ["测试中…", "Testing…"],
   "next.llm.testOk": [
@@ -574,8 +573,8 @@ export const nextMessages = {
   "next.llm.testItemFail": ["未通过", "Fail"],
   "next.llm.latencySec": ["{{seconds}} 秒", "{{seconds}}s"],
   "next.llm.assignmentsDesc": [
-    "每个 Agent 可单独指定模型与 Token 预算；留空用默认模型。改模型下拉立即保存（不闪屏），预算改完点下方保存。",
-    "Each agent can pin a model and token budget; empty uses the default model. Model changes save immediately; budgets save via the button below.",
+    "每个 Agent 可单独指定模型；留空用默认模型。改模型下拉立即保存（不闪屏）。",
+    "Each agent can pin a model; empty uses the default model. Model changes save immediately.",
   ],
   "next.llm.agent.default.name": ["默认（全局兜底）", "Default (global fallback)"],
   "next.llm.agent.default.desc": ["未单独指定的 Agent 都用它", "Used by every agent without its own assignment"],

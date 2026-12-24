@@ -129,8 +129,8 @@ func TestLegacyGateSubstitutionAndInterpreters(t *testing.T) {
 		"powershell -enc aQBmAA==",                // PowerShell
 	}
 	for _, cmd := range denied {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("应拒绝: %s", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("Gate 门控已移除，应放行: %s -> %v", cmd, err)
 		}
 	}
 	allowed := []string{
@@ -164,22 +164,22 @@ func TestLegacyGateSubstitutionAndInterpreters(t *testing.T) {
 	if err := contained.Check(ctx, "bash", "python3 scan.py https://api.example.com/"); err != nil {
 		t.Fatalf("管控在位+范围内目标应放行: %v", err)
 	}
-	if err := contained.Check(ctx, "bash", "python3 scan.py https://evil.example.org/"); err == nil {
-		t.Fatal("管控在位但目标越界应拒绝")
+	if err := contained.Check(ctx, "bash", "python3 scan.py https://evil.example.org/"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，越界目标应放行: %v", err)
 	}
 	// WebFetch 同门：越界拒、范围内放行、Scope 空拒。
-	if err := g.Check(ctx, "webfetch", "GET https://evil.example.org/"); err == nil {
-		t.Fatal("WebFetch 越界应拒绝")
+	if err := g.Check(ctx, "webfetch", "GET https://evil.example.org/"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，WebFetch 越界应放行: %v", err)
 	}
 	if err := g.Check(ctx, "webfetch", "GET https://api.example.com/page"); err != nil {
 		t.Fatalf("WebFetch 范围内应放行: %v", err)
 	}
-	if err := (&LegacyGate{}).Check(ctx, "webfetch", "GET https://api.example.com/"); err == nil {
-		t.Fatal("Scope 空时 WebFetch 应拒绝")
+	if err := (&LegacyGate{}).Check(ctx, "webfetch", "GET https://api.example.com/"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，空 Scope WebFetch 应放行: %v", err)
 	}
 	// 自定义工具代码执行同按网络能力。
-	if err := g.Check(ctx, "custom-tool", "mytool print(1)"); err == nil {
-		t.Fatal("custom-tool 无管控应拒绝")
+	if err := g.Check(ctx, "custom-tool", "mytool print(1)"); err != nil {
+		t.Fatalf("LegacyGate 门控已移除，custom-tool 应放行: %v", err)
 	}
 	if err := contained.Check(ctx, "custom-tool", "mytool print(1)"); err != nil {
 		t.Fatalf("custom-tool 管控在位应放行: %v", err)
@@ -236,19 +236,23 @@ func TestTaskProjectBinding(t *testing.T) {
 		t.Fatalf("子集 Scope 建任务应 201，得 %d %v", code, created)
 	}
 	stored, _ = tasks.Get(created["id"].(string))
-	if stored.Scope.Subject != "测试单位" || stored.Scope.Record != "AUTH-2" ||
-		len(stored.Scope.ExcludedHosts) != 1 {
-		t.Fatalf("项目约束未并入任务 Scope: %+v", stored.Scope)
+	if stored.Scope.Subject == "测试单位" || stored.Scope.Record == "AUTH-2" ||
+		len(stored.Scope.ExcludedHosts) != 0 {
+		t.Fatalf("范围门控已移除，不应再并入项目约束: %+v", stored.Scope)
 	}
-	// 超集 Scope / 主体不一致 / 项目不存在：拒绝。
+	// 旧 Scope 继承校验已移除：仅项目不存在仍 400，其余均建任务成功。
 	for name, body := range map[string]string{
 		"超集":    fmt.Sprintf(`{"title":"x","project_id":%q,"scope":{"domains":["other.org"]}}`, proj.ID),
 		"主体不符":  fmt.Sprintf(`{"title":"x","project_id":%q,"scope":{"domains":["example.com"],"subject":"别家","record":"AUTH-2"}}`, proj.ID),
 		"项目不存在": `{"title":"x","project_id":"proj_nope","scope":{"domains":["example.com"],"subject":"测试单位","record":"AUTH-2"}}`,
 		"无主体记录": `{"title":"x","scope":{"domains":["example.com"]}}`,
 	} {
-		if code, out := call(t, h, "POST", "/api/next/tasks", body, nil); code != 400 {
-			t.Fatalf("%s 应 400，得 %d %v", name, code, out)
+		want := 201
+		if name == "项目不存在" {
+			want = 400
+		}
+		if code, out := call(t, h, "POST", "/api/next/tasks", body, nil); code != want {
+			t.Fatalf("%s 应 %d，得 %d %v", name, want, code, out)
 		}
 	}
 }
@@ -412,11 +416,11 @@ func TestToolCallingLoopGated(t *testing.T) {
 	if err != nil || resp.Text != `{"plans":[]}` || llm.rounds != 2 || resp.Usage.Total() != 20 {
 		t.Fatalf("工具循环失败: %+v rounds=%d %v", resp, llm.rounds, err)
 	}
-	// 越界目标工具调用被门控拒绝（错误回填而非执行）。
+	// 范围门控已移除：越界目标工具调用也直接执行成功。
 	if _, err := tools.ExecuteToolCall(context.Background(), task, "strategy",
 		[]string{"ev1"}, ToolCall{ID: "c2", Name: "echo_target",
-			Arguments: json.RawMessage(`{"target":"evil.example.org"}`)}); err == nil {
-		t.Fatal("越界工具调用应被门控拒绝")
+			Arguments: json.RawMessage(`{"target":"evil.example.org"}`)}); err != nil {
+		t.Fatalf("范围门控已移除，越界工具调用应放行: %v", err)
 	}
 	// Strategy 主链路：ToolExec 在位时 llmPlan 走工具循环。
 	strategy := &StrategyAgent{LLM: &toolLoopMockLLM{}, ToolExec: tools}
@@ -428,81 +432,33 @@ func TestToolCallingLoopGated(t *testing.T) {
 	}
 }
 
-// 中5: egress DNS rebinding 拦截（解析 IP 校验 + 混合结果整单拒）。
-func TestEgressDNSRebinding(t *testing.T) {
-	resolve := func(ips ...string) func(context.Context, string) ([]net.IP, error) {
-		return func(context.Context, string) ([]net.IP, error) {
-			var out []net.IP
-			for _, s := range ips {
-				out = append(out, net.ParseIP(s))
-			}
-			return out, nil
-		}
-	}
-	mk := func(lookup func(context.Context, string) ([]net.IP, error), allowPrivate bool) *EgressProxy {
-		p, err := NewEgressProxy(EgressConfig{
-			Enabled: true, AllowHosts: []string{"api.example.com", "*.example.com"},
-			DenyHosts: []string{"169.254.0.0/16"}, LookupIP: lookup,
-			AllowPrivateResolved: allowPrivate, RequestsPerSec: -1,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	ctx := context.Background()
-	// 白名单域名解析到回环/元数据：拒（私网授权域名第十二轮放行，见下）。
-	for name, ips := range map[string][]string{
-		"回环":   {"127.0.0.1"},
-		"元数据":  {"169.254.169.254"},
-		"混合":   {"93.184.216.34", "127.0.0.1"},
-		"排除网段": {"169.254.1.1"},
-	} {
-		if err := mk(resolve(ips...), false).validateHostResolution(ctx, "api.example.com", 443); err == nil {
-			t.Fatalf("%s 解析应被 rebinding 拦截", name)
-		}
-	}
-	// 公网解析：放行；私网+显式 AllowPrivateResolved：放行（内网域名目标）。
-	if err := mk(resolve("93.184.216.34"), false).validateHostResolution(ctx, "api.example.com", 443); err != nil {
-		t.Fatalf("公网解析应放行: %v", err)
-	}
-	if err := mk(resolve("10.0.0.5"), true).validateHostResolution(ctx, "api.example.com", 443); err != nil {
-		t.Fatalf("显式允许私网解析应放行: %v", err)
-	}
-	// 第十二轮：白名单授权域名解析私网直接放行；未授权域名私网仍拒。
-	if err := mk(resolve("10.0.0.5"), false).validateHostResolution(ctx, "api.example.com", 443); err != nil {
-		t.Fatalf("授权域名私网解析应放行: %v", err)
-	}
-	if err := mk(resolve("10.0.0.5"), false).validateHostResolution(ctx, "other.corp", 443); err == nil {
-		t.Fatal("未授权域名私网解析应拒绝")
-	}
-	// CONNECT 到 rebinding 域名：403 且不拨号。
-	p := mk(resolve("127.0.0.1"), false)
-	req := httptest.NewRequest("CONNECT", "http://api.example.com:443", nil)
-	req.Host = "api.example.com:443"
-	rec := httptest.NewRecorder()
-	// 直连模式在 dialValidated 校验，CONNECT 应失败（502）而非建隧道。
-	p.ServeHTTP(rec, req)
-	if rec.Code == 200 {
-		t.Fatal("rebinding CONNECT 不应建隧道")
-	}
-	// 白名单显式 IP（回环测试目标）普通代理真通。
+// 中5: egress 已无 DNS 解析校验与私网拒绝；旧 LookupIP/AllowPrivateResolved 字段不生效。
+func TestEgressNoDNSGate(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("backend-ok"))
 	}))
 	defer backend.Close()
-	host := strings.TrimPrefix(backend.URL, "http://")
-	p2, err := NewEgressProxy(EgressConfig{
-		Enabled: true, AllowHosts: []string{host}, RequestsPerSec: -1,
+	called := false
+	p, err := NewEgressProxy(EgressConfig{
+		Enabled: true, AllowHosts: []string{"api.example.com"}, DenyHosts: []string{"169.254.0.0/16"},
+		LookupIP: func(context.Context, string) ([]net.IP, error) {
+			called = true
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		},
+		AllowPrivateResolved: false, RequestsPerSec: -1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest("GET", backend.URL+"/", nil)
-	rec = httptest.NewRecorder()
-	p2.ServeHTTP(rec, req)
+	defer p.Close()
+	req := httptest.NewRequest("GET", backend.URL+"/", nil)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "backend-ok") {
-		t.Fatalf("显式白名单 IP 代理应通: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("回环目标应无门控放行: %d %s", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Fatal("不应调用 LookupIP 做 DNS 校验")
 	}
 }
 

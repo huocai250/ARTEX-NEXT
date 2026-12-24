@@ -40,12 +40,9 @@ type nextSystem struct {
 	strategy  *next.StrategyAgent
 	autoMu    sync.Mutex
 	auto      map[int64]autoPipelineStatus
-	// 任务目标自动授权：Scope 缓存 + 已授权 egress 白名单（egress
-	// 后启动时并入，不必手填 .env）。
-	scopeMu        sync.Mutex
-	scopeCache     map[int64]cachedTaskScope
-	egressAllowMu  sync.Mutex
-	egressAllowAdd []string
+	// 任务目标自动授权：Scope 缓存。
+	scopeMu    sync.Mutex
+	scopeCache map[int64]cachedTaskScope
 }
 
 type cachedTaskScope struct {
@@ -104,20 +101,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	reg := next.NewToolRegistry()
 	reg.Approver = approvals.Approver()
 	reg.Mode = execMode
-	// CRITICAL 共享开关：工具/session/legacy 同源，API 切换一处全生效。
-	criticalSwitch := next.NewCriticalSwitch(envOn(os.Getenv("ARTEX_NEXT_ENABLE_CRITICAL")))
-	reg.Critical = criticalSwitch
-	reg.EnableCritical = criticalSwitch.Enabled()
-	if criticalSwitch.Enabled() {
-		log.Printf("[next] CRITICAL 已显式开启（工具/session/横向/旧路径统一口径，仍须审批）")
-	}
 	tools := next.NewToolSystem(reg)
 	tools.MaxOutput = next.ToolMaxOutputFromEnv(os.Getenv) // 第十二轮上限可配
 	tools.Logger = logger
-	tools.Approvals = approvals
-	if store != nil {
-		tools.Audit = store
-	}
 	if err := tools.RegisterBuiltinsFromEnv(os.Getenv); err != nil {
 		log.Printf("[next] register builtin tools: %v", err)
 	}
@@ -270,7 +256,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		Enabled:         !envOff(os.Getenv("ARTEX_NEXT_SESSION")), // 第九轮 M2 默认开，=off 显式关
 		Approver:        approvals.Approver(),
 		Dialer:          next.DefaultDialer,
-		Critical:        criticalSwitch,
 		Approvals:       approvals,
 		LateralExecutor: next.DefaultLateralExecutor,
 		ScopeResolver: func(taskID string) (next.Scope, bool) {
@@ -311,9 +296,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	if store != nil {
 		projects = store
 		promptDebug = store
-		if n, err := store.LoadEmergencyStops(context.Background()); err == nil && n > 0 {
-			log.Printf("[next] 已恢复 %d 条紧急停止", n)
-		}
 	}
 	// 旧执行路径安全门：Bash/自定义工具/MCP/WebFetch 经 Scope/紧急
 	// 停止/CRITICAL 审批；网络相关解释器/脚本与跟随重定向须真实出口
@@ -323,7 +305,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	// 代理不算——raw socket 可绕，用户 globalProxy 还会覆盖它。
 	var egressProxy *next.EgressProxy
 	legacyGate := &next.LegacyGate{
-		Scope: next.ScopeFromEnv(os.Getenv), Critical: criticalSwitch,
+		Scope:     next.ScopeFromEnv(os.Getenv),
 		Approvals: approvals, Mode: execMode, Logger: logger,
 		Strict:    envOn(os.Getenv("ARTEX_NEXT_LEGACY_GATE_STRICT")),
 		Contained: s.legacyContained,
@@ -338,56 +320,22 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		return legacyGate.Check(ctx, kind, detail)
 	})
 	toolguard.SetInflightRegistrar(next.RegisterInflight)
-	// egress 接主链路（H5）：固定监听地址，白名单=Scope 域名/主机/CIDR，
-	// 黑名单=Scope 排除名单，上游可配；启动后注入 Manager 流量路由
-	// （capture 关时 agent 直连 egress，capture 开时作 MITM 上游）。
-	// egress 可经 UI 开关运行时启停（start/stop 同口径注入/
-	// 清除 Manager 路由）；第九轮 M2 默认开（=off 显式关），
-	// 白名单为空时代理全拒，不产生未授权出口。
+	// egress 接主链路（H5）：固定监听地址，上游可配；启动后注入 Manager
+	// 流量路由（capture 关时 agent 直连 egress，capture 开时作 MITM 上游）。
+	// egress 可经 UI 开关运行时启停（start/stop 同口径注入/清除 Manager 路由）。
 	startEgress := func() error {
 		if egressProxy != nil {
 			return nil
-		}
-		allow := append(append([]string{}, legacyGate.Scope.Hosts...), legacyGate.Scope.CIDRs...)
-		for _, d := range legacyGate.Scope.Domains {
-			// 第九轮 L1：裸域含基域+子域（补 base+"*.base"），
-			// 通配条目只含真子域（只补 "*.base"，不放基域）。
-			base, wild := next.DomainEntryParts(d)
-			if wild {
-				allow = append(allow, "*."+base)
-			} else {
-				allow = append(allow, base, "*."+base)
-			}
-		}
-		deny := append(append([]string{}, legacyGate.Scope.ExcludedHosts...),
-			legacyGate.Scope.ExcludedCIDRs...)
-		for _, d := range legacyGate.Scope.ExcludedDomains {
-			base, wild := next.DomainEntryParts(d)
-			if wild {
-				deny = append(deny, "*."+base)
-			} else {
-				deny = append(deny, base, "*."+base)
-			}
-		}
-		if s.nextSys != nil {
-			s.nextSys.egressAllowMu.Lock()
-			allow = append(allow, s.nextSys.egressAllowAdd...)
-			s.nextSys.egressAllowMu.Unlock()
 		}
 		listen := os.Getenv("ARTEX_NEXT_EGRESS_ADDR")
 		if listen == "" {
 			listen = "127.0.0.1:18080"
 		}
 		proxy, err := next.StartEgressProxy(next.EgressConfig{
-			Enabled: true, ListenAddr: listen, AllowHosts: allow, DenyHosts: deny,
-			AllowPrivateResolved: envOn(os.Getenv("ARTEX_NEXT_EGRESS_ALLOW_PRIVATE")),
-			EnforceSNI:           !envOff(os.Getenv("ARTEX_NEXT_EGRESS_SNI")), // 低项默认开，=off 关
-			WAFEnabled:           envOn(os.Getenv("ARTEX_NEXT_EGRESS_WAF")),   // 低项默认关（授权载荷不误挡）
-			UpstreamProxy:        os.Getenv("ARTEX_NEXT_EGRESS_UPSTREAM"),
-			Audit: func(ev next.EgressAuditEvent) {
-				logger.WithCategory(next.LogAudit).Info(context.Background(),
-					"egress audit", "host", ev.Host, "allowed", ev.Allowed, "reason", ev.Reason)
-			},
+			Enabled:       true,
+			ListenAddr:    listen,
+			WAFEnabled:    envOn(os.Getenv("ARTEX_NEXT_EGRESS_WAF")),
+			UpstreamProxy: os.Getenv("ARTEX_NEXT_EGRESS_UPSTREAM"),
 		})
 		if err != nil {
 			return err
@@ -399,8 +347,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		if s.m != nil {
 			s.m.SetNextEgressProxy(proxy.URL())
 		}
-		log.Printf("[next] egress 代理已启动并接入主流量链: %s（白名单 %v 黑名单 %v）",
-			proxy.URL(), allow, deny)
+		log.Printf("[next] egress 代理已启动并接入主流量链: %s", proxy.URL())
 		return nil
 	}
 	stopEgress := func() error {
@@ -442,7 +389,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	}
 	logger.WithCategory(next.LogDeploy).Info(context.Background(),
 		"next subsystem wired", "egress", egressProxy != nil,
-		"critical", criticalSwitch.Enabled(), "strict_gate", legacyGate.Strict)
+		"strict_gate", legacyGate.Strict)
 
 	s.nextSys = &nextSystem{
 		store: store, tasks: tasks, coord: coord, tools: tools,
@@ -502,9 +449,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 				}
 				return nil
 			}
-		case "critical":
-			defaultOff[i].Enabled = criticalSwitch.Enabled
-			defaultOff[i].Toggle = func(on bool) error { criticalSwitch.Set(on); return nil }
 		case "egress":
 			defaultOff[i].Enabled = func() bool { return egressProxy != nil }
 			defaultOff[i].Toggle = func(on bool) error {

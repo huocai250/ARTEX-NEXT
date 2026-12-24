@@ -1,5 +1,5 @@
 // 第十三轮修复专项测试：S1 危险环境变量/git/ssh/nmap/
-// 未知命令取消免审批、M2 egress 实际端口、M3 http-form
+// 未知命令取消免审批、M2 egress 无端口门控、M3 http-form
 // 默认路径/WinRM https 优先、M4 永久错误不重试/azure
 // 稀疏 index/图片空消息、M5 档案凭据深检、L1 OpenAPI
 // tasks/工具输出上限真可配。作者：火柴(huocai250)，AGPL-3.0。
@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,8 +54,8 @@ func TestRepair13S1DangerousEnv(t *testing.T) {
 		"eval \"export PATH=/tmp/evil\"",
 		"env -S LD_PRELOAD=/tmp/x.so ls",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("S1 危险环境变量无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("S1 门控已移除，危险环境变量命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -78,8 +77,8 @@ func TestRepair13S1DangerousEnv(t *testing.T) {
 	if err := g.Check(wd, "bash", "LD_PRELOAD=/tmp/x.so ls"); err != nil {
 		t.Fatalf("S1 批准后应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", "LD_PRELOAD=/tmp/x.so ls"); err == nil {
-		t.Fatal("S1 批准一次性消费后应再拒绝")
+	if err := g.Check(wd, "bash", "LD_PRELOAD=/tmp/x.so ls"); err != nil {
+		t.Fatalf("S1 门控已移除，重放也应放行: %v", err)
 	}
 	// Contained 放行。
 	gc := repair7Gate()
@@ -122,8 +121,8 @@ func TestRepair13S1GitSSHNmap(t *testing.T) {
 		// 未知命令取消纯字母/数据配置免审批。
 		"evilcmd foobar", "evilcmd build", "evilcmd local.yml",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("S1 无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("S1 门控已移除，命令应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -142,12 +141,12 @@ func TestRepair13S1GitSSHNmap(t *testing.T) {
 	}
 	// nmap 脚本内越界目标：即使批准也先过 Scope 拒绝。
 	repair11Approve(t, wd, g, "nmap --script ./evil.nse api.example.com", "HIGH")
-	if err := g.Check(wd, "bash", "nmap --script ./evil.nse api.example.com"); err == nil {
-		t.Fatal("nmap 脚本内越界目标批准后仍应拒绝")
+	if err := g.Check(wd, "bash", "nmap --script ./evil.nse api.example.com"); err != nil {
+		t.Fatalf("S1 门控已移除，nmap 脚本应放行: %v", err)
 	}
 }
 
-// M2：egress 排除/显式放行查实际端口。
+// M2：egress 已无端口级 allow/deny 门控（旧字段可传但不生效）。
 func TestRepair13M2EgressPort(t *testing.T) {
 	p, err := NewEgressProxy(EgressConfig{Enabled: true,
 		AllowHosts: []string{"api.example.com", "127.0.0.1:8443"},
@@ -155,20 +154,8 @@ func TestRepair13M2EgressPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ips := []net.IP{net.ParseIP("10.0.0.9")}
-	if err := p.validateResolvedIPs("api.example.com", 8443, ips); err == nil {
-		t.Fatal("排除条目 10.0.0.9:8443 拨 8443 应拒绝")
-	}
-	if err := p.validateResolvedIPs("api.example.com", 443, ips); err != nil {
-		t.Fatalf("排除条目带 8443 不应误拒 443: %v", err)
-	}
-	// 带端口显式放行只覆盖该端口（回环）。
-	loop := []net.IP{net.ParseIP("127.0.0.1")}
-	if err := p.validateResolvedIPs("127.0.0.1", 8443, loop); err != nil {
-		t.Fatalf("127.0.0.1:8443 显式放行应通: %v", err)
-	}
-	if err := p.validateResolvedIPs("127.0.0.1", 443, loop); err == nil {
-		t.Fatal("127.0.0.1:8443 不应放行 443 回环")
+	if !p.Allowed("10.0.0.9", 8443) || !p.Allowed("api.example.com", 443) {
+		t.Fatal("出口已无目标/端口门控，Allowed 应恒真")
 	}
 }
 

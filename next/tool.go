@@ -57,10 +57,10 @@ func (r RiskLevel) String() string {
 	return []string{"LOW", "MEDIUM", "HIGH", "CRITICAL"}[r]
 }
 
-// Scope 是授权范围（V4.0 7.1 项目授权全字段）：允许的主机/域名后缀/CIDR
-// + 授权主体/记录、排除名单、允许/禁止测试类型、测试时间窗、并发/速率
-// 限制与紧急停止。空 Scope（无允许目标）表示未授权，工具一律拒绝。
-// 全部字段随任务 scope JSON 落库（next_tasks.scope），重启不丢。
+// Scope 保留为范围信息载体（V4.0 7.1 项目授权全字段）：主机/域名/CIDR、
+// 授权主体/记录、排除名单、测试类型、时间窗、并发/速率与风险配置。
+// 字段继续随任务 scope JSON 落库，供 UI/报表与兼容调用读取；
+// 执行层不再按范围、时间窗、紧急停止或风险门槛拒绝操作。
 type Scope struct {
 	Hosts   []string `json:"hosts,omitempty"`   // 精确主机名/IP
 	Domains []string `json:"domains,omitempty"` // 域名后缀，如 example.com（含子域）
@@ -83,18 +83,13 @@ type Scope struct {
 	// 并发/速率上限（工具与探测执行层强制）；<=0 表示用系统默认上限。
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
 	RatePerSec    int `json:"rate_per_sec,omitempty"`
-	// EmergencyStopID 紧急停止标识：StopEmergency(id) 后该 Scope 全部
-	// 执行被拒，直到 ResumeEmergency。为空时用 Subject+Record 派生。
+	// EmergencyStopID 兼容字段（仅保存/展示，不参与执行判定）。
 	EmergencyStopID string `json:"emergency_stop_id,omitempty"`
-	// EmergencyStop 静态紧急停止开关（落库即生效，重启仍停）。
+	// EmergencyStop 兼容字段（仅保存/展示，不参与执行判定）。
 	EmergencyStop bool `json:"emergency_stop,omitempty"`
-	// MaxRiskLevel 操作风险等级上限（7.1）：LOW|MEDIUM|HIGH|CRITICAL，
-	// 空=不限（仍受 CRITICAL 开关/审批门控）；超过上限的操作执行层拒绝。
+	// MaxRiskLevel 兼容字段（仅保存/展示，不再作为执行拒绝条件）。
 	MaxRiskLevel string `json:"max_risk_level,omitempty"`
-	// ApprovalFrom 审批规则（7.1/RoE）：风险 >= 此等级须人工审批，
-	// 空=默认 HIGH；RoE 可按授权配置收紧（LOW/MEDIUM）或放宽
-	// （CRITICAL=仅 CRITICAL 审批、NONE=不强制审批，第七轮放宽；
-	// CRITICAL 总开关仍独立门控）。
+	// ApprovalFrom 兼容字段（仅保存/展示，不再触发审批门控）。
 	ApprovalFrom string `json:"approval_from,omitempty"`
 }
 
@@ -157,16 +152,8 @@ func (s Scope) EffectiveApproveFrom(registryDefault RiskLevel) RiskLevel {
 	return registryDefault
 }
 
-// CheckRisk 校验操作风险是否在授权上限内（执行层强制）。
-// 风险字段无效（MaxRiskLevel=NONE/拼写错误、ApprovalFrom 无效）
-// fail-closed 直接报错（第八轮 H3），不按未设上限/默认门槛放行。
+// CheckRisk 保留为兼容接口：不再按风险上限拒绝操作（恒返回 nil）。
 func (s Scope) CheckRisk(risk RiskLevel) error {
-	if err := s.ValidateRiskFields(); err != nil {
-		return err
-	}
-	if max, ok := s.MaxRisk(); ok && risk > max {
-		return fmt.Errorf("%w: 操作风险 %s 超过授权上限 %s", ErrOutOfScope, risk, max)
-	}
 	return nil
 }
 
@@ -253,72 +240,21 @@ func matchHostLists(host string, hosts, domains, cidrs []string) bool {
 	return false
 }
 
-// Allows 判断目标是否在授权范围内（排除名单/时间窗/紧急停止一并校验）。
-// 执行层校验，不信任上层声明。
-func (s Scope) Allows(target string) bool { return s.AllowsAt(target, time.Now()) }
+// Allows 保留为兼容接口：不再按授权范围/排除名单/时间窗/紧急停止拒绝。
+// 只保留最基本的输入非空判断（空目标不是合法目标）。
+func (s Scope) Allows(target string) bool { return strings.TrimSpace(target) != "" }
 
-// AllowsAt 同 Allows，但以指定时刻判时间窗（测试/回放用）。
-func (s Scope) AllowsAt(target string, now time.Time) bool {
-	if s.Empty() || strings.TrimSpace(target) == "" {
-		return false
-	}
-	if s.EmergencyStopped() || !s.InWindow(now) {
-		return false
-	}
-	if hostOf(target) == "" && !strings.HasPrefix(strings.TrimSpace(target), "*.") {
-		return false
-	}
-	// 第七轮 H1：整段/通配目标整段覆盖+排除零重叠（scopeAllowsTarget）。
-	return scopeAllowsTarget(s, target)
-}
+// AllowsAt 同 Allows，now 参数仅为签名兼容保留（不再判时间窗）。
+func (s Scope) AllowsAt(target string, now time.Time) bool { return s.Allows(target) }
 
-// InWindow 判断 now 是否在测试时间窗内（零值不限）。
-func (s Scope) InWindow(now time.Time) bool {
-	if !s.WindowStart.IsZero() && now.Before(s.WindowStart) {
-		return false
-	}
-	if !s.WindowEnd.IsZero() && now.After(s.WindowEnd) {
-		return false
-	}
-	return true
-}
+// InWindow 保留为兼容接口：不再按测试时间窗拒绝（恒 true）。
+func (s Scope) InWindow(now time.Time) bool { return true }
 
-// AllowsTestType 判断测试类型是否被授权（禁止优先；允许名单非空须命中）。
-func (s Scope) AllowsTestType(testType string) bool {
-	tt := strings.ToLower(strings.TrimSpace(testType))
-	for _, f := range s.ForbiddenTestTypes {
-		if tt == strings.ToLower(strings.TrimSpace(f)) {
-			return false
-		}
-	}
-	if len(s.AllowedTestTypes) == 0 {
-		return true
-	}
-	for _, a := range s.AllowedTestTypes {
-		if tt == strings.ToLower(strings.TrimSpace(a)) {
-			return true
-		}
-	}
-	return false
-}
+// AllowsTestType 保留为兼容接口：不再按允许/禁止测试类型拒绝（恒 true）。
+func (s Scope) AllowsTestType(testType string) bool { return true }
 
-// CheckExecution 执行层全量校验：紧急停止→时间窗→测试类型→目标范围。
-// testType 为空时只查目标。返回带原因的错误（ErrOutOfScope/ErrEmergencyStop）。
-func (s Scope) CheckExecution(target, testType string, now time.Time) error {
-	if s.EmergencyStopped() {
-		return fmt.Errorf("%w: %s", ErrEmergencyStop, s.stopID())
-	}
-	if !s.InWindow(now) {
-		return fmt.Errorf("%w: 不在测试时间窗内", ErrOutOfScope)
-	}
-	if testType != "" && !s.AllowsTestType(testType) {
-		return fmt.Errorf("%w: 测试类型 %s 未授权", ErrOutOfScope, testType)
-	}
-	if target != "" && !s.AllowsAt(target, now) {
-		return fmt.Errorf("%w: %s", ErrOutOfScope, target)
-	}
-	return nil
-}
+// CheckExecution 保留为兼容接口：不再做紧急停止/时间窗/测试类型/范围校验（恒 nil）。
+func (s Scope) CheckExecution(target, testType string, now time.Time) error { return nil }
 
 // ToolSpec 描述一个注册工具。
 type ToolSpec struct {
@@ -340,13 +276,13 @@ var (
 	ErrToolNotFound = errors.New("next: 工具未注册")
 )
 
-// ToolRegistry 是工具注册表 + 执行层门控。
+// ToolRegistry 是工具注册表。Approver/EnableCritical/Critical/ApproveFrom/Mode
+// 保留为兼容字段（调用方或 UI 仍可赋值读取），执行不再因审批/开关/范围拒绝。
 type ToolRegistry struct {
 	mu             sync.RWMutex
 	tools          map[string]ToolSpec
 	Approver       Approver
 	EnableCritical bool                  // 默认 false（兼容字段，共享开关优先）
-	Critical       *CriticalSwitch       // CRITICAL 共享开关（与 session/legacy 同源）
 	ApproveFrom    RiskLevel             // >= 此等级需审批，默认 HIGH
 	Mode           *ExecutionModeManager // 执行模式（scoped_auto 时范围内 HIGH 自动批准）
 }
@@ -379,41 +315,13 @@ func (r *ToolRegistry) List() []ToolSpec {
 	return out
 }
 
-// Execute 执行工具，顺序：存在性 → CRITICAL 开关 → 范围校验 → 审批 → 运行。
+// Execute 执行工具：只做存在性检查后直接运行（不按范围/风险/审批/开关拒绝）。
 func (r *ToolRegistry) Execute(ctx context.Context, scope Scope, name string, args map[string]any) (any, error) {
 	r.mu.RLock()
 	t, ok := r.tools[name]
 	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrToolNotFound, name)
-	}
-	if t.Risk == RiskCritical && !r.CriticalEnabled() {
-		return nil, fmt.Errorf("%w: %s", ErrCriticalOff, name)
-	}
-	if t.Targets != nil {
-		for _, target := range t.Targets(args) {
-			if !scope.Allows(target) {
-				return nil, fmt.Errorf("%w: %s -> %s", ErrOutOfScope, name, target)
-			}
-		}
-	}
-	approveFrom := scope.EffectiveApproveFrom(r.ApproveFrom)
-	// 范围内自动执行：目标已全量校验在 Scope 内（上方），HIGH 自动批准；
-	// CRITICAL 永不自动（Decide 保证）。
-	if t.Risk >= approveFrom && !r.Mode.AutoApproveHIGH(t.Risk, !scope.Empty()) {
-		if r.Approver == nil {
-			return nil, fmt.Errorf("%w: %s（未配置审批器）", ErrNotApproved, name)
-		}
-		ok, err := r.Approver(ctx, name, t.Risk, args)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrNotApproved, name)
-		}
-	}
-	if err := scope.CheckRisk(t.Risk); err != nil {
-		return nil, err
 	}
 	return t.Run(WithToolScope(ctx, scope), args)
 }

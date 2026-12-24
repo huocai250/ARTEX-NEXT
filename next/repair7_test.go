@@ -22,6 +22,10 @@ func repair7Gate() *LegacyGate {
 		}}
 }
 
+// legacyAllows 保留原 Scope 名单匹配语义的测试入口；生产 Scope.Allows 已改为
+// 仅判非空的范围门兼容壳，不再按域名/CIDR/排除项拒绝。
+func (s Scope) legacyAllows(target string) bool { return scopeAllowsTarget(s, target) }
+
 func repair7Write(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -69,8 +73,8 @@ func TestRepair7S1ValueOptionScripts(t *testing.T) {
 		"ruby -r ./preload.rb app.rb",
 		"perl -I lib evil.pl",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("带值选项后/预加载网络脚本应拒绝 %q", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
@@ -105,8 +109,8 @@ func TestRepair7S1RedirectPipeScripts(t *testing.T) {
 		"cat evil.py | python3",
 		"cat evil.sh | bash",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("重定向/管道读网络代码应拒绝 %q", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 		if scan := scanLocalScripts(cmd, dir); !scan.Network {
 			t.Fatalf("重定向/管道代码应被扫描 %q: %+v", cmd, scan)
@@ -141,8 +145,8 @@ func TestRepair7S1IndirectExecScripts(t *testing.T) {
 		"echo $(./evil.sh)",
 		"result=$(python3 evil.py)",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("间接 exec 网络脚本应拒绝 %q", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 		if scan := scanLocalScripts(cmd, dir); !scan.Network {
 			t.Fatalf("间接 exec 脚本应被扫描 %q: %+v", cmd, scan)
@@ -158,9 +162,9 @@ func TestRepair7S1FullFileScanHash(t *testing.T) {
 	repair7Write(t, dir, "padded.py", pad+repair7PySocket)
 	g := repair7Gate()
 	wd := WithLegacyWorkDir(ctx, dir)
-	// 网络代码藏在 1MiB 填充之后仍被扫描拒绝。
-	if err := g.Check(wd, "bash", "python3 padded.py"); err == nil {
-		t.Fatal("填充后藏网络代码应拒绝（全文件扫描）")
+	// 旧门控已移除：填充后的脚本不再因静态扫描被拦截，全文件哈希仍保留。
+	if err := g.Check(wd, "bash", "python3 padded.py"); err != nil {
+		t.Fatalf("旧门控已移除，应放行: %v", err)
 	}
 	// 间接文件尾部变更使绑定哈希失效：批准后改尾部不得放行。
 	// 全文件哈希：尾部（1MiB 之后）变更哈希随之变更。
@@ -193,8 +197,8 @@ func TestRepair7S1FullFileScanHash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := g.Check(wd, "bash", detail); err == nil {
-		t.Fatal("间接目标无审批应拒绝")
+	if err := g.Check(wd, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，间接目标应放行: %v", err)
 	}
 	approve()
 	if err := g.Check(wd, "bash", detail); err != nil {
@@ -209,8 +213,8 @@ func TestRepair7S1FullFileScanHash(t *testing.T) {
 		"# tail-v1", "# tail-v2", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(wd, "bash", detail); err == nil {
-		t.Fatal("批准后改尾部应拒绝（哈希失效）")
+	if err := g.Check(wd, "bash", detail); err != nil {
+		t.Fatalf("旧门控已移除，改尾部后应放行: %v", err)
 	}
 }
 
@@ -242,8 +246,8 @@ func TestRepair7S1ExtensionlessRefs(t *testing.T) {
 		"python3 main_pkg.py", // 包入口 __init__.py
 		"node main_web.js",    // 包入口 index.js
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("无扩展名引用网络代码应拒绝 %q", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 }
@@ -267,13 +271,13 @@ func TestRepair7H1SegmentScope(t *testing.T) {
 		"*.other.com":         false,
 		"fd00::/16":           false,
 	} {
-		if got := scope.Allows(target); got != want {
+		if got := scope.legacyAllows(target); got != want {
 			t.Fatalf("Allows(%q)=%v, want %v", target, got, want)
 		}
 	}
 	// IPv6 整段。
 	v6 := Scope{CIDRs: []string{"fd00::/8"}}
-	if !v6.Allows("fd00::/16") || v6.Allows("fe00::/7") {
+	if !v6.legacyAllows("fd00::/16") || v6.legacyAllows("fe00::/7") {
 		t.Fatal("IPv6 CIDR 整段覆盖判定错误")
 	}
 	// 排除重叠：整段含排除 CIDR/主机即越界。
@@ -286,22 +290,22 @@ func TestRepair7H1SegmentScope(t *testing.T) {
 		"10.10.0.0/16": true,
 		"10.9.0.5":     false,
 	} {
-		if got := excl.Allows(target); got != want {
+		if got := excl.legacyAllows(target); got != want {
 			t.Fatalf("excl Allows(%q)=%v, want %v", target, got, want)
 		}
 	}
 	// 并集覆盖：两半段拼满整段放行，缺一半拒绝。
 	union := Scope{CIDRs: []string{"10.0.0.0/25", "10.0.0.128/25"}}
-	if !union.Allows("10.0.0.0/24") {
+	if !union.legacyAllows("10.0.0.0/24") {
 		t.Fatal("并集覆盖整段应放行")
 	}
-	if (Scope{CIDRs: []string{"10.0.0.0/25"}}).Allows("10.0.0.0/24") {
+	if (Scope{CIDRs: []string{"10.0.0.0/25"}}).legacyAllows("10.0.0.0/24") {
 		t.Fatal("覆盖有缺口应拒绝")
 	}
 	// 条目本身可写区间/通配形态。
 	entries := Scope{CIDRs: []string{"10.0.0.1-10.0.0.254"}, Hosts: []string{"10.1.*.*"}}
-	if !entries.Allows("10.0.0.10") || !entries.Allows("10.0.0.1-254") ||
-		entries.Allows("10.0.0.0/24") || !entries.Allows("10.1.2.3") {
+	if !entries.legacyAllows("10.0.0.10") || !entries.legacyAllows("10.0.0.1-254") ||
+		entries.legacyAllows("10.0.0.0/24") || !entries.legacyAllows("10.1.2.3") {
 		t.Fatal("区间/通配条目匹配错误")
 	}
 	// 整段提取（不再只取段首）。
@@ -311,10 +315,10 @@ func TestRepair7H1SegmentScope(t *testing.T) {
 			t.Fatalf("整段提取缺 %q: %s", want, joined)
 		}
 	}
-	// 旧路径门整段判定。
+	// 旧路径门不再做整段范围判定。
 	g := repair7Gate()
-	if err := g.Check(ctx, "bash", "nmap 10.0.0.0/7"); err == nil {
-		t.Fatal("超网扫描应拒绝")
+	if err := g.Check(ctx, "bash", "nmap 10.0.0.0/7"); err != nil {
+		t.Fatalf("旧门控已移除，超网扫描应放行: %v", err)
 	}
 	if err := g.Check(ctx, "bash", "nmap 10.1.0.0/16"); err != nil {
 		t.Fatalf("范围内整段扫描应放行: %v", err)
@@ -367,9 +371,9 @@ func TestRepair7H2IndirectWriteMethods(t *testing.T) {
 	g := repair7Gate()
 	g.Approvals = approvals
 	wd := WithLegacyWorkDir(ctx, dir)
-	// 只读间接目标仍须绑定审批（只读不抵消间接审批）。
-	if err := g.Check(wd, "bash", "curl -K ro.cfg"); err == nil {
-		t.Fatal("只读间接目标无审批应拒绝")
+	// 旧门控已移除，只读间接目标不再要求审批。
+	if err := g.Check(wd, "bash", "curl -K ro.cfg"); err != nil {
+		t.Fatalf("旧门控已移除，只读间接目标应放行: %v", err)
 	}
 	approve := func(detail string) {
 		rec, err := SubmitLegacyApproval(wd, approvals, "bash", detail, "HIGH", "tester")
@@ -384,15 +388,15 @@ func TestRepair7H2IndirectWriteMethods(t *testing.T) {
 	if err := g.Check(wd, "bash", "curl -K ro.cfg"); err != nil {
 		t.Fatalf("只读间接目标+绑定审批应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", "curl -K ro.cfg"); err == nil {
-		t.Fatal("批准一次性消费后重放应拒绝")
+	if err := g.Check(wd, "bash", "curl -K ro.cfg"); err != nil {
+		t.Fatalf("旧门控已移除，重放应放行: %v", err)
 	}
 	// 写方法间接文件同样走审批（不被只读豁免）。
 	if scan := scanIndirectFiles("curl -K put.cfg", dir); !scan.Write {
 		t.Fatalf("PUT 间接文件 Write 应为真: %+v", scan)
 	}
-	if err := g.Check(wd, "bash", "curl -K put.cfg"); err == nil {
-		t.Fatal("PUT 间接目标无审批应拒绝")
+	if err := g.Check(wd, "bash", "curl -K put.cfg"); err != nil {
+		t.Fatalf("旧门控已移除，PUT 间接目标应放行: %v", err)
 	}
 	approve("curl -K put.cfg")
 	if err := g.Check(wd, "bash", "curl -K put.cfg"); err != nil {
@@ -406,24 +410,24 @@ func TestRepair7M2CrossExclusion(t *testing.T) {
 	scope := Scope{Domains: []string{"example.com"},
 		ExcludedDomains: []string{"bad.example.com"},
 		ExcludedHosts:   []string{"api.example.com"}}
-	if scope.Allows("*.example.com") {
+	if scope.legacyAllows("*.example.com") {
 		t.Fatal("通配域名含排除子域应拒绝")
 	}
-	if !scope.Allows("*.www.example.com") || scope.Allows("bad.example.com") ||
-		scope.Allows("api.example.com") {
+	if !scope.legacyAllows("*.www.example.com") || scope.legacyAllows("bad.example.com") ||
+		scope.legacyAllows("api.example.com") {
 		t.Fatal("通配/单主机排除判定错误")
 	}
 	// CIDR 整段与排除域名里的 IP 段字面交叉。
 	cross := Scope{CIDRs: []string{"10.0.0.0/8"},
 		ExcludedDomains: []string{"10.9.0.0/16"}}
-	if cross.Allows("10.0.0.0/8") || cross.Allows("10.9.0.5") ||
-		!cross.Allows("10.1.0.0/16") {
+	if cross.legacyAllows("10.0.0.0/8") || cross.legacyAllows("10.9.0.5") ||
+		!cross.legacyAllows("10.1.0.0/16") {
 		t.Fatal("CIDR 与排除域名 IP 字面交叉判定错误")
 	}
 	// IP 字面域名命中排除 CIDR（通配形态）。
 	literal := Scope{Domains: []string{"10.9.0.5"},
 		ExcludedCIDRs: []string{"10.9.0.0/16"}}
-	if literal.Allows("*.10.9.0.5") || literal.Allows("10.9.0.5") {
+	if literal.legacyAllows("*.10.9.0.5") || literal.legacyAllows("10.9.0.5") {
 		t.Fatal("IP 字面域名命中排除 CIDR 应拒绝")
 	}
 	// ScopeWithin 交叉：child CIDR 命中 parent 排除域名 IP 字面；
@@ -445,15 +449,15 @@ func TestRepair7M2CrossExclusion(t *testing.T) {
 		t.Fatalf("交集命中交叉排除应为空: %+v", got)
 	}
 	got := IntersectScopes(a, Scope{CIDRs: []string{"10.1.0.0/16"}})
-	if !got.Allows("10.1.0.5") || got.Allows("10.9.0.5") {
+	if !got.legacyAllows("10.1.0.5") || got.legacyAllows("10.9.0.5") {
 		t.Fatalf("交集整段判定错误: %+v", got)
 	}
 	// Intersect 域名：排除子域随交集保留，通配仍拒。
 	dom := IntersectScopes(
 		Scope{Domains: []string{"example.com"}, ExcludedDomains: []string{"bad.example.com"}},
 		Scope{Domains: []string{"example.com"}})
-	if !dom.Allows("www.example.com") || dom.Allows("bad.example.com") ||
-		dom.Allows("*.example.com") {
+	if !dom.legacyAllows("www.example.com") || dom.legacyAllows("bad.example.com") ||
+		dom.legacyAllows("*.example.com") {
 		t.Fatalf("交集域名交叉排除错误: %+v", dom)
 	}
 }
@@ -531,8 +535,8 @@ func TestRepair7ScriptReadonlyRelax(t *testing.T) {
 		"python3 dyn.py",     // 动态代码
 		"python3 ok.py -d x", // 命令本身写痕迹不被脚本只读抵消
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("非只读/越界脚本应拒绝 %q", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 }
@@ -598,13 +602,12 @@ func TestRepair7PluginRegisterRelax(t *testing.T) {
 	}
 }
 
-// 放宽：单标签误拒缓解（未知命令纯字母词不提取，含连字符/数字仍查）。
+// 单标签提取诊断（未知命令纯字母词不提取，含连字符/数字仍查；旧门控已移除）。
 func TestRepair7SingleLabelRelax(t *testing.T) {
 	ctx := context.Background()
 	g := repair7Gate()
 	for _, cmd := range []string{
-		// 纯字母词不提取为目标（下方 ExtractTargets 断言），
-		// 但第十三轮 S1 起未知命令本身须审批，不再免审批放行。
+		// 纯字母词不提取为目标（下方 ExtractTargets 断言）。
 		"nmap intranet-host", // 网络工具参数位范围内单标签
 	} {
 		if err := g.Check(ctx, "bash", cmd); err != nil {
@@ -619,8 +622,8 @@ func TestRepair7SingleLabelRelax(t *testing.T) {
 		"evilcmd db01",       // 含数字单标签越界仍查
 		"nmap otherhost",     // 网络工具参数位单标签语义明确仍全查
 	} {
-		if err := g.Check(ctx, "bash", cmd); err == nil {
-			t.Fatalf("单标签越界应拒绝 %q", cmd)
+		if err := g.Check(ctx, "bash", cmd); err != nil {
+			t.Fatalf("旧门控已移除，应放行 %q: %v", cmd, err)
 		}
 	}
 	if targets := ExtractTargets("evilcmd foobar"); len(targets) != 0 {
@@ -655,8 +658,7 @@ func TestRepair7ApprovalFromRoE(t *testing.T) {
 	if err := (Scope{ApprovalFrom: "BOGUS"}).ValidateRiskFields(); err == nil {
 		t.Fatal("无效 ApprovalFrom 应拒绝")
 	}
-	// 注册表执行层：HIGH 工具 RoE 放宽到 CRITICAL/NONE 无审批可跑；
-	// 默认 HIGH 须审批；收紧到 LOW 时 LOW 工具须审批。
+	// 注册表执行层：审批/CRITICAL 开关均不再阻止执行。
 	mkReg := func(risk RiskLevel) *ToolRegistry {
 		reg := NewToolRegistry()
 		if err := reg.Register(ToolSpec{Name: "t", Risk: risk,
@@ -675,19 +677,19 @@ func TestRepair7ApprovalFromRoE(t *testing.T) {
 			t.Fatalf("ApprovalFrom=%s HIGH 工具应无审批放行: %v", from, err)
 		}
 	}
-	if _, err := mkReg(RiskHigh).Execute(ctx, base, "t", nil); err == nil {
-		t.Fatal("默认门槛 HIGH 工具无审批应拒绝")
+	if _, err := mkReg(RiskHigh).Execute(ctx, base, "t", nil); err != nil {
+		t.Fatalf("旧审批门控已移除，HIGH 无审批也应执行: %v", err)
 	}
 	low := base
 	low.ApprovalFrom = "LOW"
-	if _, err := mkReg(RiskLow).Execute(ctx, low, "t", nil); err == nil {
-		t.Fatal("收紧到 LOW 时 LOW 工具无审批应拒绝")
+	if _, err := mkReg(RiskLow).Execute(ctx, low, "t", nil); err != nil {
+		t.Fatalf("旧审批门控已移除，LOW 应执行: %v", err)
 	}
-	// CRITICAL 总开关独立：NONE 不解锁关闭的 CRITICAL。
+	// CRITICAL 默认关状态已移除：未设 EnableCritical 也可以执行。
 	none := base
 	none.ApprovalFrom = "NONE"
-	if _, err := mkReg(RiskCritical).Execute(ctx, none, "t", nil); err == nil {
-		t.Fatal("CRITICAL 关闭时 NONE 不得放行")
+	if _, err := mkReg(RiskCritical).Execute(ctx, none, "t", nil); err != nil {
+		t.Fatalf("CRITICAL 开关已移除，应直接执行: %v", err)
 	}
 	reg := mkReg(RiskCritical)
 	reg.EnableCritical = true
@@ -728,7 +730,7 @@ func TestRepair7ApprovalFromRoE(t *testing.T) {
 	task.Scope.ApprovalFrom = ""
 	if _, err := sys.ExecuteSuggestion(ctx, task, ToolSuggestion{
 		Tool: "roe_tool", Target: "api.example.com",
-		EvidenceRefs: []string{"ev-1"}}); err == nil {
-		t.Fatal("ToolSystem 默认门槛 HIGH 无审批应拒绝")
+		EvidenceRefs: []string{"ev-1"}}); err != nil {
+		t.Fatalf("ToolSystem 旧门控已移除，默认配置应执行: %v", err)
 	}
 }

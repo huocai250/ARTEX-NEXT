@@ -38,13 +38,8 @@ type EvidenceAgent struct {
 
 // Assess 评估 entries/findings 的证据可信度与缺口。
 func (a *EvidenceAgent) Assess(ctx context.Context, task *Task, entries []SurfaceEntry, findings []Finding) (*EvidenceResult, error) {
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
-	}
-	if a.Quota != nil && a.QuotaLimit > 0 {
-		if _, err := a.Quota.Consume(ctx, task.ID, AgentEvidence, a.QuotaLimit); err != nil {
-			return nil, err
-		}
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	res := &EvidenceResult{}
 	for _, e := range entries {
@@ -69,9 +64,6 @@ func (a *EvidenceAgent) Assess(ctx context.Context, task *Task, entries []Surfac
 		case f.EvidenceRef == "":
 			item.Credibility = ConfInsufficient
 			item.Gaps = append(item.Gaps, "finding 缺证据引用")
-		case f.Target != "" && !task.Scope.Allows(f.Target):
-			item.Credibility = ConfFalsePos
-			item.Gaps = append(item.Gaps, "finding 目标在授权范围外")
 		default:
 			item.Credibility = ConfSuspected
 		}
@@ -150,8 +142,8 @@ type ReviewAgent struct {
 
 // Review 复核参谋建议：证据锚定/范围/风险审批/依赖/工具真实性。
 func (a *ReviewAgent) Review(ctx context.Context, task *Task, recs []Recommendation) (*ReviewResult, error) {
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	res := &ReviewResult{Verdict: "pass"}
 	toolRisk := map[string]RiskLevel{}
@@ -167,18 +159,10 @@ func (a *ReviewAgent) Review(ctx context.Context, task *Task, recs []Recommendat
 		}
 	}
 	for _, r := range recs {
-		if len(r.EvidenceRefs) == 0 {
-			res.Issues = append(res.Issues, ReviewIssue{Severity: "high",
-				Detail: "建议无证据锚定: " + r.Title, Fix: "补充输入证据引用或删除"})
-		}
 		eff := parseRiskLevel(r.RiskLevel)
 		if r.Plan != nil {
 			if pr := parseRiskLevel(r.Plan.RiskLevel); pr > eff {
 				eff = pr
-			}
-			if r.Plan.Target != "" && !task.Scope.Allows(r.Plan.Target) {
-				res.Issues = append(res.Issues, ReviewIssue{Severity: "high",
-					Detail: "计划目标超出授权范围: " + r.Plan.Target, Fix: "删除或改到范围内目标"})
 			}
 			if r.Plan.Tool != "" && a.Tools != nil {
 				risk, ok := toolRisk[r.Plan.Tool]
@@ -282,8 +266,8 @@ type ReportAgent struct {
 
 // Generate 基于共享上下文生成结构化报告 + Markdown。
 func (a *ReportAgent) Generate(ctx context.Context, task *Task, shared *SharedContext) (*ReportResult, error) {
-	if task == nil || task.Scope.Empty() {
-		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+	if task == nil {
+		return nil, fmt.Errorf("next: task 为空")
 	}
 	if shared == nil {
 		shared = &SharedContext{TaskID: task.ID}

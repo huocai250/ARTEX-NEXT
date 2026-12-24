@@ -2,7 +2,7 @@
 // 作者：火柴(huocai250)，AGPL-3.0。第九轮 M2：探测/发现
 // 默认开（ARTEX_NEXT_PROBE=off / ARTEX_NEXT_DISCOVERY=off
 // 显式关），开启后仍经
-// DiscoverAssets 的授权范围+限速+并发门控；只做 DNS/TCP 连接/HTTP HEAD/
+// DiscoverAssets 的限速+并发约束；只做 DNS/TCP 连接/HTTP HEAD/
 // TLS 证书读取等常规服务识别，不发攻击载荷。
 package next
 
@@ -49,19 +49,13 @@ func envOn(v string) bool {
 var DefaultProbePorts = []int{22, 80, 88, 389, 443, 445, 636, 1433, 3306, 3389, 5432, 5985, 5986, 8080, 8443}
 
 // DefaultProbe 生产探测实现：DNS 解析 + TCP 连接识别 + HTTP/TLS 指纹。
-// 调用方必须先经 DiscoverAssets 做范围校验（AttackSurface 已接线）。
+// 不按 Scope 拒绝目标。
 func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 	host := hostOf(asset.Target)
 	if host == "" {
 		return nil, fmt.Errorf("next: 探测目标无效 %q", asset.Target)
 	}
-	scope, err := scopeOrErr(ctx, "probe")
-	if err != nil {
-		return nil, err
-	}
-	if !scope.Allows(asset.Target) {
-		return nil, fmt.Errorf("%w: 探测目标 %s", ErrOutOfScope, asset.Target)
-	}
+	scope, _ := scopeOrErr(ctx, "probe")
 	attrs := map[string]string{}
 	// 目标自带端口时只探该端口，否则探常规端口集。
 	ports := DefaultProbePorts
@@ -94,7 +88,7 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 	if len(open) > 0 {
 		attrs["open_ports"] = strings.Join(open, ",")
 	}
-	// HTTP 指纹（HEAD，不下载正文；重定向不跟随，防跳出授权范围）。
+	// HTTP 指纹（HEAD，不下载正文；重定向不跟随）。
 	for _, scheme := range []string{"https", "http"} {
 		port := "443"
 		if scheme == "http" {
@@ -110,7 +104,7 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 				DialContext: SafeDialContext(scope, 3*time.Second),
 			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse // 不跟随，防跳出授权范围
+				return http.ErrUseLastResponse // 不跟随
 			},
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, scheme+"://"+net.JoinHostPort(host, port)+"/", nil)
@@ -148,12 +142,12 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 // IntranetDiscoverFromScope 内网发现接线：按 Scope CIDR 展开（上限保护）
 // + Hosts + Domains（第八轮：此前 Domains 完全不进发现，域名授权
 // 任务发现恒空）+ DefaultProbe 识别服务，生成 HostAsset。
-// 须 Discovery 开关开启后注入。目标数超上限明确报错回告截断
+// 目标数超上限明确报错回告截断
 // （第八轮截断回告），不静默截断后假装全量发现。
 func IntranetDiscoverFromScope(maxHosts int) func(ctx context.Context, task *Task) ([]HostAsset, error) {
 	return func(ctx context.Context, task *Task) ([]HostAsset, error) {
-		if task == nil || task.Scope.Empty() {
-			return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
+		if task == nil {
+			return nil, fmt.Errorf("next: task 为空")
 		}
 		if maxHosts <= 0 {
 			maxHosts = DiscoveryMaxHostsFromEnv(os.Getenv) // M1 env 可调

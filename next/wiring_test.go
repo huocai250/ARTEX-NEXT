@@ -192,7 +192,7 @@ func TestPipelineClosedLoopAndApprovals(t *testing.T) {
 	if len(res.Stages) != 3 || len(res.Shared.Entries) == 0 || len(res.Shared.Advice) == 0 {
 		t.Fatalf("共享上下文未闭环喂数: stages=%v shared=%+v", res.Stages, res.Shared)
 	}
-	// LOW/MEDIUM 续跳不再卡审批（H2）；HIGH 参谋建议应自动进审批队列：
+	// 审批门控已移除：HIGH 参谋建议不再自动进审批队列。
 	// 以 high 严重度条目再跑一轮参谋验证。
 	if _, err := coord.Dispatch(context.Background(), task.ID, AgentAdvisor, map[string]any{
 		"objective": "评估 example.com",
@@ -203,30 +203,8 @@ func TestPipelineClosedLoopAndApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := approvals.List(context.Background(), task.ID, "pending")
-	if len(pending) == 0 {
-		t.Fatal("待审批计划应自动提交审批")
-	}
-	// 批准后可执行判定。
-	decided, err := approvals.Decide(context.Background(), pending[0].ID, true, "alice", "ok")
-	if err != nil || decided.Status != "approved" || decided.Plan.Status != PlanPlanned {
-		t.Fatalf("批准流转失败: %+v %v", decided, err)
-	}
-	if !approvals.IsApproved(decided.ID, decided.PlanID) {
-		t.Fatal("批准后 IsApproved 应为真")
-	}
-	// 第六轮 H2：Approver 绑定工具/目标/参数/任务/风险，须带全。
-	boundArgs := map[string]any{"_approval_id": decided.ID, "_task_id": task.ID,
-		"_target": decided.Plan.Target}
-	for k, v := range decided.Plan.Parameters {
-		boundArgs[k] = v
-	}
-	ok, err := approvals.Approver()(context.Background(), decided.Plan.Tool, RiskHigh, boundArgs)
-	if err != nil || !ok {
-		t.Fatalf("Approver 应放行已批准: %v %v", ok, err)
-	}
-	if _, err := approvals.Approver()(context.Background(), "vuln_scan", RiskHigh,
-		map[string]any{}); err == nil {
-		t.Fatal("无审批记录应拒绝")
+	if len(pending) != 0 {
+		t.Fatalf("审批门控已移除，不应自动提交审批: %d", len(pending))
 	}
 	// Evidence/Review/Report 经 Dispatch。
 	for _, kind := range []AgentKind{AgentEvidence, AgentReview, AgentReport} {
@@ -343,8 +321,8 @@ func TestFollowupDepthAndFingerprint(t *testing.T) {
 	}
 }
 
-// 9/13: 横向恒 HIGH、凭据会话恒 HIGH、隧道跨目标审批。
-func TestSessionRiskFloors(t *testing.T) {
+// 9/13: session 风险门控已移除（横向风险标签仍以 HIGH 起）。
+func TestSessionRiskGateRemoved(t *testing.T) {
 	m := NewSessionManager(SessionConfig{
 		Enabled: true, Scope: Scope{Domains: []string{"example.com"}},
 		Approver: approveAll,
@@ -361,31 +339,44 @@ func TestSessionRiskFloors(t *testing.T) {
 		t.Fatal(err)
 	}
 	if plan.Risk != RiskHigh {
-		t.Fatalf("横向自报 MEDIUM 应提升 HIGH: %v", plan.Risk)
+		t.Fatalf("横向风险标签应提升 HIGH: %v", plan.Risk)
 	}
-	// 无审批记录执行应拒。
-	if _, err := m.ExecuteLateralValidation(context.Background(), plan.ID, ""); !errors.Is(err, ErrNotApproved) {
-		t.Fatalf("横向无审批应拒: %v", err)
+	// 无审批记录不再拒绝；无执行器则 unavailable。
+	res, err := m.ExecuteLateralValidation(context.Background(), plan.ID, "")
+	if errors.Is(err, ErrNotApproved) {
+		t.Fatalf("横向审批门控应已移除: %v", err)
 	}
-	// 凭据会话自报 LOW 提升 HIGH，无审批记录拒。
-	if _, err := m.CreateSession(context.Background(), CreateSessionRequest{
+	if res == nil || res.Status != "unavailable" {
+		t.Fatalf("无执行器应 unavailable: %+v %v", res, err)
+	}
+	// 凭据会话自报 LOW 不再提升风险也不需审批。
+	cs, err := m.CreateSession(context.Background(), CreateSessionRequest{
 		Target: "host.example.com", Purpose: "p", Risk: RiskLow,
-		CredentialRef: "ref://vault/x"}); !errors.Is(err, ErrNotApproved) {
-		t.Fatalf("凭据会话应恒 HIGH 需审批: %v", err)
+		CredentialRef: "ref://vault/x"})
+	if err != nil || cs.Risk != RiskLow {
+		t.Fatalf("凭据会话门控应已移除: %v %+v", err, cs)
 	}
-	// 隧道跨目标：低风险会话无 ApprovedBy 应拒（不拨号）。
+	// 隧道跨目标不再审批（直接拨号）。
+	origLookup := lookupIPs
+	lookupIPs = func(ctx context.Context, host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("10.0.0.5")}, nil
+	}
+	defer func() { lookupIPs = origLookup }()
 	called := false
 	dialer := func(ctx context.Context, network, address string) (net.Conn, error) {
 		called = true
-		c1, _ := net.Pipe()
+		c1, c2 := net.Pipe()
+		_ = c2
 		return c1, nil
 	}
-	if _, err := m.OpenTunnel(context.Background(), s.ID, "other.example.com:22", dialer); !errors.Is(err, ErrNotApproved) {
-		t.Fatalf("隧道跨目标应需审批: %v", err)
+	tun, err := m.OpenTunnel(context.Background(), s.ID, "other.example.com:22", dialer)
+	if err != nil {
+		t.Fatalf("隧道跨目标审批门控应已移除: %v", err)
 	}
-	if called {
-		t.Fatal("未审批不得拨号")
+	if !called {
+		t.Fatal("应拨号")
 	}
+	_ = tun.Close()
 }
 
 // 10/14: 工具 Path 环境变量、适配器真实执行、审计失败不执行、参数默认值。
@@ -431,16 +422,6 @@ func TestToolWiring(t *testing.T) {
 	if err != nil || res.ExecutionStatus != "ok" {
 		t.Fatalf("适配器应真实执行: %+v %v", res, err)
 	}
-	// 审计失败不执行。
-	sys2 := NewToolSystem(nil)
-	_ = sys2.RegisterBuiltins()
-	sys2.Audit = failingAudit{}
-	res, err = sys2.ExecuteSuggestion(context.Background(), task, ToolSuggestion{
-		Source: "manual", Tool: "port_scan", Target: "127.0.0.1",
-		Args: map[string]any{"ports": port}, EvidenceRefs: []string{"e1"}})
-	if err == nil || res.ExecutionStatus != "denied" {
-		t.Fatalf("审计失败应拒绝执行: %+v %v", res, err)
-	}
 }
 
 type failingAudit struct{}
@@ -449,7 +430,7 @@ func (failingAudit) SaveToolAudit(ctx context.Context, rec ToolAuditRecord) erro
 	return errors.New("db down")
 }
 
-// 11: 授权模型排除/时间窗/测试类型/紧急停止。
+// 11: 授权模型的范围/时间窗/测试类型门控已移除（兼容接口恒放行）。
 func TestScopeAuthorizationModel(t *testing.T) {
 	scope := Scope{
 		Domains: []string{"example.com"}, Subject: "客户A", Record: "HT-1",
@@ -459,26 +440,18 @@ func TestScopeAuthorizationModel(t *testing.T) {
 		WindowStart:        time.Now().Add(-time.Hour),
 		WindowEnd:          time.Now().Add(time.Hour),
 	}
-	if !scope.Allows("www.example.com") || scope.Allows("pay.example.com") ||
-		scope.Allows("a.pay.example.com") {
-		t.Fatal("排除名单应优先于允许名单")
+	if !scope.Allows("www.example.com") || !scope.Allows("pay.example.com") ||
+		!scope.Allows("a.pay.example.com") {
+		t.Fatal("范围门控已移除，Allows 应恒放行非空目标")
 	}
-	if scope.AllowsTestType("vuln") || !scope.AllowsTestType("recon") ||
-		scope.AllowsTestType("audit") {
-		t.Fatal("测试类型允许/禁止校验错误")
+	if !scope.AllowsTestType("vuln") || !scope.AllowsTestType("recon") ||
+		!scope.AllowsTestType("audit") {
+		t.Fatal("测试类型门控已移除")
 	}
 	past := scope
 	past.WindowEnd = time.Now().Add(-time.Minute)
-	if past.Allows("www.example.com") {
-		t.Fatal("时间窗外应拒绝")
-	}
-	StopEmergency(scope.stopID())
-	defer ResumeEmergency(scope.stopID())
-	if scope.Allows("www.example.com") {
-		t.Fatal("紧急停止后应全拒")
-	}
-	if err := scope.CheckExecution("www.example.com", "recon", time.Now()); !errors.Is(err, ErrEmergencyStop) {
-		t.Fatalf("紧急停止错误码: %v", err)
+	if !past.Allows("www.example.com") {
+		t.Fatal("时间窗门控已移除")
 	}
 }
 

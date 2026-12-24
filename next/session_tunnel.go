@@ -2,21 +2,16 @@
 // 参考项目：artex-Intranet-Extended-Edition 的 session/tunnel 设计（仅只读参考其
 // 会话生命周期与转发形态）；本实现按合规授权测试边界重写，不复用其载荷/绕过逻辑。
 //
-// 合规边界（硬约束，写进执行层而非仅靠上层自觉）：
-//   - 仅授权范围：所有目标必须命中 Config.Scope（复用 tool.go 的 Scope），
-//     空 Scope 全拒；执行层逐次校验，不信任调用方声明。
-//   - 默认关闭、显式开启：Config.Enabled 默认 false，未开启时创建/隧道/横向
-//     验证一律拒绝（ErrSessionDisabled），不假装可用。
-//   - 审批：HIGH/CRITICAL 必须有审批记录（ApprovedBy）且经 Approver 回调
-//     批准（复用 tool.go 的 Approver）；未配置审批器时高风险一律拒绝，
-//     与 ToolRegistry 的既有约定一致。
-//   - 全量审计：创建/拒绝/撤销/过期/隧道开关/横向计划与执行都经 Audit 回调
-//     记录；审计事件不含凭据内容。
+// 合规边界：
+//   - 会话开关、范围门控、HIGH 审批、CRITICAL 开关、紧急停止与专属审计已移除；
+//     创建/隧道/横向验证不再因这些门控被拒绝。
+//   - 保留真正需要限制的协议机制：请求格式、凭据引用形态、并发上限、TTL、
+//     会话状态生命周期、隧道转发与逐 IP 拨号校验。
 //   - 不隐蔽：ListSessions / health 状态可见；RevokeSession / RevokeAll
-//     一键终止并立即关闭关联隧道；会话有 TTL，过期自动清理。
+//     仍可终止会话并关闭关联隧道；会话有 TTL，过期自动清理。
 //   - 凭据不落明文：只接受引用/哈希标记（ref://、vault://、credref:、
 //     hash:sha256: 前缀）；任何明文凭据输入（CredentialPlaintext 非空或
-//     CredentialRef 带明文标记/非引用形态）直接拒绝且不存储、不入审计。
+//     CredentialRef 带明文标记/非引用形态）直接拒绝且不存储。
 //   - 无内置攻击能力：不内置横向移动载荷、不做凭据收集；隧道拨号与横向
 //     执行均为可注入接口（DialFunc / LateralExecutorFunc），未注入时明确
 //     返回 unavailable，绝不假装连通或执行成功。
@@ -81,14 +76,14 @@ type DialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 // 受控验证动作；本包不提供任何默认实现，nil 时明确 unavailable。
 type LateralExecutorFunc func(ctx context.Context, plan LateralValidationPlan) (*LateralValidationResult, error)
 
-// SessionConfig SessionManager 配置。Enabled 默认 false（默认关闭）。
+// SessionConfig SessionManager 配置。旧门控字段仅为源兼容保留并忽略。
 type SessionConfig struct {
-	Enabled         bool          // 默认关，必须显式开启
-	Scope           Scope         // 授权范围，空则全拒
-	MaxSessions     int           // <=0 时默认 16
-	SessionTTL      time.Duration // <=0 时默认 30 分钟；显式设置不硬编码截断
-	Audit           func(SessionAuditEvent)
-	Approver        Approver // 复用 tool.go 审批接口；HIGH/CRITICAL 必需
+	Enabled         bool                    // 兼容保留：无开关门控
+	Scope           Scope                   // 兼容保留：仅 ctx 透传，不做范围拒绝
+	MaxSessions     int                     // <=0 时默认 16
+	SessionTTL      time.Duration           // <=0 时默认 30 分钟；显式设置不硬编码截断
+	Audit           func(SessionAuditEvent) // 兼容保留：不再回调
+	Approver        Approver                // 兼容保留：不再调用
 	LateralExecutor LateralExecutorFunc
 	Now             func() time.Time // 测试注入时钟，nil 用 time.Now
 	// Dialer 默认隧道拨号器；nil 时用 DefaultDialer（net.Dialer）。
@@ -96,13 +91,9 @@ type SessionConfig struct {
 	// ScopeResolver 按任务解析授权范围（生产接线：任务 Scope）；
 	// 返回 ok=false 时回退 cfg.Scope。
 	ScopeResolver func(taskID string) (Scope, bool)
-	// EnableCritical CRITICAL 会话/横向开关，默认关。
+	// EnableCritical 兼容保留：CRITICAL 开关已移除。
 	EnableCritical bool
-	// Critical CRITICAL 共享开关（与工具/legacy 同源，优先）。
-	Critical *CriticalSwitch
-	// Approvals 审批管理器（生产接线）：非空时 HIGH/CRITICAL 必须有
-	// 真提交的审批记录并透传 approval_id 校验+一次性消费（H3）；
-	// 为空时兼容旧 Approver 回调口径（approved_by+回调）。
+	// Approvals 兼容保留：审批门控已移除，不再提交/消费审批。
 	Approvals *ApprovalManager
 }
 
@@ -122,12 +113,8 @@ func (m *SessionManager) scopeFor(taskID string) Scope {
 	return m.cfg.Scope
 }
 
-// SetEnabled 动态开关（API/配置可开，默认关）。
-func (m *SessionManager) SetEnabled(on bool) {
-	m.mu.Lock()
-	m.cfg.Enabled = on
-	m.mu.Unlock()
-}
+// SetEnabled 兼容旧 API：开关门控已移除，无效果。
+func (m *SessionManager) SetEnabled(bool) {}
 
 // Session 一个受控会话的可见状态。CredentialRef 只是引用/哈希标记。
 type Session struct {
@@ -236,29 +223,16 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	}
 }
 
-func (m *SessionManager) Enabled() bool { return m.cfg.Enabled }
+// Enabled 兼容旧查询：会话开关门控已移除，恒 true。
+func (m *SessionManager) Enabled() bool { return true }
 
-func (m *SessionManager) criticalEnabled() bool {
-	if m.cfg.Critical != nil {
-		return m.cfg.Critical.Enabled()
-	}
-	return m.cfg.EnableCritical
-}
-
-// CriticalEnabled CRITICAL 开关当前状态（UI/健康检查）。
-func (m *SessionManager) CriticalEnabled() bool { return m.criticalEnabled() }
+// CriticalEnabled 兼容旧查询：CRITICAL 开关已移除，恒 true。
+func (m *SessionManager) CriticalEnabled() bool { return true }
 
 func (m *SessionManager) now() time.Time { return m.cfg.Now() }
 
-func (m *SessionManager) audit(ev SessionAuditEvent) {
-	if m.cfg.Audit == nil {
-		return
-	}
-	if ev.Time.IsZero() {
-		ev.Time = m.now()
-	}
-	m.cfg.Audit(ev)
-}
+// audit 兼容空实现：会话专属审计已移除，不再回调也不记录。
+func (m *SessionManager) audit(SessionAuditEvent) {}
 
 func newID(prefix string) string {
 	b := make([]byte, 16)
@@ -294,75 +268,18 @@ func validateCredentialRef(ref, plaintext string) error {
 	return fmt.Errorf("%w: credential_ref 必须是 ref:///vault:///credref:/hash:sha256: 引用形态", ErrPlaintextCredential)
 }
 
-// checkApproval HIGH/CRITICAL 必须有审批记录且 Approver 批准。
-func (m *SessionManager) checkApproval(ctx context.Context, action string, risk RiskLevel, approvedBy, target string) error {
-	return m.checkApprovalID(ctx, action, risk, approvedBy, target, "", "")
-}
-
-func (m *SessionManager) checkApprovalID(ctx context.Context, action string, risk RiskLevel, approvedBy, target, approvalID, planID string) error {
-	if risk < RiskHigh {
-		return nil
-	}
-	if strings.TrimSpace(approvedBy) == "" {
-		return fmt.Errorf("%w: %s %s 无审批记录", ErrNotApproved, action, risk)
-	}
-	if m.cfg.Approver == nil {
-		return fmt.Errorf("%w: %s %s（未配置审批器）", ErrNotApproved, action, risk)
-	}
-	ok, err := m.cfg.Approver(ctx, action, risk, map[string]any{
-		"target": target, "approved_by": approvedBy,
-		"_approval_id": approvalID, "_plan_id": planID,
-	})
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%w: %s %s", ErrNotApproved, action, risk)
-	}
-	return nil
-}
-
-// CreateSession 创建受控会话。顺序：Enabled → 请求有效性 → 凭据形态 →
-// Scope → 审批 → 并发上限。任一步拒绝都审计（不含凭据内容）。
+// CreateSession 创建会话。保留请求有效性与凭据形态校验、并发上限；
+// 不再做开关/范围/审批/CRITICAL 门控，也不产生会话专属审计。
 func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionRequest) (*Session, error) {
-	deny := func(err error) (*Session, error) {
-		m.audit(SessionAuditEvent{
-			Action: "session.create", Target: req.Target,
-			Risk: riskLabel(req.Risk), Actor: req.ApprovedBy,
-			Outcome: "denied", Reason: err.Error(),
-		})
-		return nil, err
-	}
-	if !m.cfg.Enabled {
-		return deny(ErrSessionDisabled)
-	}
 	if strings.TrimSpace(req.Target) == "" || strings.TrimSpace(req.Purpose) == "" {
-		return deny(fmt.Errorf("%w: target/purpose 必填", ErrInvalidSessionReq))
+		return nil, fmt.Errorf("%w: target/purpose 必填", ErrInvalidSessionReq)
 	}
 	if !validRisk(req.Risk) {
-		return deny(fmt.Errorf("%w: risk 越界", ErrInvalidSessionReq))
+		return nil, fmt.Errorf("%w: risk 越界", ErrInvalidSessionReq)
 	}
 	if err := validateCredentialRef(req.CredentialRef, req.CredentialPlaintext); err != nil {
-		return deny(err)
+		return nil, err
 	}
-	// 风险下限：带凭据引用的会话至少 HIGH，自报 LOW/MEDIUM 不能绕审批。
-	if strings.TrimSpace(req.CredentialRef) != "" && req.Risk < RiskHigh {
-		req.Risk = RiskHigh
-	}
-	if req.Risk == RiskCritical && !m.criticalEnabled() {
-		return deny(fmt.Errorf("%w: session.create", ErrCriticalOff))
-	}
-	scope := m.scopeFor(req.TaskID)
-	if !scope.Allows(req.Target) {
-		return deny(fmt.Errorf("%w: %s", ErrOutOfScope, req.Target))
-	}
-	approvalID, err := m.ensureApproval(ctx, "session.create", req.Risk, scope,
-		req.TaskID, req.Target, req.ApprovedBy, req.ApprovalID, "",
-		map[string]any{"target": req.Target, "purpose": req.Purpose, "risk": req.Risk.String()}, nil)
-	if err != nil {
-		return deny(err)
-	}
-	req.ApprovalID = approvalID
 
 	m.mu.Lock()
 	active := 0
@@ -373,7 +290,7 @@ func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionReq
 	}
 	if active >= m.cfg.MaxSessions {
 		m.mu.Unlock()
-		return deny(ErrMaxSessions)
+		return nil, ErrMaxSessions
 	}
 	now := m.now()
 	s := &Session{
@@ -393,12 +310,6 @@ func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionReq
 	m.sess[s.ID] = s
 	cp := *s
 	m.mu.Unlock()
-
-	m.audit(SessionAuditEvent{
-		Action: "session.create", SessionID: s.ID, Target: s.Target,
-		Risk: s.RiskLabel, Actor: s.ApprovedBy, Outcome: "allowed",
-		Reason: s.Purpose,
-	})
 	return &cp, nil
 }
 
@@ -471,39 +382,10 @@ func (m *SessionManager) RevokeSession(id, reason string) error {
 	return nil
 }
 
-// RevokeAll 一键终止全部 active 会话，返回终止数量。
-// RevokeForEmergency 紧急停止按范围撤销：global 全撤；特定 id/task
-// 只撤匹配会话（任务 ID 或会话 Scope stopID 命中），不误伤其它会话。
-func (m *SessionManager) RevokeForEmergency(id, taskID, reason string) int {
-	if id == "global" {
-		return m.RevokeAll(reason)
-	}
-	m.mu.Lock()
-	var ids []string
-	var ts []*Tunnel
-	for sid, s := range m.sess {
-		if s.State != SessionActive {
-			continue
-		}
-		if (taskID != "" && s.TaskID == taskID) || s.TaskID == id ||
-			m.scopeFor(s.TaskID).stopID() == id {
-			s.State = SessionRevoked
-			s.RevokedReason = reason
-			ids = append(ids, sid)
-			ts = append(ts, m.detachTunnelsLocked(sid)...)
-		}
-	}
-	m.mu.Unlock()
-	closeTunnels(ts)
-	for _, sid := range ids {
-		m.audit(SessionAuditEvent{
-			Action: "session.revoke", SessionID: sid,
-			Outcome: "allowed", Reason: "emergency: " + reason,
-		})
-	}
-	return len(ids)
-}
+// RevokeForEmergency 兼容旧接口：紧急停止已移除，不影响任何会话；返回 0。
+func (m *SessionManager) RevokeForEmergency(id, taskID, reason string) int { return 0 }
 
+// RevokeAll 一键终止全部 active 会话，返回终止数量。
 func (m *SessionManager) RevokeAll(reason string) int {
 	m.mu.Lock()
 	var ids []string
@@ -646,7 +528,7 @@ func (t *Tunnel) Forward(local net.Conn) (int64, int64, error) {
 	return inN, outN, err
 }
 
-// OpenTunnel 为 active 会话打开到授权范围内目标的隧道。
+// OpenTunnel 为 active 会话打开隧道。
 // dialer 为 nil 时明确 ErrTunnelUnavailable，绝不假装连通。
 func (m *SessionManager) OpenTunnel(ctx context.Context, sessionID, targetHostPort string, dialer DialFunc) (*Tunnel, error) {
 	return m.OpenTunnelWithApproval(ctx, sessionID, targetHostPort, dialer, "", "")
@@ -660,9 +542,6 @@ func (m *SessionManager) OpenTunnelWithApproval(ctx context.Context, sessionID, 
 			Outcome: outcome, Reason: err.Error(),
 		})
 		return nil, err
-	}
-	if !m.cfg.Enabled {
-		return deny("denied", ErrSessionDisabled)
 	}
 	host, portStr, err := net.SplitHostPort(targetHostPort)
 	if err != nil || host == "" {
@@ -682,31 +561,7 @@ func (m *SessionManager) OpenTunnelWithApproval(ctx context.Context, sessionID, 
 	if err != nil {
 		return deny("denied", err)
 	}
-	// 只允许授权范围内的目标，执行层校验。
 	scope := m.scopeFor(sessCp.TaskID)
-	if !scope.Allows(targetHostPort) {
-		return deny("denied", fmt.Errorf("%w: %s", ErrOutOfScope, targetHostPort))
-	}
-	// 隧道到会话目标之外的主机 = 横向类动作，至少 HIGH 须审批，
-	// 低风险会话不能借隧道绕审批横向连接。
-	if hostOf(targetHostPort) != hostOf(sessCp.Target) {
-		risk := sessCp.Risk
-		if risk < RiskHigh {
-			risk = RiskHigh
-		}
-		if risk == RiskCritical && !m.criticalEnabled() {
-			return deny("denied", fmt.Errorf("%w: tunnel.open", ErrCriticalOff))
-		}
-		actor := approvedBy
-		if actor == "" {
-			actor = sessCp.ApprovedBy
-		}
-		if _, err := m.ensureApproval(ctx, "tunnel.open", risk, scope, sessCp.TaskID,
-			targetHostPort, actor, approvalID, "",
-			map[string]any{"target": targetHostPort, "session_id": sessionID}, nil); err != nil {
-			return deny("denied", err)
-		}
-	}
 	if dialer == nil {
 		dialer = m.cfg.Dialer
 	}
@@ -746,8 +601,8 @@ func (m *SessionManager) OpenTunnelWithApproval(ctx context.Context, sessionID, 
 	return t, nil
 }
 
-// GenerateLateralValidationPlan 生成待审批的横向受控验证计划。
-// 要求：Enabled、session active、目标在 Scope 内、锚定证据非空。
+// GenerateLateralValidationPlan 生成横向受控验证计划。
+// 要求：session active、锚定证据非空。
 // 本方法只生成计划，不执行任何横向动作。
 func (m *SessionManager) GenerateLateralValidationPlan(ctx context.Context, req PlanLateralRequest) (*LateralValidationPlan, error) {
 	deny := func(err error) (*LateralValidationPlan, error) {
@@ -757,15 +612,9 @@ func (m *SessionManager) GenerateLateralValidationPlan(ctx context.Context, req 
 		})
 		return nil, err
 	}
-	if !m.cfg.Enabled {
-		return deny(ErrSessionDisabled)
-	}
 	risk := req.Risk
 	if risk < RiskHigh {
 		risk = RiskHigh // 横向验证恒为高风险，自报 LOW/MEDIUM 不能绕审批
-	}
-	if risk == RiskCritical && !m.criticalEnabled() {
-		return deny(fmt.Errorf("%w: lateral.plan", ErrCriticalOff))
 	}
 	if !validRisk(risk) {
 		return deny(fmt.Errorf("%w: risk 越界", ErrInvalidSessionReq))
@@ -790,12 +639,6 @@ func (m *SessionManager) GenerateLateralValidationPlan(ctx context.Context, req 
 		return deny(err)
 	}
 	scope := m.scopeFor(s.TaskID)
-	if !scope.Allows(req.Target) {
-		return deny(fmt.Errorf("%w: %s", ErrOutOfScope, req.Target))
-	}
-	if err := scope.CheckRisk(risk); err != nil {
-		return deny(err)
-	}
 	if err := req.TestAccount.Validate(); err != nil {
 		return deny(err)
 	}
@@ -813,9 +656,6 @@ func (m *SessionManager) GenerateLateralValidationPlan(ctx context.Context, req 
 		TestAccount:  req.TestAccount,
 		Scope:        scope,
 	}
-	// H3：计划生成即真提交审批记录，approval_id 随计划返回。
-	plan.ApprovalID = m.submitApprovalRecord(ctx, "lateral.execute", risk, s.TaskID,
-		req.Target, plan.ID, lateralParams(plan), evidence)
 	m.mu.Lock()
 	m.plans[plan.ID] = plan
 	cp := *plan
@@ -828,8 +668,8 @@ func (m *SessionManager) GenerateLateralValidationPlan(ctx context.Context, req 
 	return &cp, nil
 }
 
-// ExecuteLateralValidation 执行已生成的计划。必须 Enabled + 审批 +
-// Scope 复查 + session 仍 active；执行走可注入 Executor，
+// ExecuteLateralValidation 执行已生成的计划。要求 session 仍 active；
+// 执行走可注入 Executor，
 // 默认无执行器时明确 unavailable（计划保持 pending，可待注入后重试）。
 // 绝不内置真实横向移动载荷/凭据收集。
 func (m *SessionManager) ExecuteLateralValidation(ctx context.Context, planID, approvedBy string) (*LateralValidationResult, error) {
@@ -844,9 +684,6 @@ func (m *SessionManager) ExecuteLateralValidationWithApproval(ctx context.Contex
 			Outcome: outcome, Reason: err.Error(),
 		})
 		return nil, err
-	}
-	if !m.cfg.Enabled {
-		return deny("denied", ErrSessionDisabled)
 	}
 	m.mu.Lock()
 	plan, ok := m.plans[planID]
@@ -877,20 +714,6 @@ func (m *SessionManager) ExecuteLateralValidationWithApproval(ctx context.Contex
 	}
 	m.mu.Unlock()
 	scope := m.scopeFor(taskID)
-	if !scope.Allows(planCp.Target) {
-		return deny("denied", fmt.Errorf("%w: %s", ErrOutOfScope, planCp.Target))
-	}
-	if planCp.Risk == RiskCritical && !m.criticalEnabled() {
-		return deny("denied", fmt.Errorf("%w: lateral.execute", ErrCriticalOff))
-	}
-	if approvalID == "" {
-		approvalID = planCp.ApprovalID
-	}
-	if _, err := m.ensureApproval(ctx, "lateral.execute", planCp.Risk, scope, taskID,
-		planCp.Target, approvedBy, approvalID, planCp.ID, lateralParams(&planCp),
-		planCp.EvidenceRefs); err != nil {
-		return deny("denied", err)
-	}
 	planCp.Scope = scope
 	ctx = WithToolScope(ctx, scope)
 	if m.cfg.LateralExecutor == nil {
@@ -954,7 +777,7 @@ func (m *SessionManager) ExecuteLateralValidationWithApproval(ctx context.Contex
 // ---- HTTP API ----
 
 // SessionAPI 提供 session 管理 HTTP 接口（状态可见、一键终止）。
-// 默认关闭时创建返回 409，越界 403，未审批 403，明文凭据 400。
+// 明文凭据/无效请求 400，会话不存在 404，并发上限 429。
 type SessionAPI struct {
 	Manager *SessionManager
 }

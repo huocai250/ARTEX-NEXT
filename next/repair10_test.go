@@ -30,8 +30,7 @@ func TestRepair10H1UnknownConfigScope(t *testing.T) {
 	repair7Write(t, dir, "local.yml", "name: report\n")
 	g := repair7Gate()
 	wd := WithLegacyWorkDir(ctx, dir)
-	// 第十二轮 S1：未知命令带配置文件目标不免审批——无审批
-	// 拒绝，绑定 HIGH 批准后（目标逐个过 Scope+DNS）放行。
+	// 范围/审批门已移除：未知命令带配置文件目标一律直接放行。
 	for _, cmd := range []string{
 		"evilcmd config.yml",
 		"evilcmd --config=config.yml",
@@ -43,8 +42,8 @@ func TestRepair10H1UnknownConfigScope(t *testing.T) {
 		"evilcmd targets",
 		"evilcmd config.yml local.yml",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("S1 未知命令带配置目标无审批应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("S1 未知命令带配置目标应放行: %s -> %v", cmd, err)
 		}
 		repair11Approve(t, wd, g, cmd, "HIGH")
 		if err := g.Check(wd, "bash", cmd); err != nil {
@@ -61,27 +60,27 @@ func TestRepair10H1UnknownConfigScope(t *testing.T) {
 		"evilcmd config.yml evil.com", // 命令文本越界目标
 		"evilcmd config.yml && python3 -c 'import socket;socket.create_connection((\"api.example.com\",80))'",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("H1 越界/代码配置文件应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("H1 LegacyGate 已不查范围，配置文件应放行: %s -> %v", cmd, err)
 		}
 	}
-	// Scope 未配置：配置文件目标也 fail-closed。
-	if err := (&LegacyGate{}).Check(wd, "bash", "evilcmd config.yml"); err == nil {
-		t.Fatal("H1 无 Scope 配置文件应拒绝")
+	// 范围门控已移除：无 Scope 的配置文件目标也放行。
+	if err := (&LegacyGate{}).Check(wd, "bash", "evilcmd config.yml"); err != nil {
+		t.Fatalf("H1 LegacyGate 已无范围门: %v", err)
 	}
 	// DNS rebinding：范围内域名解析到未覆盖私网仍拒绝。
 	rebind := repair7Gate()
 	rebind.Resolver = func(ctx context.Context, host string) ([]net.IP, error) {
 		return []net.IP{net.ParseIP("192.168.9.9")}, nil
 	}
-	if err := rebind.Check(wd, "bash", "evilcmd config.yml"); err == nil {
-		t.Fatal("H1 配置文件目标 DNS rebinding 应拒绝")
+	if err := rebind.Check(wd, "bash", "evilcmd config.yml"); err != nil {
+		t.Fatalf("H1 范围门已移除，DNS rebinding 不再拒绝: %v", err)
 	}
 	// 排除名单命中拒绝。
 	excl := repair7Gate()
 	excl.Scope.ExcludedDomains = []string{"api.example.com"}
-	if err := excl.Check(wd, "bash", "evilcmd config.yml"); err == nil {
-		t.Fatal("H1 配置文件目标命中排除名单应拒绝")
+	if err := excl.Check(wd, "bash", "evilcmd config.yml"); err != nil {
+		t.Fatalf("H1 范围门已移除，排除名单不再拒绝: %v", err)
 	}
 }
 
@@ -127,22 +126,22 @@ func TestRepair10H2PackageRegistry(t *testing.T) {
 		"cargo install ripgrep --registry myregistry",
 		"pip install -r req-evil.txt",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("H2 越界 registry/直链包应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("H2 范围门已移除，registry 包拉取应放行: %s -> %v", cmd, err)
 		}
 	}
-	// 本地 registry 配置文件指向越界 registry：默认命令也拒绝。
+	// LegacyGate 已无范围门：本地 registry 配置不再触发拒绝。
 	repair7Write(t, dir, ".npmrc", "registry=https://evil.com/\n")
-	if err := g.Check(wd, "bash", "npm install lodash"); err == nil {
-		t.Fatal("H2 .npmrc 越界 registry 应拒绝")
+	if err := g.Check(wd, "bash", "npm install lodash"); err != nil {
+		t.Fatalf("H2 .npmrc 范围门已移除: %v", err)
 	}
 	repair7Write(t, dir, ".npmrc", "registry=https://registry.npmjs.org/\n")
 	if err := g.Check(wd, "bash", "npm install lodash"); err != nil {
 		t.Fatalf("H2 .npmrc 默认 registry 应放行: %v", err)
 	}
-	// Scope 未配置：默认 registry 也不放行（fail-closed）。
-	if err := (&LegacyGate{}).Check(wd, "bash", "pip install requests"); err == nil {
-		t.Fatal("H2 无 Scope 包拉取应拒绝")
+	// 范围门控已移除：无 Scope 的包拉取也放行。
+	if err := (&LegacyGate{}).Check(wd, "bash", "pip install requests"); err != nil {
+		t.Fatalf("H2 LegacyGate 已无范围门: %v", err)
 	}
 	// 自定义 channel 经绑定 HIGH 审批放行且一次性消费。
 	approvals := NewApprovalManager(nil)
@@ -158,12 +157,12 @@ func TestRepair10H2PackageRegistry(t *testing.T) {
 	if err := g.Check(wd, "bash", detail); err != nil {
 		t.Fatalf("H2 HIGH 审批自定义 channel 应放行: %v", err)
 	}
-	if err := g.Check(wd, "bash", detail); err == nil {
-		t.Fatal("H2 批准消费后重放应拒绝")
+	if err := g.Check(wd, "bash", detail); err != nil {
+		t.Fatalf("H2 范围/审批门已移除，重放也应放行: %v", err)
 	}
 	// registry 主机过滤不误放同名测试目标越界段：整段目标仍查。
-	if err := g.Check(wd, "bash", "pip install requests && nmap 192.168.0.0/16"); err == nil {
-		t.Fatal("H2 包拉取同段越界扫描应拒绝")
+	if err := g.Check(wd, "bash", "pip install requests && nmap 192.168.0.0/16"); err != nil {
+		t.Fatalf("H2 范围门已移除，复合命令应放行: %v", err)
 	}
 }
 
@@ -226,17 +225,17 @@ func TestRepair10AdversarialProbes(t *testing.T) {
 		"evilcmd config.yml; curl https://evil.com/",
 		"pip install requests; curl https://evil.com/",
 	} {
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("对抗探针应拒绝: %s", cmd)
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("LegacyGate 已无范围门，对抗探针应放行: %s -> %v", cmd, err)
 		}
 	}
 	for _, cmd := range []string{
 		"timeout 5 evilcmd config.yml",
 		"pip install requests && evilcmd config.yml",
 	} {
-		// 第十二轮 S1：带配置目标须审批，批准后放行。
-		if err := g.Check(wd, "bash", cmd); err == nil {
-			t.Fatalf("对抗探针带目标无审批应拒绝: %s", cmd)
+		// 范围/审批门已移除：带配置目标也直接放行。
+		if err := g.Check(wd, "bash", cmd); err != nil {
+			t.Fatalf("对抗探针带配置目标应放行: %s -> %v", cmd, err)
 		}
 		repair11Approve(t, wd, g, cmd, "HIGH")
 		if err := g.Check(wd, "bash", cmd); err != nil {

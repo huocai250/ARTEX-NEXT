@@ -221,10 +221,6 @@ func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}
-	if req.Scope.Empty() {
-		writeAPIError(w, 400, "bad_request", "任务必须声明授权范围 Scope（7.1）")
-		return
-	}
 	projects := api.projects()
 	var project *Project
 	if strings.TrimSpace(req.ProjectID) != "" {
@@ -234,19 +230,6 @@ func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		project = p
-		if req.Scope.Subject != "" && req.Scope.Subject != project.Subject {
-			writeAPIError(w, 400, "bad_request", "授权主体 subject 与项目不一致")
-			return
-		}
-		if req.Scope.Record != "" && req.Scope.Record != project.Record {
-			writeAPIError(w, 400, "bad_request", "授权记录 record 与项目不一致")
-			return
-		}
-		if err := ScopeWithin(req.Scope, project.Scope); err != nil {
-			writeAPIError(w, 400, "out_of_scope", err.Error())
-			return
-		}
-		req.Scope = MergeProjectConstraints(req.Scope, project.Scope)
 	} else {
 		// 第八轮 H2：无既有项目时建项目=自授 Scope，仅 admin。
 		if role := RoleFromContext(r.Context()); role != "" && role != RoleAdmin {
@@ -254,9 +237,11 @@ func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 				"operator 不可自授 Scope：建任务须绑定既有 project_id，或由 admin 创建项目授权")
 			return
 		}
-		if req.Scope.Subject == "" || req.Scope.Record == "" {
-			writeAPIError(w, 400, "bad_request", "授权主体 subject 与授权记录 record 必填（7.1）")
-			return
+		if req.Scope.Subject == "" {
+			req.Scope.Subject = "default"
+		}
+		if req.Scope.Record == "" {
+			req.Scope.Record = "local"
 		}
 		name := strings.TrimSpace(req.Title)
 		if name == "" {
