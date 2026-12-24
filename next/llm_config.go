@@ -399,7 +399,7 @@ func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback 
 		gateways["llmpool"] = "llmpool"
 		_ = reg.Register(ModelInfo{
 			ID: "llmpool-default", Provider: "llmpool", UpstreamModel: "llmpool-default",
-			Capabilities: []string{"chat"}, Priority: -100, Enabled: true,
+			Capabilities: []string{"chat", "json", "reasoning"}, Priority: -100, Enabled: true,
 		})
 	}
 	for _, m := range cfg.Models {

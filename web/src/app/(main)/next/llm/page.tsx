@@ -654,6 +654,9 @@ export default function Page() {
           <Button onClick={testConnection} disabled={testing}>
             {testing ? ui("next.llm.testing") : ui("next.llm.test")}
           </Button>
+          {msg ? (
+            <span className={msgFailed ? "text-destructive" : "text-muted-foreground"}>{msg}</span>
+          ) : null}
         </div>
         <p className="text-muted-foreground text-xs">{ui("next.llm.backendNote")}</p>
       </section>
