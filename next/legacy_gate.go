@@ -315,6 +315,22 @@ func init() {
 
 func knownDomainSuffix(tld string) bool { return knownDomainSuffixes[tld] }
 
+// pureAlphaSingleLabel 纯字母单标签词（sys/os/host 等代码模块
+// 名形态）：无点、无数字、无连字符。不是可校验的网络目标；
+// 真实目标只认 URL、真实域名、IP，及含数字/连字符的内网
+// 主机名与网络工具参数位的单标签（命令段内语义明确）。
+func pureAlphaSingleLabel(h string) bool {
+	if h == "" {
+		return false
+	}
+	for _, r := range h {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 // ExtractTargets 从命令/代码文本提取全部网络目标（归一为主机名/IP/CIDR）。
 // 宁可多提取（误拒可申诉）不可漏提取（越界执行）。
 func ExtractTargets(detail string) []string {
@@ -394,7 +410,12 @@ func ExtractTargets(detail string) []string {
 		if loc[0] > 0 && detail[loc[0]-1] == '/' {
 			continue
 		}
-		add(detail[loc[2]:loc[3]])
+		// 纯字母单标签（admin@sys）多为代码/邮箱本地形态，
+		// 不是可校验的网络目标，不提取；真实 ssh 单标签
+		// 目标无目标可查时由网络工具无目标门 fail-closed。
+		if h := detail[loc[2]:loc[3]]; !pureAlphaSingleLabel(h) || strings.EqualFold(h, "localhost") {
+			add(h)
+		}
 	}
 	for _, m := range hostPattern.FindAllString(detail, -1) {
 		tld := strings.ToLower(m[strings.LastIndex(m, ".")+1:])
@@ -410,12 +431,25 @@ func ExtractTargets(detail string) []string {
 		}
 		add(m)
 	}
-	for _, m := range hostPortPat.FindAllStringSubmatch(detail, -1) {
+	for _, loc := range hostPortPat.FindAllStringSubmatchIndex(detail, -1) {
+		m := []string{detail[loc[0]:loc[1]], detail[loc[2]:loc[3]], detail[loc[4]:loc[5]]}
 		port, err := strconv.Atoi(m[2])
 		if err != nil || port < 1 || port > 65535 {
 			continue
 		}
 		host := m[1]
+		// 代码切片 data[sys:2] 不是 host:port。
+		if loc[0] > 0 && detail[loc[0]-1] == '[' {
+			continue
+		}
+		// 纯字母单标签（sys:443）多为代码模块/字典键形态，
+		// 不是可校验目标，不提取；域名/IP/含数字连字符的
+		// 内网主机名（db01:5432）与 localhost 仍提取。
+		// 真实纯字母单标签 host:port 无目标可查时由网络
+		// 工具无目标门 fail-closed，不静默放行。
+		if pureAlphaSingleLabel(host) && !strings.EqualFold(host, "localhost") {
+			continue
+		}
 		// 时间/比例等误报：主机段须含字母或为 IP。
 		if strings.ContainsAny(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") || validIPv4(host) {
 			add(host)
@@ -461,21 +495,63 @@ func ExtractTargets(detail string) []string {
 			}
 		}
 	}
-	// 网络工具参数位的单标签主机名与十进制整数 IP、--host/--target 值。
-	words := commandWords(detail)
-	tool, isNet := hasNetworkTool(detail)
-	if isNet {
+	// 显式 --target=/--host=/--url= 值：域名/IP/含数字连字符
+	// 主机名提取；纯字母单标签值不当目标（代码模块名误报）。
+	for _, w := range commandWords(detail) {
+		lw := strings.ToLower(w)
+		for _, pfx := range []string{"--target=", "--host=", "--url=", "-u=", "--domain="} {
+			if strings.HasPrefix(lw, pfx) {
+				if v := w[len(pfx):]; !pureAlphaSingleLabel(hostOf(v)) || strings.EqualFold(hostOf(v), "localhost") {
+					add(v)
+				}
+			}
+		}
+	}
+	// 网络工具参数位的单标签主机名与十进制整数 IP、--host 值：
+	// 只扫真实工具命令段（段首为网络工具，或 shell -c 后首词
+	// 为网络工具）。脚本/代码内容里出现工具名或同名变量
+	// （host = ...、['curl','-s',sys]）不再把代码词当目标；
+	// 工具段内单标签语义明确，仍全提取逐个查 Scope。
+	for _, words := range commandSegments(detail) {
+		_, head, hi, _ := parseSegmentHead(words)
+		ti, tool := -1, ""
+		if netTools[head] {
+			ti, tool = hi, head
+		} else {
+			for i := 1; i < len(words); i++ {
+				if words[i-1] == "-c" && netTools[baseCommand(words[i])] {
+					ti, tool = i, baseCommand(words[i])
+					break
+				}
+			}
+		}
+		if ti < 0 {
+			continue
+		}
+		// 代码赋值/调用形态（host = sys、host(sys)）不是命令段。
+		if ti+1 < len(words) && words[ti+1] == "=" {
+			continue
+		}
+		if strings.Contains(detail, tool+"(") && !strings.Contains(detail, tool+" (") {
+			// 工具名后紧跟左括号为代码函数调用；同名真实命令
+			// 段的目标由 URL/域名/IP 提取覆盖，单标签不扫。
+			if len(words) > ti+1 && !strings.HasPrefix(words[ti+1], "-") &&
+				pureAlphaSingleLabel(words[ti+1]) {
+				continue
+			}
+		}
 		// dig/host/nslookup 的 @server 是解析器目标（第五轮低项）：
 		// @8.8.8.8 已由 IPv4 提取，@单标签主机名在此补提取，逐个查
 		// Scope；第二个位置参数（nslookup 名 服务器）同理。
 		dnsTool := tool == "dig" || tool == "host" || tool == "nslookup"
 		dnsPositional := 0
-		for i, w := range words {
-			if dnsTool && strings.HasPrefix(w, "@") && len(w) > 1 {
+		for i := ti; i < len(words); i++ {
+			w := words[i]
+			if dnsTool && i > ti && strings.HasPrefix(w, "@") && len(w) > 1 {
 				add(w[1:])
 				continue
 			}
-			if dnsTool && i > 0 && !strings.HasPrefix(w, "-") &&
+			if dnsTool && i > ti && !strings.HasPrefix(w, "-") &&
 				!strings.HasPrefix(w, "+") && !strings.HasPrefix(w, "@") {
 				dnsPositional++
 				if dnsPositional >= 2 && !strings.Contains(w, "/") &&
@@ -484,19 +560,16 @@ func ExtractTargets(detail string) []string {
 				}
 			}
 			lw := strings.ToLower(w)
-			for _, pfx := range []string{"--target=", "--host=", "--url=", "-u=", "--domain="} {
-				if strings.HasPrefix(lw, pfx) {
-					add(w[len(pfx):])
-				}
-			}
-			if (lw == "--target" || lw == "--host" || lw == "--url" || lw == "-h" && false) && i+1 < len(words) {
+			if (lw == "--target" || lw == "--host" || lw == "--url") && i+1 < len(words) {
 				add(words[i+1])
 			}
-			if ip := normalizeNumericIP(w); ip != "" {
-				add(ip)
+			if i > ti {
+				if ip := normalizeNumericIP(w); ip != "" {
+					add(ip)
+				}
 			}
 			// 单标签主机名：字母开头、含连字符或纯字母、非 flag、非本地路径。
-			if i > 0 && !strings.HasPrefix(w, "-") && !strings.Contains(w, "/") &&
+			if i > ti && !strings.HasPrefix(w, "-") && !strings.Contains(w, "/") &&
 				!strings.Contains(w, ".") && !strings.Contains(w, "=") &&
 				regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9\-]{1,62}$`).MatchString(w) &&
 				!netTools[baseCommand(w)] {
