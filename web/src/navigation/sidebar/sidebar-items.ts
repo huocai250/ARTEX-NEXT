@@ -101,11 +101,11 @@ export const sidebarItems: NavGroup[] = [
     id: 2,
     label: "系统",
     items: [
-      { id: "llm", title: "LLM", url: "/system/llm", icon: Brain },
+      { id: "llm", title: "模型接入", url: "/system/llm", icon: Brain },
       { id: "agents", title: "Agent", url: "/system/agents", icon: Bot },
       { id: "mcp", title: "MCP", url: "/system/mcp", icon: Plug },
       { id: "skills", title: "Skill", url: "/system/skills", icon: Sparkles },
-      { id: "tools", title: "工具", url: "/system/tools", icon: Wrench },
+      { id: "tools", title: "工具配置", url: "/system/tools", icon: Wrench },
       { id: "notify", title: "通知推送", url: "/system/notify", icon: BellRing },
       { id: "intercept", title: "拦截规则", url: "/system/intercept", icon: ShieldAlert },
       { id: "asset-intercept", title: "资产拦截", url: "/system/intercept/assets", icon: Ban },
