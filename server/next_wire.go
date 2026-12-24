@@ -371,7 +371,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		}
 	}
 	// M4：自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
-	// 旧任务创建后自动进三大 AI 主闭环，仍受 Scope/审批门控。
+	// 旧任务创建后自动进 AI 主闭环（攻击面→参谋→内网拓扑→续跳）。
 	if s.m != nil {
 		autoPipeline := next.AutoPipelineEnabledFromEnv(os.Getenv)
 		s.m.SetOnTaskCreated(func(legacyID int64) {

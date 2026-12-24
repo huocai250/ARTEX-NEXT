@@ -14,7 +14,7 @@ Pro比主项目少 internal/(沙箱/网关/netguard)、llmhttp/，多一键安�
 
 ## NEXT 落地架构（2026-12-24 第二轮）
 - `next/` 独立包：Coordinator 统一调度攻击面/参谋/策略（独立 StrategyAgent）/续跳/内网/Evidence/Review/Report；RunPipeline 真执行 LOW/MEDIUM 计划、HIGH/CRITICAL 进审批。
-- 旧任务主闭环：`server/next_pipeline.go` 旧任务→UnifiedTasks→FeedLegacy→RunPipeline→WritebackSink 回写旧 assets/findings；`POST /api/next/legacy/tasks/{id}/pipeline`，`ARTEX_NEXT_AUTO_PIPELINE=on` 创建后自动跑（默认关）。
+- 旧任务主闭环：`server/next_pipeline.go` 旧任务→UnifiedTasks→FeedLegacy→RunPipeline→WritebackSink 回写旧 assets/findings；`POST /api/next/legacy/tasks/{id}/pipeline`，`ARTEX_NEXT_AUTO_PIPELINE` 默认开（=off 关），创建后自动跑。
 - 流量链：Manager.ProxyAddr 路由 NEXT egress（白名单）或用户 globalProxy；capture 开时 egress 作 MITM 上游（用户代理优先）。
 - Platform Adapter（`next/platform_adapter.go`）：路径/进程/网络/服务/权限/工具发现统一抽象，工具发现与平台信息已消费。
 

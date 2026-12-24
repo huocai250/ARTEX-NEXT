@@ -35,7 +35,7 @@ type AgentEvent struct {
 // AgentHandler 是子系统处理函数。
 type AgentHandler func(ctx context.Context, task *Task, input map[string]any) ([]AgentEvent, error)
 
-// Coordinator 统一调度三大 AI 子系统：事件去重、共享上下文传递。
+// Coordinator 统一调度 AI 子系统（三大 AI + 内网拓扑）：事件去重、共享上下文传递。
 type Coordinator struct {
 	mu       sync.RWMutex
 	handlers map[AgentKind]AgentHandler
@@ -202,7 +202,15 @@ func (c *Coordinator) Registered() []AgentKind {
 	return out
 }
 
-// PipelineResult 三大 AI 闭环一轮结果。
+// hasHandler 判断某 AgentKind 是否已注册（可选阶段只在有实现时运行）。
+func (c *Coordinator) hasHandler(kind AgentKind) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, ok := c.handlers[kind]
+	return ok
+}
+
+// PipelineResult 自动闭环一轮结果。
 type PipelineResult struct {
 	TaskID   string         `json:"task_id"`
 	Stages   []string       `json:"stages"`
@@ -218,9 +226,8 @@ type PipelineResult struct {
 	Deduped int `json:"deduped,omitempty"`
 }
 
-// RunPipeline 闭环：攻击面 -> 参谋 -> 执行参谋计划 ->
-// 续跳（消费执行结果）-> 执行续跳计划。共享上下文自动传递。
-// 任一阶段失败即停并返回已完成阶段与原因。
+// RunPipeline 闭环：攻击面 -> 参谋 -> 内网拓扑 -> 续跳（消费执行结果）-> 执行续跳计划。
+// 共享上下文自动传递。任一阶段失败即停并返回已完成阶段与原因。
 func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string, assets []Asset) (*PipelineResult, error) {
 	res := &PipelineResult{TaskID: taskID}
 	if c.Hub != nil && objective != "" {
@@ -308,6 +315,12 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 			res.Shared = c.Hub.Get(ctx, taskID)
 		}
 		return res, err
+	}
+	// 内网拓扑与三大 AI 同轮自动下发（已注册时运行；失败不阻断后续续跳）。
+	if c.hasHandler(AgentIntranet) {
+		if err := runStage(AgentIntranet, map[string]any{"intranet": IntranetInput{}}); err != nil {
+			res.StopNote = "intranet 跳过: " + err.Error()
+		}
 	}
 	// 证据首轮：参谋未产出 advice/findings 时，用攻击面 entries/资产
 	// 种子 findings 喂续跳，避免首轮无据硬失败。

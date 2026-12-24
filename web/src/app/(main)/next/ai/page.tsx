@@ -34,49 +34,6 @@ const STAT_KEYS = [
   "agent_events",
 ] as const;
 
-function ExecutionModeCard() {
-  const q = useNextQuery(() => nextApi.executionMode(), []);
-  const action = useAction();
-  const current = q.data?.mode ?? "approval";
-  async function switchTo(mode: "approval" | "scoped_auto") {
-    if (mode === current) return;
-    const warn =
-      mode === "scoped_auto"
-        ? "切换到范围内自动执行模式？\n\n目标全部在授权范围内时，HIGH 操作将自动批准并审计，不再逐项确认。CRITICAL 始终人工审批，范围外一律拒绝。\n\n请确保授权范围准确。"
-        : "切换回审批模式？HIGH/CRITICAL 操作将逐项人工审批。";
-    if (!window.confirm(warn)) return;
-    const ok = await action.run(async () => {
-      const r = await nextApi.setExecutionMode(mode);
-      return r.mode === "scoped_auto" ? "已切换：范围内自动执行模式" : "已切换：审批模式";
-    }, true);
-    if (ok) q.reload();
-  }
-  return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <p className="font-medium text-sm">执行模式</p>
-      {(q.data?.modes ?? []).map((m) => (
-        <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <div className="min-w-0">
-            <span className="font-medium">{m.name}</span>
-            {current === m.id ? <span className="ml-2 text-xs">当前模式</span> : null}
-            <p className="text-muted-foreground text-xs">{m.description}</p>
-            <p className="text-muted-foreground text-xs">风险：{m.risk}</p>
-          </div>
-          <Button
-            size="sm"
-            variant={current === m.id ? "secondary" : "default"}
-            disabled={current === m.id}
-            onClick={() => switchTo(m.id as "approval" | "scoped_auto")}
-          >
-            {current === m.id ? "使用中" : "切换"}
-          </Button>
-        </div>
-      ))}
-      {q.error && !q.data ? <p className="text-destructive text-xs">{q.error}</p> : null}
-    </div>
-  );
-}
-
 function SystemToggle({
   id,
   defaultOn,
@@ -113,101 +70,10 @@ function SystemToggle({
   );
 }
 
-function DiscoveryMaxHostsRow({ current, onDone }: { current?: number; onDone: () => void }) {
-  const action = useAction();
-  const [value, setValue] = useState("");
-  const shown = value === "" && current ? String(current) : value;
-  async function save() {
-    const n = Number.parseInt(shown, 10);
-    if (!Number.isFinite(n) || n <= 0) return;
-    const ok = await action.run(async () => {
-      const r = await nextApi.setDiscoveryMaxHosts(n);
-      setValue(String(r.discovery_max_hosts));
-      return `discovery_max_hosts=${r.discovery_max_hosts}`;
-    }, true);
-    if (ok) onDone();
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="font-medium">内网发现上限</span>
-      <span className="text-muted-foreground">ARTEX_NEXT_DISCOVERY_MAX_HOSTS，默认 256</span>
-      <input
-        type="number"
-        min={1}
-        max={65536}
-        value={shown}
-        onChange={(e) => setValue(e.target.value)}
-        className="w-28 rounded-md border bg-transparent px-2 py-1"
-      />
-      <Button size="sm" variant="outline" disabled={action.busy} onClick={save}>
-        保存
-      </Button>
-      {action.msg ? (
-        <span className={`text-xs ${action.failed ? "text-destructive" : "text-muted-foreground"}`}>{action.msg}</span>
-      ) : null}
-    </div>
-  );
-}
-
-function SwitchRow({
-  title,
-  desc,
-  enabled,
-  danger,
-  labels,
-  status,
-  onToggle,
-  disabled,
-}: {
-  title: string;
-  desc: string;
-  enabled?: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-  labels: { on: string; off: string };
-  status?: { on: string; off: string };
-  onToggle: (next: boolean) => Promise<boolean>;
-}) {
-  const { ui } = useUITranslation();
-  const action = useAction();
-  const current = enabled ?? false;
-  async function toggle() {
-    await action.run(async () => {
-      const ok = await onToggle(!current);
-      return ui("next.action.done", { status: ok ? labels.on : labels.off });
-    }, !current);
-  }
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
-      <div className="space-y-1">
-        <p className="font-medium text-sm">{title}</p>
-        <p className="text-muted-foreground text-sm">{desc}</p>
-        <p className="text-xs">{current ? (status?.on ?? ui("next.enabled")) : (status?.off ?? ui("next.disabled"))}</p>
-      </div>
-      <span className="flex items-center gap-2">
-        <Button
-          size="sm"
-          variant={danger && !current ? "destructive" : "outline"}
-          disabled={action.busy || disabled}
-          onClick={toggle}
-        >
-          {action.busy ? ui("next.action.running") : current ? labels.off : labels.on}
-        </Button>
-        {action.msg ? (
-          <span className={`text-xs ${action.failed ? "text-destructive" : "text-muted-foreground"}`}>
-            {action.msg}
-          </span>
-        ) : null}
-      </span>
-    </div>
-  );
-}
-
 export default function Page() {
   const { ui } = useUITranslation();
   const stats = useNextQuery(() => nextApi.stats());
   const usage = useNextQuery(() => nextApi.usage());
-  const quota = useNextQuery(() => nextApi.quota());
   const advice = useNextQuery(() => nextApi.advice());
   const executions = useNextQuery(() => nextApi.executions());
   const llm = useNextQuery(() => nextApi.llmConfig());
@@ -221,11 +87,11 @@ export default function Page() {
   return (
     <PageShell title={ui("next.ai.title")} desc={ui("next.ai.desc")}>
       <div className="space-y-2 rounded-lg border p-4">
-        <p className="font-medium text-sm">自动下发（任务页创建后自动配置到三大 AI，无需在此填写）</p>
+        <p className="font-medium text-sm">自动下发（任务页创建后自动配置到三大 AI 与内网拓扑，无需在此填写）</p>
         <QueryState
           query={auto}
           empty={(d) => d.pipelines.length === 0}
-          emptyText="暂无自动下发记录：在「任务」里创建新任务后，这里显示攻击面/参谋/续跳下发状态"
+          emptyText="暂无自动下发记录：在「任务」里创建新任务后，这里显示攻击面/参谋/内网拓扑/续跳下发状态"
         >
           {(d) => (
             <div className="space-y-2">
@@ -238,7 +104,6 @@ export default function Page() {
                     <span className="text-muted-foreground">目标 {pl.targets.join(", ")}</span>
                   ) : null}
                   {pl.stages?.length ? <span className="text-xs">阶段 {pl.stages.join(" → ")}</span> : null}
-                  {pl.pending_approvals ? <span className="text-xs">待审批 {pl.pending_approvals}</span> : null}
                   {pl.error ? <span className="text-destructive text-xs">{pl.error}</span> : null}
                   {pl.stop_note ? <span className="text-muted-foreground text-xs">{pl.stop_note}</span> : null}
                 </div>
@@ -255,7 +120,7 @@ export default function Page() {
                   <span>{t.title}</span>
                   <span className="text-xs">{t.state}</span>
                   {t.scope?.hosts?.length ? (
-                    <span className="text-muted-foreground text-xs">Scope {t.scope.hosts.join(", ")}</span>
+                    <span className="text-muted-foreground text-xs">目标 {t.scope.hosts.join(", ")}</span>
                   ) : null}
                 </div>
               ))}
@@ -274,7 +139,7 @@ export default function Page() {
             </div>
             <p className="text-muted-foreground text-sm">{ui(`next.ai.system.${s.id}.desc`)}</p>
             <p className="text-xs">
-              {s.defaultOn ? ui("next.ai.defaultOn") : ui("next.ai.defaultOff")} · {ui("next.ai.quotaEvidence")}
+              {s.defaultOn ? ui("next.ai.defaultOn") : ui("next.ai.defaultOff")}
             </p>
             <SystemToggle
               id={s.id}
@@ -288,70 +153,6 @@ export default function Page() {
           </div>
         ))}
       </div>
-      <div className="space-y-2">
-        <p className="font-medium">{ui("next.ai.switches")}</p>
-        <div className="grid gap-4 md:grid-cols-3">
-          <SwitchRow
-            title={ui("next.ai.sessionSwitch")}
-            desc={ui("next.ai.sessionSwitchDesc")}
-            enabled={systems.data?.switches?.session_enabled}
-            labels={{ on: ui("next.enable"), off: ui("next.disable") }}
-            onToggle={async (next) => {
-              const r = await nextApi.toggleSession(next);
-              systems.reload();
-              return r.enabled;
-            }}
-          />
-          <SwitchRow
-            title={ui("next.ai.criticalSwitch")}
-            desc={ui("next.ai.criticalSwitchDesc")}
-            enabled={systems.data?.switches?.critical_enabled}
-            labels={{ on: ui("next.enable"), off: ui("next.disable") }}
-            onToggle={async (next) => {
-              const r = await nextApi.toggleCritical(next);
-              systems.reload();
-              return r.critical_enabled;
-            }}
-          />
-          <SwitchRow
-            title={ui("next.ai.emergency")}
-            desc={ui("next.ai.emergencyDesc")}
-            enabled={systems.data?.switches?.emergency_stopped}
-            danger
-            labels={{ on: ui("next.ai.emergencyStop"), off: ui("next.ai.emergencyResume") }}
-            status={{ on: ui("next.ai.emergencyStopped"), off: ui("next.enabled") }}
-            onToggle={async (next) => {
-              const r = await nextApi.emergencyStop(next);
-              systems.reload();
-              stats.reload();
-              return r.stopped;
-            }}
-          />
-        </div>
-      </div>
-      <div className="space-y-2">
-        <p className="font-medium">{ui("next.ai.defaultOffSwitches")}</p>
-        <p className="text-muted-foreground text-sm">{ui("next.ai.defaultOffDesc")}</p>
-        <div className="grid gap-4 md:grid-cols-3">
-          {(systems.data?.default_off ?? []).map((sw) => (
-            <SwitchRow
-              key={sw.id}
-              title={ui(`next.ai.off.${sw.id}`)}
-              desc={`${ui(sw.default_off ? "next.ai.defaultOff" : "next.ai.defaultOn")} · ${sw.env}=${sw.default_off ? "on" : "off"}${sw.wired ? "" : " · unwired"}`}
-              enabled={sw.enabled}
-              disabled={!sw.toggleable}
-              labels={{ on: ui("next.enable"), off: ui("next.disable") }}
-              onToggle={async (next) => {
-                const r = await nextApi.toggleDefaultOff(sw.id, next);
-                systems.reload();
-                return r.enabled;
-              }}
-            />
-          ))}
-        </div>
-        <DiscoveryMaxHostsRow current={systems.data?.discovery_max_hosts} onDone={() => systems.reload()} />
-      </div>
-      <ExecutionModeCard />
       <div className="grid gap-4 md:grid-cols-2">
         {llm.error && !llm.data ? (
           <p className="rounded-lg border border-destructive/50 p-4 text-destructive text-sm">
@@ -418,7 +219,6 @@ export default function Page() {
                   <span className="text-muted-foreground">{r.kind}</span>
                   <span>{r.title}</span>
                   <RiskBadge risk={r.risk_level} />
-                  {r.requires_approval ? <span className="text-xs">{ui("next.pendingApproval")}</span> : null}
                 </div>
               ))}
             </div>
@@ -442,16 +242,6 @@ export default function Page() {
           }}
         </QueryState>
       </div>
-      <QueryState query={quota} empty={(d) => d.quota.length === 0} emptyText={ui("next.ai.quotaEmpty")}>
-        {(d) => (
-          <InfoCard
-            title={ui("next.ai.quota")}
-            rows={d.quota
-              .slice(0, 10)
-              .map((r) => [`${r.task_id} · ${r.kind}`, `${r.used} / ${r.limit}`] as [string, string])}
-          />
-        )}
-      </QueryState>
     </PageShell>
   );
 }

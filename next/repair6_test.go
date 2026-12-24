@@ -350,15 +350,15 @@ func TestRepair6ScopeIntersectionEvidence(t *testing.T) {
 		Scope{Domains: []string{"b.com"}}).Empty() {
 		t.Fatal("无共同目标交集应为空")
 	}
-	// 证据不伪造：无 evidence_refs 的建议被拒（Worker 不再补）。
+	// 证据锚定已改为非阻断统计：无 evidence_refs 的建议不再被拒绝。
 	sys := NewToolSystem(NewToolRegistry())
 	if err := sys.RegisterBuiltins(); err != nil {
 		t.Fatal(err)
 	}
 	running := &Task{ID: "t1", State: TaskRunning, Scope: local}
 	if _, err := sys.ExecuteSuggestion(context.Background(), running, ToolSuggestion{
-		Tool: "dns_lookup", Target: "a.example.com"}); err == nil {
-		t.Fatal("无证据建议应拒绝")
+		Tool: "dns_lookup", Target: "a.example.com"}); err != nil {
+		t.Fatalf("无证据建议不应被拒绝: %v", err)
 	}
 }
 
