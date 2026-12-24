@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/next"
+	"golang.org/x/net/publicsuffix"
 )
 
 // legacyWriteback 把三大 AI 产出回写旧系统表（findings/assets）。
@@ -204,6 +205,20 @@ var (
 	reAutoDomain = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?::\d{1,5})?\b`)
 )
 
+// plausibleAutoDomain 过滤自由文本里编号列表误当域名的词（如「4.CSRF」「16.URL」）。
+// 公共后缀表能识别真实 TLD 及带点的私有后缀；单标签且非 ICANN 的「后缀」不是域名。
+func plausibleAutoDomain(host string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(strings.ToLower(strings.TrimSuffix(host, ".")))
+	if icann || strings.Contains(suffix, ".") {
+		return true
+	}
+	switch suffix {
+	case "local", "internal", "corp", "lan", "home", "intranet", "test", "example":
+		return true
+	}
+	return false
+}
+
 // deriveTargetsFromText 从任务目标/描述自由文本提取目标（URL/IP/CIDR/域名），
 // 用户在「任务」里填的目标即授权范围来源，不再要求去 NEXT 页手填 Scope。
 // 精确主机入 Hosts（不扩成域名后缀），LLM 网关主机排除。
@@ -246,6 +261,9 @@ func (s *Server) deriveTargetsFromText(text string) (hosts, cidrs, targets []str
 	}
 	for _, m := range reAutoDomain.FindAllString(rest, -1) {
 		host := strings.Split(m, ":")[0]
+		if !plausibleAutoDomain(host) {
+			continue
+		}
 		add(host, m)
 	}
 	return hosts, cidrs, targets
@@ -274,9 +292,9 @@ func mergeScope(dst *next.Scope, hosts, cidrs []string) {
 	}
 }
 
-// scopeForLegacyTaskFull 任务授权范围全口径：task_scope + 任务目标
-// 文本推导（目标无则描述+名称）+ env 声明合并。用户在「任务」里
-// 设好目标即自动授权，不必手填 .env 或去 NEXT 页填 Scope。
+// scopeForLegacyTaskFull 任务授权范围全口径：task_scope + 任务目标、
+// 描述与名称文本推导 + env 声明合并。用户在「任务」里设好目标即
+// 自动授权，不必手填 .env 或去 NEXT 页填 Scope。
 func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, error) {
 	task, err := s.m.pg.GetTask(legacyID)
 	if err != nil {
@@ -286,10 +304,7 @@ func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, e
 	if err != nil {
 		return next.Scope{}, nil, err
 	}
-	hosts, cidrs, targets := s.deriveTargetsFromText(task.Goal)
-	if len(targets) == 0 {
-		hosts, cidrs, targets = s.deriveTargetsFromText(task.Description + " " + task.Name)
-	}
+	hosts, cidrs, targets := s.deriveTargetsFromText(task.Goal + "\n" + task.Description + "\n" + task.Name)
 	mergeScope(&scope, hosts, cidrs)
 	// 任务文本明确含子域名（目标列表在 Goal、说明在
 	// Description 时也要认）：目标主机去 www 后入域名范围，

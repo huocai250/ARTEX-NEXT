@@ -19,3 +19,18 @@ func TestDeriveTargetsFromText(t *testing.T) {
 		t.Fatalf("empty expected, got %v %v %v", h, c, tg)
 	}
 }
+
+func TestDeriveTargetsFromTextRejectsListNoise(t *testing.T) {
+	s := &Server{}
+	hosts, cidrs, targets := s.deriveTargetsFromText(
+		"1. 明确忽略：4.CSRF漏洞、12.CORS、15.pdfxss、16.URL\n2. 授权目标：https://www.a.edu.cn https://www.b.edu.cn")
+	if len(hosts) != 2 || hosts[0] != "www.a.edu.cn" || hosts[1] != "www.b.edu.cn" {
+		t.Fatalf("hosts=%v", hosts)
+	}
+	if len(cidrs) != 0 || len(targets) != 2 {
+		t.Fatalf("cidrs=%v targets=%v", cidrs, targets)
+	}
+	if h, c, tg := s.deriveTargetsFromText("明确忽略 4.CSRF漏洞 12.CORS 15.pdfxss 16.URL"); len(h)+len(c)+len(tg) != 0 {
+		t.Fatalf("list noise must not become targets, got %v %v %v", h, c, tg)
+	}
+}
