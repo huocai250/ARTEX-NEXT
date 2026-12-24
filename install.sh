@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 # ARTEX 安装脚本：
 #   1) Docker 部署（推荐：独立沙箱容器 + 全流量透明网关 + 出口代理控制）
 #   2) 本地编译运行（Go 编译）

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 # ARTEX NEXT 跨平台构建矩阵（作者：火柴(huocai250)，参考 ARTEX，AGPL-3.0）
 # 先构建前端并同步 server/webui/dist，再以 -tags embedui 交叉编译全部目标，
 # 保证每个原生二进制都内嵌前端（打开不 404）。Termux 上前端自动 --webpack。

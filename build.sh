@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 # ARTEX cross-platform release builder.
 #
 # The default mode builds one target and embeds the already-exported frontend.

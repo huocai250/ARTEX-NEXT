@@ -8,6 +8,7 @@ param(
   [switch]$Local
 )
 $ErrorActionPreference = "Stop"
+if (-not $env:GOPROXY) { $env:GOPROXY = "https://goproxy.cn,direct" }
 Set-Location (Join-Path $PSScriptRoot "..")
 $Root = (Get-Location).Path
 $EnvFile = Join-Path $Root ".env"

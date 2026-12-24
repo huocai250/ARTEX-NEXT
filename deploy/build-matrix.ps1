@@ -3,6 +3,7 @@
 # （二进制内嵌前端，打开不 404）。用法：powershell deploy\build-matrix.ps1 [-SkipFrontend]
 param([switch]$SkipFrontend, [string]$Out = "dist")
 $ErrorActionPreference = "Stop"
+if (-not $env:GOPROXY) { $env:GOPROXY = "https://goproxy.cn,direct" }
 Set-Location (Join-Path $PSScriptRoot "..")
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "未检测到 Go（>=1.26）：https://go.dev/dl/" }

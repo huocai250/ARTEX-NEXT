@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 # ARTEX 升级与回滚脚本：
 #   - 升级 Docker 部署（保留 pgdata / ./data / ./skills，兼容旧版自动校准目录权限）
 #   - 回滚到任意历史部署快照（本地固定镜像 ID，离线/覆盖 latest 也可 100% 精准回滚；健康检查失败自动回滚）
