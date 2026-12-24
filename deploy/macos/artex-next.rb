@@ -3,8 +3,8 @@
 # 发布 tap 时把 url/sha256 换成正式 release 资产。
 class ArtexNext < Formula
   desc "AI-driven authorized security assessment platform (ARTEX NEXT)"
-  homepage "https://github.com/huocai250/ARTEX-Next"
-  url "https://github.com/huocai250/ARTEX-Next/archive/refs/heads/main.tar.gz"
+  homepage "https://github.com/huocai250/ARTEX-NEXT"
+  url "https://github.com/huocai250/ARTEX-NEXT/archive/refs/heads/main.tar.gz"
   version "0.1.0"
   license "AGPL-3.0-only"
   depends_on "go" => :build

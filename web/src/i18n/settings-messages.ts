@@ -868,8 +868,8 @@ export const settingsMessages = {
     "Could not load update network settings: {{message}}",
   ],
   "settings.nonReleaseVersion": [
-    "当前版本 {{version}} 是本地构建（非 huocai250/ARTEX-Next 正式 Release），已禁用一键更新；请 git pull 后重跑安装脚本更新",
-    "Version {{version}} is a local build (not an official huocai250/ARTEX-Next release). One-click updates are disabled; update via git pull and rerunning the installer.",
+    "当前版本 {{version}} 是本地构建（非 huocai250/ARTEX-NEXT 正式 Release），已禁用一键更新；请 git pull 后重跑安装脚本更新",
+    "Version {{version}} is a local build (not an official huocai250/ARTEX-NEXT release). One-click updates are disabled; update via git pull and rerunning the installer.",
   ],
   "settings.progress.idle": ["准备中…", "Preparing…"],
   "settings.progress.downloading": ["正在下载更新…", "Downloading update…"],

@@ -17,12 +17,12 @@
 ## 2. 拉代码
 
 ```bash
-git clone https://github.com/huocai250/ARTEX-Next.git
+git clone https://github.com/huocai250/ARTEX-NEXT.git
 cd ARTEX-Next
 ```
 
 - 算对：目录里有 `docker-compose.yml`、`.env.example`、`deploy/`。
-- 注意：推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。增量推送确认后以仓库为准；缺文件先截图问我，别自己找别的版本。补完文件（stream/trace_log/egress/cluster/discovery/session_tunnel/tool_paths 等）应在 `next/` 下，清单见 PACKAGE-MANIFEST.md。
+- 注意：推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-NEXT` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。增量推送确认后以仓库为准；缺文件先截图问我，别自己找别的版本。补完文件（stream/trace_log/egress/cluster/discovery/session_tunnel/tool_paths 等）应在 `next/` 下，清单见 PACKAGE-MANIFEST.md。
 
 ## 3. 填 .env
 

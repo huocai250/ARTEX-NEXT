@@ -10,7 +10,7 @@
 阶段：Phase 0–12 交付物已产出；2026-12-24 终核整合轮完成（前后端 API 路径/字段对齐、三大 AI 开关、cluster 挂载、LLM 配置往返，httptest 全链验证）  
 总体结论：**PARTIAL（本地代码、单元/mock/httptest 测试完成，前后端已对齐；真实 PostgreSQL、Docker、LLM、工具二进制联调为环境阻塞，仍待用户部署环境验收）**
 
-> 本报告严格区分实现与验证状态。Phase 完成表示该阶段交付物已产出，不等于真实部署环境已经验收通过。**终核整合轮已接线项标注“已实现并测试”（httptest/mock 级）；真实 PG/Docker/LLM/工具联调标注“环境阻塞”，不虚报。** 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
+> 本报告严格区分实现与验证状态。Phase 完成表示该阶段交付物已产出，不等于真实部署环境已经验收通过。**终核整合轮已接线项标注“已实现并测试”（httptest/mock 级）；真实 PG/Docker/LLM/工具联调标注“环境阻塞”，不虚报。** 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-NEXT` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
 
 ## 1. 原项目架构
 
@@ -67,7 +67,7 @@ ARTEX 基线为 Go 标准库 `net/http` 后端、Next.js 16 / React 19 前端静
 | 使用与故障排查文档 | 已实现未测试 | 中文用户指南、故障排查、验收清单、自检脚本已备；需用户照单实跑后修订 |
 | 流式输出 / Tool Calling 适配 | 已实现并测试 | 三协议流式 SSE + Router 流式选路（首 chunk 前故障转移）+ AgentClient 真流式接 SSE 主链；Tool Calling 循环接 Strategy 主链（模型调用经 ToolSystem 全门控执行回填）；真实供应商联调环境阻塞 |
 | wpsec egress 代理迁移 | 已实现并测试 | 第二轮已挂主服务并接主流量链（固定监听、白名单=Scope、黑名单=排除名单、上游可配、Manager 路由）；TLS SNI/WAF 降噪/批准档案未迁移；沙箱容器可达性未实机验证 |
-| 完整源码最终推送 | 已推送（增量待推） | 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。二进制图与 workflow 文件连接器无法推送；补完项待主对话统一推送 |
+| 完整源码最终推送 | 已推送（增量待推） | 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-NEXT` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。二进制图与 workflow 文件连接器无法推送；补完项待主对话统一推送 |
 
 ## 4. 逐 Phase 汇总
 
@@ -179,7 +179,7 @@ Phase 12 另调整 `.gitignore`，只放行 `docs/upgrade/`，避免最终报告
 7. 【部分实现】session/tunnel/横向受控验证已挂主 mux 且执行器/转发端点已做实（合规授权、默认开可关、审批、审计），真实内网未联调；egress 已挂主服务接主链，TLS SNI/WAF 降噪/批准档案未迁移。
 8. 【环境阻塞】cluster 已挂主 mux 并 httptest 验证（注册/心跳/节点/分发/token 鉴权），未实机多节点验证。
 9. 依赖漏洞扫描：第二轮 govulncheck 全仓初扫 4 可达（基线依赖）已升级修复、复扫 0 可达；npm audit 未完成（registry 403），前端漏洞数未知。
-10. 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
+10. 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-NEXT` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
 
 ## 13. 部署方法
 
@@ -608,7 +608,7 @@ AGPL-3.0。
   故障转移、SSE 端点真流式、Strategy ToolExec 工具循环全
   门控回填，server 接线在位），过期文档（适配器级/未接
   主链/待终核）已改；新增主链路 SSE httptest 专项。
-- **H4 推送口径标注**：推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
+- **H4 推送口径标注**：推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-NEXT` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
 - **M1 文档轮次统一**：当前口径统一第十轮 193 条 PASS
   （189 为第九轮历史口径）；FINAL-REPORT/USER-GUIDE/
   PACKAGE-MANIFEST/acceptance/phase11/README 同口径，

@@ -19,7 +19,7 @@
 ## 仓库获取
 四仓库已克隆到 ~/workspace/artex-next/repos/（浅克隆depth 50）：
 ARTEX 28M、ARTEX-Pro 25M、artex-Intranet-Extended-Edition 26M、ARTEX-Pro-wpsec 25M。
-目标仓库 huocai250/ARTEX-Next 为空仓库，本阶段不推送。
+目标仓库 huocai250/ARTEX-NEXT 为空仓库，本阶段不推送。
 
 ## 安全说明
 克隆内容触发执行风险检查：本阶段只做文本阅读审计，不运行/构建/测试/安装仓库代码，不在仓库内执行git命令。构建验证留待用户确认后的开发阶段在隔离环境进行。
