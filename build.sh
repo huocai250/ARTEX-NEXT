@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
-export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+# GOPROXY 检测：用户已设则不覆盖；先试官方，不通依次试镜像，选第一个通的。
+if [ -z "${GOPROXY:-}" ]; then
+  _goproxy_ok=""
+  for _gp in "https://proxy.golang.org" "https://goproxy.cn" "https://goproxy.io"; do
+    if curl -fsS --max-time 5 -o /dev/null "$_gp/github.com/%21autumn-27/norma/@v/list" 2>/dev/null || curl -fsS --max-time 5 -o /dev/null "$_gp/" 2>/dev/null; then
+      _goproxy_ok="$_gp"; break
+    fi
+  done
+  if [ -n "$_goproxy_ok" ]; then
+    export GOPROXY="$_goproxy_ok,direct"
+    echo "[GOPROXY] $_goproxy_ok"
+  else
+    echo "[错误] proxy.golang.org / goproxy.cn / goproxy.io 都连不上，请检查网络或手动设置 GOPROXY 后重试" >&2
+    exit 1
+  fi
+  unset _gp _goproxy_ok
+fi
 # ARTEX cross-platform release builder.
 #
 # The default mode builds one target and embeds the already-exported frontend.

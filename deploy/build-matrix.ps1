@@ -3,7 +3,26 @@
 # （二进制内嵌前端，打开不 404）。用法：powershell deploy\build-matrix.ps1 [-SkipFrontend]
 param([switch]$SkipFrontend, [string]$Out = "dist")
 $ErrorActionPreference = "Stop"
-if (-not $env:GOPROXY) { $env:GOPROXY = "https://goproxy.cn,direct" }
+# GOPROXY 检测：用户已设则不覆盖；先试官方，不通依次试镜像，选第一个通的。
+if (-not $env:GOPROXY) {
+  $goproxyOk = $null
+  foreach ($gp in @("https://proxy.golang.org", "https://goproxy.cn", "https://goproxy.io")) {
+    try {
+      Invoke-WebRequest -Uri "$gp/" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null
+      $goproxyOk = $gp; break
+    } catch {
+      # 根路径可能 404/403，能拿到 HTTP 响应也算通
+      if ($_.Exception.Response) { $goproxyOk = $gp; break }
+    }
+  }
+  if ($goproxyOk) {
+    $env:GOPROXY = "$goproxyOk,direct"
+    Write-Host "[GOPROXY] $goproxyOk"
+  } else {
+    Write-Host "[错误] proxy.golang.org / goproxy.cn / goproxy.io 都连不上，请检查网络或手动设置 GOPROXY 后重试"
+    exit 1
+  }
+}
 Set-Location (Join-Path $PSScriptRoot "..")
 New-Item -ItemType Directory -Force $Out | Out-Null
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "未检测到 Go（>=1.26）：https://go.dev/dl/" }
