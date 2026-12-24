@@ -3,6 +3,7 @@ package next
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 )
 
@@ -11,6 +12,7 @@ import (
 type AttackSurfaceAPI struct {
 	Analyzer *AttackSurface
 	Tasks    *TaskManager
+	Coord    *Coordinator // 生产接线：经 Dispatch 调用（共享上下文/审批/日志）
 }
 
 type attackSurfaceRequest struct {
@@ -22,7 +24,7 @@ func (api *AttackSurfaceAPI) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/next/attack-surface", api.analyze)
 	mux.HandleFunc("GET /api/next/attack-surface/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentAttackSurface)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentAttackSurface), "enabled": api.Analyzer.IsEnabled()})
 	})
 	return mux
 }
@@ -42,11 +44,32 @@ func (api *AttackSurfaceAPI) analyze(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "任务未运行"})
 		return
 	}
-	res, err := api.Analyzer.Analyze(r.Context(), task, req.Assets)
+	var res *Result
+	if api.Coord != nil {
+		var events []AgentEvent
+		events, err = api.Coord.Dispatch(r.Context(), req.TaskID, AgentAttackSurface,
+			map[string]any{"assets": req.Assets})
+		if err == nil {
+			res = &Result{}
+			for _, ev := range events {
+				if entry, ok := ev.Payload["entry"].(SurfaceEntry); ok {
+					res.Entries = append(res.Entries, entry)
+				}
+				if d, ok := ev.Payload["degraded"].(bool); ok {
+					res.Degraded = d
+				}
+			}
+			res.AssetUsed = len(req.Assets)
+		}
+	} else {
+		res, err = api.Analyzer.Analyze(r.Context(), task, req.Assets)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		if isOutOfScope(err) {
 			status = http.StatusForbidden
+		} else if errors.Is(err, ErrSystemDisabled) {
+			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error(), "result": res})
 		return

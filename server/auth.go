@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"fmt"
 	"log"
 	"math/big"
@@ -12,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/next"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -115,6 +119,18 @@ func extractToken(r *http.Request) string {
 	return r.URL.Query().Get("token")
 }
 
+// nextRoleCtxKey NEXT API 角色注入（第二轮修复：角色分级）。
+// admin=单管理员 JWT；operator=cluster token 或带 task:create/control
+// scope 的 API token；viewer=仅 read scope 的 API token。API token 永不 admin。
+type nextRoleCtxKey struct{}
+
+func nextRoleFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(nextRoleCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 // requireAuth wraps h with JWT validation.
 // /api/auth/*, /api/health and the Basic Auth gate check are exempt.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
@@ -123,6 +139,40 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 		if strings.HasPrefix(p, "/api/auth/") || strings.HasPrefix(p, "/api/internal/gateway/") || p == "/api/health" || p == "/api/basic-auth/check" {
 			h.ServeHTTP(w, r)
 			return
+		}
+		// 集群 Worker 无 JWT：设了 ARTEX_CLUSTER_TOKEN 且 X-Cluster-Token
+		// 常量时间比对通过时放行 /api/next/cluster/*（Handler 内再校验一次）；
+		// 未设 token 时不豁免，集群 API 与其它 /api/next/* 同走 JWT。
+		// 第六轮低2：/api/next/v1/cluster/* 与 /api/next/cluster/*
+		// 等价，Worker token 同样放行（此前 v1 路径 401）。
+		if strings.HasPrefix(p, "/api/next/cluster/") ||
+			strings.HasPrefix(p, "/api/next/v1/cluster/") {
+			if want := os.Getenv("ARTEX_CLUSTER_TOKEN"); want != "" &&
+				subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Cluster-Token")), []byte(want)) == 1 {
+				// Worker 身份标记：只能注册/心跳/领取/回报，提交/分发/
+				// 清单在 next handler 层拒绝（第三轮低8 角色分离）。
+				ctx := next.WithClusterWorker(context.WithValue(r.Context(), nextRoleCtxKey{}, "operator"))
+				h.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+		}
+		// NEXT API 角色分级：API token（artex_mcp_）按 scope 映射
+		// viewer/operator，只放行 /api/next/*，永不 admin。
+		if strings.HasPrefix(p, "/api/next/") || p == "/api/next" {
+			if tok := extractToken(r); strings.HasPrefix(tok, "artex_mcp_") && s.m != nil && s.m.pg != nil {
+				token, err := s.m.pg.APITokenByHash(pgdb.HashAPIToken(tok))
+				if err == nil && token.Usable(time.Now()) {
+					role := "viewer"
+					if token.HasScope("task:create") || token.HasScope("task:control") {
+						role = "operator"
+					}
+					_ = s.m.pg.TouchAPIToken(token.ID)
+					h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), nextRoleCtxKey{}, role)))
+					return
+				}
+				writeProductError(w, 401, "unauthorized", "API token 无效", nil)
+				return
+			}
 		}
 		tok := extractToken(r)
 		if tok == "" {

@@ -378,6 +378,9 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		sessionEnv = tc.Env
 	}
+	if err := toolguard.CheckGate(toolguard.WithWorkDir(ctx, workDir), "custom-tool", key+" "+spec.Code); err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
 	timeout := toolguard.FromEnv().ResolveTimeout(spec.TimeoutMs)
 	var (
 		body string
@@ -526,6 +529,9 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		method = "GET"
 	}
 	rawURL := renderTemplate(spec.URL, params, identity)
+	if err := toolguard.CheckGate(ctx, "custom-tool-http", method+" "+rawURL); err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url 为空"), nil
 	}

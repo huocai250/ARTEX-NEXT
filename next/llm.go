@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 )
 
@@ -23,17 +21,24 @@ const (
 	RoleTool      Role = "tool"
 )
 
-// Message 是一条对话消息。Content 为纯文本；工具调用细节由上层编排。
+// Message 是一条对话消息。Content 为纯文本；assistant 消息可带 ToolCalls，
+// RoleTool 消息以 ToolCallID 对齐它所回答的那次调用（见 stream.go 翻译层）。
 type Message struct {
-	Role    Role   `json:"role"`
-	Content string `json:"content"`
+	Role       Role       `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
 
-// Usage 是一次调用的 token 用量。
+// Usage 是一次调用的 token 用量（V4.0 9.2）。
+// 口径统一：InputTokens 为输入总量，CachedTokens（缓存读取）与
+// CacheWriteTokens（缓存写入）是其中子集。Anthropic 原始 usage 把三者
+// 分开报，翻译层已合并，避免成本计算时各协议口径不一致。
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	CachedTokens int `json:"cached_tokens"` // V4.0 9.2
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
 func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
@@ -43,19 +48,45 @@ type Request struct {
 	Model       string
 	Messages    []Message
 	MaxTokens   int
-	Temperature *float64
+	Temperature *float64 // nil 表示用供应商默认（V4.0 8.4）
+	TopP        *float64 // nil 表示用供应商默认（V4.0 8.4）
 	// Purpose 标记调用用途（planner/advisor/attack-surface/followup 等），用于统计与预算。
 	Purpose string
 	TaskID  string
+	// ProjectID 项目预算记账（空时经任务解析）。
+	ProjectID string
+	// Tools 为本轮提供给模型的工具声明，为空表示纯文本补全。
+	Tools []LLMTool
+	// Images 多模态图片输入（URL 或 data: URI），三协议翻译层下发。
+	Images []string
+	// Audios 音频输入（8.9，第五轮 M3）：openai input_audio /
+	// gemini inlineData|fileData 翻译下发；anthropic 协议无音频
+	// 输入，带音频请求明确拒绝不静默丢失。
+	Audios []AudioInput
+	// ResponseFormat 结构化输出："" | "json" | "json-schema:<schema-json>"。
+	ResponseFormat string
+	// Capability 路由能力过滤（如 vision/tool-use/json）。
+	Capability string
 }
 
-// Response 是一次补全结果。
+// AudioInput 一段音频输入：Data 为 base64 原文（或 URL 为 data:
+// URI；http(s) URL 仅 gemini fileData 支持，openai 明确拒绝，
+// 第六轮低1），Format 为 wav|mp3|ogg|flac|m4a|aac 等。
+type AudioInput struct {
+	URL    string `json:"url,omitempty"`
+	Data   string `json:"data,omitempty"`
+	Format string `json:"format,omitempty"`
+}
+
+// Response 是一次补全结果。ToolCalls 为模型本轮发起的工具调用（可与 Text 并存）。
 type Response struct {
-	Text     string
-	Model    string // 实际服务的模型
-	Provider string
-	Usage    Usage
-	Latency  time.Duration
+	Text       string
+	ToolCalls  []ToolCall
+	Model      string // 实际服务的模型
+	Provider   string
+	Usage      Usage
+	Latency    time.Duration
+	RetryCount int // 本次成功前重试次数（9.2 记账）
 }
 
 // Client 是统一 LLM 客户端接口。旧 llmpool.Pool 可经适配器实现此接口复用故障转移。
@@ -63,19 +94,41 @@ type Client interface {
 	Complete(ctx context.Context, req Request) (Response, error)
 }
 
-// ProviderConfig 描述一个供应商/网关端点。APIKeyEnv 只存环境变量名，永不存真实密钥。
+// ProviderConfig 描述一个供应商/网关端点（V4.0 8.1/8.4：官方/中转站/
+// 本地/企业网关均可，不硬编码官方域名）。APIKeyEnv 只存环境变量名，永不存真实密钥。
 type ProviderConfig struct {
 	Name      string // 唯一名，如 openai-main / anthropic / local-gateway
-	Kind      string // openai | anthropic
+	Kind      string // openai | anthropic | gemini | ollama | azure | custom
 	BaseURL   string // 如 https://api.openai.com/v1（网关填网关地址）
 	APIKeyEnv string // 环境变量名；为空表示无鉴权（本地网关）
 	Timeout   time.Duration
+	// APIPath 自定义 API 路径，空用协议默认值（openai /chat/completions、
+	// anthropic /messages、gemini /models/{model}:generateContent，
+	// gemini 路径中可用 {model} 占位）。
+	APIPath string
+	// CustomHeaders 自定义请求头（含自定义认证头）。协议鉴权头在密钥
+	// 非空时覆盖同名自定义头；无密钥时自定义认证头原样生效。
+	CustomHeaders map[string]string
+	// AuthHeader/AuthPrefix/NoAuth 协议鉴权声明（第五轮 M3 插件真
+	// 协议）：AuthHeader 非空时用该头名+前缀发密钥，覆盖协议默认
+	// （Authorization Bearer / x-api-key / x-goog-api-key）；
+	// NoAuth 时不发鉴权头（本地网关或靠 CustomHeaders 鉴权）。
+	AuthHeader    string
+	AuthPrefix    string
+	NoAuth        bool
+	MaxRetries    int // 瞬时错误重试上限（永久错误不重试，8.8）
+	MaxConcurrent int // 并发上限，<=0 不限
+	// Mapping 第十二轮 H3：custom 异构协议声明式映射
+	// （kind=custom 时必填；ollama/azure 预设可被覆盖）。
+	Mapping *ProviderMappingSpec
 }
 
-// HTTPAdapter 是 Provider Adapter：把统一 Request 翻译为 OpenAI 兼容或 Anthropic 协议。
+// HTTPAdapter 是 Provider Adapter：把统一 Request 翻译为 OpenAI 兼容、
+// Anthropic 或 Gemini 协议（翻译层见 stream.go，与流式共用）。
 type HTTPAdapter struct {
 	cfg    ProviderConfig
 	client *http.Client
+	sem    chan struct{}
 }
 
 func NewHTTPAdapter(cfg ProviderConfig) (*HTTPAdapter, error) {
@@ -89,65 +142,34 @@ func NewHTTPAdapter(cfg ProviderConfig) (*HTTPAdapter, error) {
 	if to <= 0 {
 		to = 120 * time.Second
 	}
-	return &HTTPAdapter{cfg: cfg, client: &http.Client{Timeout: to}}, nil
+	a := &HTTPAdapter{cfg: cfg, client: providerHTTPClient(to)}
+	if cfg.MaxConcurrent > 0 {
+		a.sem = make(chan struct{}, cfg.MaxConcurrent)
+	}
+	return a, nil
 }
 
 func (a *HTTPAdapter) Name() string { return a.cfg.Name }
 
+// apiKey 解析 APIKeyEnv 引用：裸名/env:NAME 读环境变量，
+// keyring:NAME 读 OS 系统密钥库（9.1）。只进请求头不落日志。
 func (a *HTTPAdapter) apiKey() string {
-	if a.cfg.APIKeyEnv == "" {
-		return ""
-	}
-	return os.Getenv(a.cfg.APIKeyEnv)
+	return resolveSecretRefValue(context.Background(), a.cfg.APIKeyEnv)
 }
 
-// Complete 实现 Client。
+// Complete 实现 Client。带 Tools 时三协议均下发工具声明并解析返回的工具调用。
 func (a *HTTPAdapter) Complete(ctx context.Context, req Request) (Response, error) {
-	start := time.Now()
-	var url string
-	var body any
-	headers := map[string]string{"Content-Type": "application/json"}
-	key := a.apiKey()
-	base := strings.TrimRight(a.cfg.BaseURL, "/")
-	switch a.cfg.Kind {
-	case "openai":
-		url = base + "/chat/completions"
-		if key != "" {
-			headers["Authorization"] = "Bearer " + key
-		}
-		body = map[string]any{"model": req.Model, "messages": req.Messages, "max_tokens": req.MaxTokens}
-	case "gemini":
-		// Gemini generateContent 协议（官方/兼容中转站均可，BaseURL 不硬编码）
-		url = base + "/models/" + req.Model + ":generateContent"
-		if key != "" {
-			headers["x-goog-api-key"] = key
-		}
-		var parts []map[string]any
-		for _, m := range req.Messages {
-			parts = append(parts, map[string]any{"text": string(m.Role) + ": " + m.Content})
-		}
-		body = map[string]any{"contents": []map[string]any{{"parts": parts}}}
-	case "anthropic":
-		url = base + "/messages"
-		if key != "" {
-			headers["x-api-key"] = key
-		}
-		headers["anthropic-version"] = "2023-06-01"
-		var system string
-		msgs := make([]Message, 0, len(req.Messages))
-		for _, m := range req.Messages {
-			if m.Role == RoleSystem {
-				system += m.Content + "\n"
-			} else {
-				msgs = append(msgs, m)
-			}
-		}
-		maxTok := req.MaxTokens
-		if maxTok <= 0 {
-			maxTok = 4096
-		}
-		body = map[string]any{"model": req.Model, "system": strings.TrimSpace(system), "messages": msgs, "max_tokens": maxTok}
+	return a.completeWithRetry(ctx, req, func(ctx context.Context) (Response, error) {
+		return a.completeOnce(ctx, req)
+	})
+}
+
+func (a *HTTPAdapter) completeOnce(ctx context.Context, req Request) (Response, error) {
+	if err := validateAudioInputs(a.cfg.Kind, req.Audios); err != nil {
+		return Response{}, err
 	}
+	start := time.Now()
+	url, headers, body := a.wireRequest(req, false)
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return Response{}, err
@@ -169,73 +191,12 @@ func (a *HTTPAdapter) Complete(ctx context.Context, req Request) (Response, erro
 		return Response{}, err
 	}
 	if resp.StatusCode/100 != 2 {
-		// 错误体可能回显请求信息，截断且不带密钥（密钥不在 body 中）。
-		return Response{}, fmt.Errorf("next: provider %s HTTP %d: %s", a.cfg.Name, resp.StatusCode, truncate(string(data), 300))
+		// 错误体可能回显请求信息，截断且抹掉密钥（见 httpError）。
+		return Response{}, a.httpError(resp.StatusCode, data)
 	}
 	out := Response{Model: req.Model, Provider: a.cfg.Name, Latency: time.Since(start)}
-	if a.cfg.Kind == "gemini" {
-		var r struct {
-			Candidates []struct {
-				Content struct {
-					Parts []struct {
-						Text string `json:"text"`
-					} `json:"parts"`
-				} `json:"content"`
-			} `json:"candidates"`
-			UsageMetadata struct {
-				PromptTokenCount        int `json:"promptTokenCount"`
-				CandidatesTokenCount    int `json:"candidatesTokenCount"`
-				CachedContentTokenCount int `json:"cachedContentTokenCount"`
-			} `json:"usageMetadata"`
-		}
-		if err := json.Unmarshal(data, &r); err != nil {
-			return Response{}, err
-		}
-		if len(r.Candidates) > 0 {
-			for _, part := range r.Candidates[0].Content.Parts {
-				out.Text += part.Text
-			}
-		}
-		out.Usage = Usage{InputTokens: r.UsageMetadata.PromptTokenCount, OutputTokens: r.UsageMetadata.CandidatesTokenCount, CachedTokens: r.UsageMetadata.CachedContentTokenCount}
-	} else if a.cfg.Kind == "openai" {
-		var r struct {
-			Choices []struct {
-				Message Message `json:"message"`
-			} `json:"choices"`
-			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-			} `json:"usage"`
-		}
-		if err := json.Unmarshal(data, &r); err != nil {
-			return Response{}, err
-		}
-		if len(r.Choices) > 0 {
-			out.Text = r.Choices[0].Message.Content
-		}
-		out.Usage = Usage{InputTokens: r.Usage.PromptTokens, OutputTokens: r.Usage.CompletionTokens}
-	} else {
-		var r struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-			Usage struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
-		}
-		if err := json.Unmarshal(data, &r); err != nil {
-			return Response{}, err
-		}
-		var sb strings.Builder
-		for _, c := range r.Content {
-			if c.Type == "text" {
-				sb.WriteString(c.Text)
-			}
-		}
-		out.Text = sb.String()
-		out.Usage = Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens}
+	if err := parseCompleteResponse(a.cfg.Kind, data, &out); err != nil {
+		return Response{}, err
 	}
 	return out, nil
 }

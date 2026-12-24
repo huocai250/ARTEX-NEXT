@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -109,9 +110,18 @@ type Advisor struct {
 	Tools      *ToolRegistry // 可空：配置后校验工具建议真实存在并标注风险/审批
 	Store      AdvisorStore
 	Quota      QuotaStore
-	QuotaLimit int // 每任务参谋运行次数上限，<=0 不限（仍记录）
-	MaxAdvice  int // 单轮建议上限，默认 12
+	QuotaLimit int            // 每任务参谋运行次数上限，<=0 不限（仍记录）
+	MaxAdvice  int            // 单轮建议上限，默认 12
+	Prompts    *PromptManager // strategy.md 模板优先
+	Logger     *Logger
+	disabled   atomic.Bool // 三大 AI 开关（零值=开启，兼容既有构造）
 }
+
+// SetEnabled 三大 AI 开关：关闭后 Advise 直接拒绝（API/Coordinator 同门控）。
+func (a *Advisor) SetEnabled(on bool) { a.disabled.Store(!on) }
+
+// IsEnabled 读开关状态。
+func (a *Advisor) IsEnabled() bool { return !a.disabled.Load() }
 
 // AdviceResult 是一轮参谋结果。
 type AdviceResult struct {
@@ -120,10 +130,14 @@ type AdviceResult struct {
 	Rejected        []string         `json:"rejected,omitempty"`
 	EntryUsed       int              `json:"entry_used"`
 	FindingUsed     int              `json:"finding_used"`
+	Truncated       int              `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxAdvice 被截断的建议数
 }
 
 // Advise 完整链：授权检查→证据集构建→配额→LLM/降级→证据与范围校验→排序→落库。
 func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*AdviceResult, error) {
+	if !a.IsEnabled() {
+		return nil, ErrSystemDisabled
+	}
 	if task == nil || task.Scope.Empty() {
 		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
 	}
@@ -166,24 +180,53 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 			toolRisk[t.Name] = t.Risk
 		}
 	}
+	// 先给计划分配确定 ID，依赖校验才能引用本批计划。
+	for i := range recs {
+		if recs[i].Plan != nil && recs[i].Plan.TaskID == "" {
+			recs[i].Plan.TaskID = fmt.Sprintf("plan-%s-%d", task.ID, i+1)
+		}
+	}
+	planIDs := map[string]bool{}
+	for _, r := range recs {
+		if r.Plan != nil {
+			planIDs[r.Plan.TaskID] = true
+		}
+	}
 	for _, r := range recs {
 		if reason := validateAdvice(r, task, valid, toolRisk, a.Tools != nil); reason != "" {
 			res.Rejected = append(res.Rejected, fmt.Sprintf("建议 %q %s，已拒绝", r.Title, reason))
 			continue
 		}
-		// 工具风险以注册表为准，不信任 LLM 自报；HIGH+ 强制审批标注。
-		if r.Plan != nil && r.Plan.Tool != "" {
-			if risk, ok := toolRisk[r.Plan.Tool]; ok {
-				r.RiskLevel = risk.String()
-				if risk >= RiskHigh {
-					r.RequiresApproval = true
-					r.Plan.Status = PlanWaitingApproval
-					if r.Plan.AuthorizationRequirement == "" {
-						r.Plan.AuthorizationRequirement = "高风险工具须人工审批后经 Tool Registry 执行"
-					}
-					if risk == RiskCritical {
-						r.Plan.AuthorizationRequirement += "；CRITICAL 默认关闭，须显式开启"
-					}
+		if reason := validateDependencies(r, planIDs, valid); reason != "" {
+			res.Rejected = append(res.Rejected, fmt.Sprintf("建议 %q %s，已拒绝", r.Title, reason))
+			continue
+		}
+		// 有效风险 = max(建议自报, 计划自报, 工具注册表风险)，不信任自报
+		// 低估：HIGH/CRITICAL 即使无工具也强制审批（修无工具绕审批）。
+		eff := parseRiskLevel(r.RiskLevel)
+		if r.Plan != nil {
+			if pr := parseRiskLevel(r.Plan.RiskLevel); pr > eff {
+				eff = pr
+			}
+			if r.Plan.Tool != "" {
+				if risk, ok := toolRisk[r.Plan.Tool]; ok && risk > eff {
+					eff = risk
+				}
+			}
+		}
+		r.RiskLevel = eff.String()
+		if r.Plan != nil {
+			r.Plan.RiskLevel = eff.String()
+		}
+		if eff >= RiskHigh {
+			r.RequiresApproval = true
+			if r.Plan != nil {
+				r.Plan.Status = PlanWaitingApproval
+				if r.Plan.AuthorizationRequirement == "" {
+					r.Plan.AuthorizationRequirement = "高风险操作须人工审批后执行"
+				}
+				if eff == RiskCritical && !strings.Contains(r.Plan.AuthorizationRequirement, "CRITICAL") {
+					r.Plan.AuthorizationRequirement += "；CRITICAL 默认关闭，须显式开启"
 				}
 			}
 		}
@@ -194,6 +237,18 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 			r.Plan.Status = PlanPlanned
 		}
 		res.Recommendations = append(res.Recommendations, r)
+	}
+	// 依赖成环的建议整组拒绝（拓扑检测）。
+	if cyclic := cyclicPlans(res.Recommendations); len(cyclic) > 0 {
+		kept := res.Recommendations[:0]
+		for _, r := range res.Recommendations {
+			if r.Plan != nil && cyclic[r.Plan.TaskID] {
+				res.Rejected = append(res.Rejected, fmt.Sprintf("建议 %q 依赖成环，已拒绝", r.Title))
+				continue
+			}
+			kept = append(kept, r)
+		}
+		res.Recommendations = kept
 	}
 	if len(res.Recommendations) == 0 && len(recs) > 0 {
 		return res, errors.New("next: 全部参谋建议证据/范围校验失败")
@@ -206,6 +261,7 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 		maxA = 12
 	}
 	if len(res.Recommendations) > maxA {
+		res.Truncated = len(res.Recommendations) - maxA // 第八轮截断回告
 		res.Recommendations = res.Recommendations[:maxA]
 	}
 	for i := range res.Recommendations {
@@ -232,6 +288,78 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 		}
 	}
 	return res, nil
+}
+
+func parseRiskLevel(s string) RiskLevel {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "MEDIUM":
+		return RiskMedium
+	case "HIGH":
+		return RiskHigh
+	case "CRITICAL":
+		return RiskCritical
+	default:
+		return RiskLow
+	}
+}
+
+// validateDependencies 依赖只能引用本批计划 ID 或输入证据 ID，不得自引用。
+func validateDependencies(r Recommendation, planIDs, valid map[string]bool) string {
+	if r.Plan == nil {
+		return ""
+	}
+	for _, dep := range r.Plan.Dependencies {
+		if dep == r.Plan.TaskID {
+			return "计划依赖自引用"
+		}
+		if !planIDs[dep] && !valid[dep] {
+			return fmt.Sprintf("依赖 %q 不存在（非本批计划/输入证据）", dep)
+		}
+	}
+	return ""
+}
+
+// cyclicPlans 返回依赖图中成环的计划 ID 集（DFS 三色标记）。
+func cyclicPlans(recs []Recommendation) map[string]bool {
+	graph := map[string][]string{}
+	for _, r := range recs {
+		if r.Plan != nil {
+			graph[r.Plan.TaskID] = r.Plan.Dependencies
+		}
+	}
+	const (
+		white = 0
+		grey  = 1
+		black = 2
+	)
+	color := map[string]int{}
+	cyclic := map[string]bool{}
+	var visit func(id string, stack []string)
+	visit = func(id string, stack []string) {
+		color[id] = grey
+		stack = append(stack, id)
+		for _, dep := range graph[id] {
+			if _, ok := graph[dep]; !ok {
+				continue
+			}
+			switch color[dep] {
+			case grey:
+				for _, n := range stack {
+					cyclic[n] = true
+				}
+				cyclic[dep] = true
+			case white:
+				visit(dep, stack)
+			}
+		}
+		color[id] = black
+	}
+	for id := range graph {
+		if color[id] == white {
+			visit(id, nil)
+		}
+	}
+	return cyclic
 }
 
 func validateAdvice(r Recommendation, task *Task, valid map[string]bool, toolRisk map[string]RiskLevel, checkTools bool) string {
@@ -275,9 +403,9 @@ func (a *Advisor) llmAdvise(ctx context.Context, task *Task, in AdvisorInput) ([
 	}
 	ctxJSON, _ := json.Marshal(in)
 	resp, err := a.LLM.Complete(ctx, Request{
-		Model: a.Model, Purpose: string(AgentAdvisor), TaskID: task.ID,
+		Capability: "json", Model: a.Model, Purpose: string(AgentAdvisor), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: "你是授权安全评估的自动参谋，只建议不执行。基于给定攻击面条目/findings/历史，输出 JSON 对象 {\"recommendations\":[...]}。每条字段: kind(plan|risk|tool|schedule|hypothesis),title,rationale,evidence_refs(必须等于输入条目/finding 的 id 或 evidence_ref，禁止编造),priority,risk_level(LOW|MEDIUM|HIGH|CRITICAL),requires_approval,confidence(confirmed|suspected|insufficient|false-positive),plan(可选，含 action,target,tool,dependencies,expected_result,evidence,next_action)。根据实际结果动态规划，不按固定扫描顺序；不提出授权范围外目标；不声称已执行任何操作。"},
+			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动参谋，只建议不执行。输出 JSON 对象 recommendations，每条锚定输入证据，HIGH/CRITICAL 必须待审批，禁止编造。")},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
@@ -291,7 +419,7 @@ func (a *Advisor) llmAdvise(ctx context.Context, task *Task, in AdvisorInput) ([
 	var wrap struct {
 		Recommendations []Recommendation `json:"recommendations"`
 	}
-	if err := json.Unmarshal([]byte(text), &wrap); err == nil && len(wrap.Recommendations) > 0 {
+	if err := json.Unmarshal([]byte(text), &wrap); err == nil && strings.HasPrefix(text, "{") {
 		return wrap.Recommendations, nil
 	}
 	var arr []Recommendation
@@ -324,7 +452,7 @@ func (a *Advisor) ruleAdvise(task *Task, in AdvisorInput) []Recommendation {
 			Plan: &PlanTask{
 				Action: "复核证据并识别技术栈/认证机制", Objective: in.Objective,
 				RiskLevel: risk, ExpectedResult: "确认条目真实性与后续测试方向",
-				Evidence: []string{e.ID}, Status: PlanPlanned,
+				Evidence: []string{e.ID}, Status: map[bool]PlanTaskStatus{true: PlanWaitingApproval, false: PlanPlanned}[approval],
 				NextAction: "复核后由参谋下一轮动态调整计划",
 			},
 		})

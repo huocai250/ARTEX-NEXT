@@ -1,0 +1,416 @@
+openapi: 3.0.3
+info:
+  title: ARTEX NEXT API
+  version: v1
+  description: |
+    作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0。
+    /api/next/v1/* 与 /api/next/* 等价（旧路径兼容）。全部接口走旧系统
+    JWT 鉴权；角色 viewer<operator<admin，单管理员映射 admin。
+    统一错误体：{error, code, request_id}。API Key 只存环境变量名。
+servers:
+  - url: /
+paths:
+  /api/next/health:
+    get:
+      summary: 子系统健康检查
+      responses: {'200': {description: ok}}
+  /api/next/attack-surface:
+    post:
+      summary: AI 自动攻击面分析（经 Coordinator Dispatch）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                task_id: {type: string}
+                assets: {type: array, items: {$ref: '#/components/schemas/Asset'}}
+      responses: {'200': {description: 攻击面条目}, '403': {description: 越界}}
+  /api/next/advisor:
+    post:
+      summary: AI 自动参谋（共享上下文自动喂攻击面结果）
+      responses: {'200': {description: 参谋建议}}
+  /api/next/followup:
+    post:
+      summary: AI 自动续跳（默认开，开关见 /followup/enabled）
+      responses: {'200': {description: 待审批后续任务}, '409': {description: 未开启}}
+  /api/next/followup/enabled:
+    post:
+      summary: 开关自动续跳（admin）
+      responses: {'200': {description: ok}}
+  /api/next/intranet:
+    post:
+      summary: 内网安全评估（拓扑/权限继承/路径/凭据审计）
+      responses: {'200': {description: 评估结果}}
+  /api/next/pipeline:
+    post:
+      summary: 三大 AI 闭环（攻击面->参谋->续跳，响应含 executions/pending_approvals/deduped/stop_note）
+      responses: {'200': {description: 阶段与共享上下文}}
+  /api/next/evidence:
+    post:
+      summary: Evidence Agent 证据可信度评估
+      responses: {'200': {description: 证据条目}}
+  /api/next/review:
+    post:
+      summary: Review Agent 复核参谋建议
+      responses: {'200': {description: 复核结论}}
+  /api/next/report:
+    post:
+      summary: Report Agent 生成报告（结构化+Markdown）
+      responses: {'200': {description: 报告}}
+  /api/next/tools:
+    get:
+      summary: 工具清单与健康状态
+      responses: {'200': {description: 工具列表}}
+  /api/next/tools/execute:
+    post:
+      summary: 执行工具建议（范围/参数/审批门控，审计失败不执行）
+      responses: {'200': {description: 结构化结果}, '403': {description: 门控拒绝}}
+  /api/next/tools/critical:
+    post:
+      summary: 开关 CRITICAL 总开关（admin，默认关，工具/session/横向/旧路径统一）
+      responses: {'200': {description: ok}}
+  /api/next/secrets:
+    post:
+      summary: 写入系统密钥库（admin，只写不回显，引用 keyring:name）
+      responses: {'200': {description: ok}, '400': {description: 名称无效}}
+  /api/next/secrets/{name}:
+    delete:
+      summary: 删除系统密钥库条目（admin）
+      responses: {'200': {description: ok}, '404': {description: 不存在}}
+  /api/next/secrets/{name}/exists:
+    get:
+      summary: 查密钥存在性（admin，不回显值）
+      responses: {'200': {description: ok}}
+  /api/next/cluster/approvals/verify:
+    post:
+      summary: Worker 审批校验+一次性消费（限 Worker/admin，绑定工具/目标/参数/任务/风险下限）
+      responses: {'200': {description: approved 布尔}}
+  /api/next/llm/config:
+    get:
+      summary: 读取 LLM 管理中心配置（Key 只含环境变量名）
+      responses: {'200': {description: 配置}}
+    put:
+      summary: 保存 LLM 配置并热重建路由（admin）
+      responses: {'200': {description: ok}, '400': {description: 配置无效}}
+  /api/next/llm/test:
+    post:
+      summary: 真实连接测试（发最小请求，失败显示实际原因）
+      responses: {'200': {description: 测试结果}}
+  /api/next/llm/usage:
+    get:
+      summary: Token/成本统计（按模型/用途）
+      responses: {'200': {description: 用量汇总}}
+  /api/next/approvals:
+    get:
+      summary: 审批队列
+      responses: {'200': {description: 审批列表}}
+  /api/next/approvals/{id}/decide:
+    post:
+      summary: 批准/拒绝（admin，批准后计划可执行）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 审批记录}}
+  /api/next/approvals/{id}/execute:
+    post:
+      summary: 执行已批准计划
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 执行结果}}
+  /api/next/sessions:
+    get:
+      summary: 会话列表（状态可见）
+      responses: {'200': {description: 会话列表}}
+    post:
+      summary: 创建受控会话（默认关，凭据只收引用）
+      responses: {'201': {description: 会话}, '409': {description: 未启用}}
+  /api/next/sessions/{id}/tunnel:
+    post:
+      summary: 打开隧道到授权目标（跨目标须审批）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'201': {description: 隧道}}
+  /api/next/sessions/{id}/lateral/plan:
+    post:
+      summary: 生成横向受控验证计划（恒 HIGH 待审批）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'201': {description: 计划}}
+  /api/next/sessions/lateral/{plan_id}/execute:
+    post:
+      summary: 执行已批准横向验证计划
+      parameters: [{name: plan_id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 结果}, '503': {description: 执行器未注入}}
+  /api/next/emergency-stop:
+    post:
+      summary: 紧急停止/解除（admin）
+      responses: {'200': {description: ok}}
+  /api/next/tasks:
+    get:
+      summary: 任务列表（第十三轮 L1 补齐，响应 {tasks:[...]}）
+      responses: {'200': {description: 任务列表}}
+    post:
+      summary: 创建任务（operator 须绑定既有 project_id 不可自授 Scope；无 project_id 仅 admin 建项目。Scope 域名条目 *. 与裸域名同义，max_risk_level 不接受 NONE）
+      responses: {'201': {description: 任务}, '400': {description: Scope 越界/风险字段无效}, '403': {description: operator 无 project_id 自授被拒}}
+  /api/next/tasks/{id}/start:
+    post:
+      summary: 启动任务
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 任务状态}}
+  /api/next/migrations:
+    get:
+      summary: 迁移状态
+      responses: {'200': {description: 迁移列表}}
+  /api/next/migrations/rollback:
+    post:
+      summary: 回滚迁移（admin，先真备份快照，事务执行）
+      responses: {'200': {description: 回滚版本}}
+  /api/next/migrations/backup:
+    post:
+      summary: 创建 next_ 表备份快照（admin）
+      responses: {'200': {description: 快照名}}
+  /api/next/systems:
+    get:
+      summary: 三大 AI 开关状态 + 默认关六项明示（default_off：tool_exec/session/probe/discovery/critical/egress，真实状态/环境变量/可切换）
+      responses: {'200': {description: 开关列表}}
+  /api/next/systems/{id}/toggle:
+    post:
+      summary: 三大 AI 开关（admin，关闭后对应子系统拒绝运行 409）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 开关状态}, '404': {description: 子系统不存在或未接线}}
+  /api/next/systems/default-off/{id}/toggle:
+    post:
+      summary: 默认关六项运行时切换（admin；未接线 404、不可切换 409）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 开关状态}, '404': {description: 开关不存在或未接线}, '409': {description: 不可运行时切换}}
+  /api/next/cluster/register:
+    post:
+      summary: 集群节点注册（X-Cluster-Token 或 JWT）
+      responses: {'200': {description: ok}, '401': {description: 未认证}}
+  /api/next/cluster/heartbeat:
+    post:
+      summary: 集群节点心跳
+      responses: {'200': {description: ok}, '404': {description: 节点不存在}}
+  /api/next/cluster/nodes:
+    get:
+      summary: 集群节点列表（含存活标记）
+      responses: {'200': {description: 节点列表}}
+  /api/next/cluster/dispatch:
+    post:
+      summary: 按标签/负载分发任务到节点
+      responses: {'200': {description: 分发结果}, '503': {description: 无可用节点}}
+  /api/next/openapi.yaml:
+    get:
+      summary: 本文档
+      responses: {'200': {description: OpenAPI YAML}}
+  /api/next/advisor/health:
+    get:
+      summary: /api/next/advisor/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/advisor/records:
+    get:
+      summary: /api/next/advisor/records（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/attack-surface/entries:
+    get:
+      summary: /api/next/attack-surface/entries（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/attack-surface/health:
+    get:
+      summary: /api/next/attack-surface/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/cluster/tasks:
+    get:
+      summary: /api/next/cluster/tasks（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+    post:
+      summary: /api/next/cluster/tasks（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/cluster/tasks/claim:
+    post:
+      summary: 集群任务领取（限 Worker/admin；任务须带 scope，Worker 与本地 Scope 取交集）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/cluster/tasks/complete:
+    post:
+      summary: 集群任务回报（限 Worker/admin，绑定领取节点）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/discovery/diff:
+    post:
+      summary: /api/next/discovery/diff（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/discovery/extract:
+    post:
+      summary: /api/next/discovery/extract（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/followup/chain:
+    get:
+      summary: /api/next/followup/chain（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/followup/health:
+    get:
+      summary: /api/next/followup/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/followup/rounds:
+    post:
+      summary: /api/next/followup/rounds（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/health/deep:
+    get:
+      summary: /api/next/health/deep（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/intranet/health:
+    get:
+      summary: /api/next/intranet/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/intranet/topology:
+    get:
+      summary: /api/next/intranet/topology（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/gateways:
+    get:
+      summary: /api/next/llm/gateways（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/gateways/{name}/health:
+    post:
+      summary: /api/next/llm/gateways/{name}/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/logs:
+    get:
+      summary: /api/next/llm/logs（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/models:
+    get:
+      summary: /api/next/llm/models（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/models/{id}/toggle:
+    post:
+      summary: /api/next/llm/models/{id}/toggle（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/llm/stream:
+    post:
+      summary: /api/next/llm/stream（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/logs:
+    get:
+      summary: /api/next/logs（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/platform:
+    get:
+      summary: /api/next/platform（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/projects:
+    get:
+      summary: /api/next/projects（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+    post:
+      summary: /api/next/projects（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/prompt-debug:
+    get:
+      summary: /api/next/prompt-debug（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/quota:
+    get:
+      summary: /api/next/quota（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/reports:
+    get:
+      summary: /api/next/reports（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+    post:
+      summary: /api/next/reports（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/sessions/enabled:
+    post:
+      summary: /api/next/sessions/enabled（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/sessions/health:
+    get:
+      summary: /api/next/sessions/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/sessions/revoke-all:
+    post:
+      summary: /api/next/sessions/revoke-all（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/sessions/{id}/revoke:
+    post:
+      summary: /api/next/sessions/{id}/revoke（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/shared-context:
+    get:
+      summary: /api/next/shared-context（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/stats:
+    get:
+      summary: /api/next/stats（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/tasks/{id}:
+    get:
+      summary: 任务详情（内存未命中尝试落库恢复，restored 标记）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 任务}, '404': {description: 任务不存在}}
+  /api/next/tasks/{id}/cancel:
+    post:
+      summary: 取消任务
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: ok}, '409': {description: 状态冲突/不可取消}}
+  /api/next/tools/executions:
+    get:
+      summary: /api/next/tools/executions（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/tools/health:
+    get:
+      summary: /api/next/tools/health（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/tools/register:
+    post:
+      summary: 外部工具注册（admin；解释器/ssh 类/无 target 风险下限 HIGH，声明 CRITICAL 受总开关+审批，响应含生效 risk）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/usage:
+    get:
+      summary: /api/next/usage（第一轮复审补齐）
+      responses: {'200': {description: ok}, '400': {description: 参数错误}, '403': {description: 越界/未审批}}
+  /api/next/approvals/archive:
+    get:
+      summary: 批准档案导出（迁移用，无凭据值）
+      responses: {'200': {description: 批准档案}}
+    post:
+      summary: 批准档案导入（整档校验，已消费/过期不复活，admin）
+      responses: {'200': {description: imported/skipped}, '400': {description: 档案校验失败}}
+  /api/next/systems/discovery-max-hosts:
+    post:
+      summary: 发现上限 UI 可调（max_hosts，admin）
+      responses: {'200': {description: discovery_max_hosts}, '409': {description: 未接线}}
+  /api/next/sessions/{id}/tunnels:
+    get:
+      summary: 会话隧道列表
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 隧道列表}}
+  /api/next/sessions/{id}/tunnel/forward:
+    post:
+      summary: 隧道转发端点（hijack 双向转发，授权目标内）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 转发已建立}, '403': {description: 越界/未审批}}
+  /api/next/sessions/{id}/tunnel/{tid}/close:
+    post:
+      summary: 关闭指定隧道
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}, {name: tid, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: ok}}
+  /api/next/legacy/tasks/{id}/pipeline:
+    post:
+      summary: 旧任务三大 AI 流水线（统一任务映射+回写）
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: 流水线结果含 executions/pending_approvals/deduped}}
+components:
+  schemas:
+    Asset:
+      type: object
+      properties:
+        id: {type: string}
+        kind: {type: string}
+        target: {type: string}
+        attrs: {type: object, additionalProperties: {type: string}}
+        evidence: {type: string}
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+        code: {type: string}
+        request_id: {type: string}

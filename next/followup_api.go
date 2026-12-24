@@ -11,6 +11,7 @@ import (
 type FollowupAPI struct {
 	Followup *Followup
 	Tasks    *TaskManager
+	Coord    *Coordinator
 }
 
 type followupRequest struct {
@@ -23,7 +24,7 @@ func (api *FollowupAPI) Handler() http.Handler {
 	mux.HandleFunc("POST /api/next/followup", api.run)
 	mux.HandleFunc("GET /api/next/followup/chain", api.chain)
 	mux.HandleFunc("GET /api/next/followup/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentFollowup), "enabled": api.Followup.Enabled})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentFollowup), "enabled": api.Followup.IsEnabled()})
 	})
 	return mux
 }
@@ -43,7 +44,43 @@ func (api *FollowupAPI) run(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "任务未运行"})
 		return
 	}
-	res, err := api.Followup.Run(r.Context(), task, req.Input)
+	var res *FollowupResult
+	if api.Coord != nil {
+		input := map[string]any{
+			"objective": req.Input.Objective, "project_id": req.Input.ProjectID,
+			"depth": req.Input.Depth,
+		}
+		if len(req.Input.Results) > 0 {
+			input["results"] = req.Input.Results
+		}
+		if len(req.Input.Findings) > 0 {
+			input["findings"] = req.Input.Findings
+		}
+		if len(req.Input.Advice) > 0 {
+			input["advice"] = req.Input.Advice
+		}
+		if len(req.Input.SeenFingerprints) > 0 {
+			input["seen_fingerprints"] = req.Input.SeenFingerprints
+		}
+		if len(req.Input.History) > 0 {
+			input["history"] = req.Input.History
+		}
+		var events []AgentEvent
+		events, err = api.Coord.Dispatch(r.Context(), req.TaskID, AgentFollowup, input)
+		if err == nil {
+			res = &FollowupResult{Depth: req.Input.Depth}
+			for _, ev := range events {
+				if t, ok := ev.Payload["task"].(FollowupTask); ok {
+					res.Tasks = append(res.Tasks, t)
+				}
+				if d, ok := ev.Payload["degraded"].(bool); ok {
+					res.Degraded = d
+				}
+			}
+		}
+	} else {
+		res, err = api.Followup.Run(r.Context(), task, req.Input)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {

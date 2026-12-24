@@ -10,8 +10,9 @@ import (
 // ToolAPI 提供 GET /api/next/tools、POST /api/next/tools/execute、健康检查。
 // 前端工具页 Phase 8 消费；执行仍走 ToolSystem 全部门控。
 type ToolAPI struct {
-	Tools *ToolSystem
-	Tasks *TaskManager
+	Tools  *ToolSystem
+	Tasks  *TaskManager
+	Logger *Logger // 注册审计（admin 注册外部二进制必须留痕）
 }
 
 type toolExecuteRequest struct {
@@ -38,6 +39,41 @@ func (api *ToolAPI) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": "tools", "count": len(api.Tools.Defs())})
 	})
 	mux.HandleFunc("POST /api/next/tools/execute", api.execute)
+	// 扩展注册（admin，requiredRole 已升 admin）：注册外部工具
+	// 定义，禁覆盖内置/硬编码目标；解释器类 admin 可注册（第六轮
+	// 放宽，风险下限 HIGH/CRITICAL 审批兜底），非 admin 角色
+	// （含未注入角色的独立部署直调）走严格口径拒绝解释器。
+	mux.HandleFunc("POST /api/next/tools/register", func(w http.ResponseWriter, r *http.Request) {
+		var d ToolDef
+		if !decodeJSON(w, r, &d, 1<<20) {
+			return
+		}
+		register := api.Tools.RegisterExternalDef
+		if RoleFromContext(r.Context()) == RoleAdmin {
+			register = api.Tools.RegisterExternalDefAdmin
+		}
+		if err := register(d); err != nil {
+			if api.Logger != nil {
+				api.Logger.WithCategory(LogAudit).Warn(r.Context(), "external tool register denied",
+					"tool", d.Name, "path", d.Path, "role", string(RoleFromContext(r.Context())),
+					"reason", err.Error())
+			}
+			writeAPIError(w, 400, "bad_request", err.Error())
+			return
+		}
+		if api.Logger != nil {
+			api.Logger.WithCategory(LogAudit).Warn(r.Context(), "external tool registered",
+				"tool", d.Name, "path", d.Path, "risk", d.Risk.String(),
+				"role", string(RoleFromContext(r.Context())))
+		}
+		ok, note := api.Tools.Health(d.Name)
+		effective := d.Risk
+		if floor := ExternalToolRiskFloor(d); effective < floor {
+			effective = floor // 解释器/ssh 类/无 target 风险下限 HIGH
+		}
+		writeJSON(w, 201, map[string]any{"ok": true, "name": d.Name, "healthy": ok,
+			"health": note, "risk": effective.String()})
+	})
 	return mux
 }
 

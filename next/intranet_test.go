@@ -62,7 +62,11 @@ func TestIntranetNormal(t *testing.T) {
 		t.Fatal("应有到关键资产的路径")
 	}
 	p := res.Paths[len(res.Paths)-1]
-	for _, cand := range res.Paths { if cand.Target == "dc1" { p = cand } }
+	for _, cand := range res.Paths {
+		if cand.Target == "dc1" {
+			p = cand
+		}
+	}
 	if p.Target != "dc1" || p.Kind != PathConfirmedConfig || p.Status != "WAITING_APPROVAL" {
 		t.Fatalf("路径层级/待审批错误: %+v", p)
 	}

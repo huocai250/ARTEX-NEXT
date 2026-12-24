@@ -41,8 +41,14 @@ func TestToolRegisterValidateInjection(t *testing.T) {
 	if len(sys.Defs()) != 10 {
 		t.Fatalf("内置工具应 10 个，实际 %d", len(sys.Defs()))
 	}
-	if ok, _ := sys.Health("dns_lookup"); ok {
-		t.Fatal("未安装工具健康检查应为 unavailable")
+	if ok, _ := sys.Health("dns_lookup"); !ok {
+		t.Fatal("内置适配器工具应 healthy")
+	}
+	if ok, _ := sys.Health("vuln_scan"); !ok {
+		t.Fatal("vuln_scan 已有进程内真实适配器，应 healthy")
+	}
+	if ok, _ := sys.Health("lateral_validation"); !ok {
+		t.Fatal("lateral_validation 有适配器（执行器未注入时执行报 unavailable）")
 	}
 	d, _ := sys.def("port_scan")
 	if _, err := ValidateArgs(d, map[string]any{"target": "a.example.com; rm -rf /"}); !errors.Is(err, ErrParamInvalid) {
@@ -127,8 +133,12 @@ func TestToolMockExecuteParseRedact(t *testing.T) {
 	sys.Registry.Approver = func(ctx context.Context, tool string, risk RiskLevel, args map[string]any) (bool, error) {
 		return true, nil
 	}
+	_ = sys.RegisterDef(ToolDef{Name: "ext_scan", Category: "vuln", Version: "1.0", Risk: RiskHigh,
+		ExecMode: "command", Path: "ext_scan", OutputFormat: "json",
+		Params: []ParamSpec{{Name: "target", Type: ParamTarget, Required: true}, {Name: "profile", Type: ParamEnum, Enum: []string{"safe"}, Default: "safe"}},
+		Argv:   []string{"ext_scan", "{profile}", "{target}"}})
 	res, err := sys.ExecutePlan(context.Background(), toolTask(), PlanTask{
-		Tool: "vuln_scan", Target: "a.example.com", RiskLevel: "LOW",
+		Tool: "ext_scan", Target: "a.example.com", RiskLevel: "LOW",
 		Parameters: map[string]any{"profile": "safe"}, Evidence: []string{"e1"},
 	}, "advisor")
 	if err != nil {
@@ -146,8 +156,12 @@ func TestToolMockExecuteParseRedact(t *testing.T) {
 	// 无执行器明确 unavailable，不假装成功
 	sys2 := NewToolSystem(nil)
 	_ = sys2.RegisterBuiltins()
+	sys2.Registry.Approver = func(ctx context.Context, tool string, risk RiskLevel, args map[string]any) (bool, error) {
+		return true, nil
+	}
+	sys2.Registry.EnableCritical = true
 	res, err = sys2.ExecuteSuggestion(context.Background(), toolTask(), ToolSuggestion{
-		Source: "manual", Tool: "dns_lookup", Target: "a.example.com", EvidenceRefs: []string{"e1"}})
+		Source: "manual", Tool: "lateral_validation", Target: "a.example.com", EvidenceRefs: []string{"e1"}})
 	if !errors.Is(err, ErrToolUnavailable) || res.ExecutionStatus != "unavailable" {
 		t.Fatalf("无执行器应 unavailable: %v %+v", err, res)
 	}

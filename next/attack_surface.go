@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,7 +53,8 @@ const (
 type SurfaceEntry struct {
 	ID          string     `json:"id"`
 	AssetID     string     `json:"asset_id"`
-	Category    string     `json:"category"` // web/api/auth/exposure/tech/vuln-lead/relation
+	Target      string     `json:"target,omitempty"` // 资产目标（策略编排/工具执行用）
+	Category    string     `json:"category"`         // web/api/auth/exposure/tech/vuln-lead/relation
 	Title       string     `json:"title"`
 	Severity    string     `json:"severity"` // critical/high/medium/low/info
 	Confidence  Confidence `json:"confidence"`
@@ -79,6 +81,9 @@ type QuotaStore interface {
 
 var ErrQuotaExceeded = errors.New("next: 子系统配额超限")
 
+// ErrSystemDisabled 三大 AI 子系统被开关关闭（POST /api/next/systems/{id}/toggle）。
+var ErrSystemDisabled = errors.New("next: 子系统已被开关关闭")
+
 // AttackSurface 是 AI 自动攻击面分析器。
 type AttackSurface struct {
 	LLM        Client // 可空：为空或调用失败时降级为规则分析
@@ -86,9 +91,40 @@ type AttackSurface struct {
 	Probe      ProbeFunc // 可空
 	Store      SurfaceStore
 	Quota      QuotaStore
-	QuotaLimit int // 每任务攻击面运行次数上限，<=0 不限（仍记录）
-	MaxAssets  int // 单轮资产上限，默认 200
+	QuotaLimit int            // 每任务攻击面运行次数上限，<=0 不限（仍记录）
+	MaxAssets  int            // 单轮资产上限，默认 200
+	Prompts    *PromptManager // 模板优先（attack_surface.md），空用兜底
+	Logger     *Logger
+	// ProbeEnabled/ProbeRate/ProbeConcurrent：探测接线门控（默认关，
+	// 授权范围+限速+并发上限经 DiscoverAssets 强制，见 probe.go）。
+	ProbeEnabled    bool
+	ProbeRate       int
+	ProbeConcurrent int
+	disabled        atomic.Bool // 三大 AI 开关（零值=开启，兼容既有构造）
+	probeOn         atomic.Bool // 六项开关 UI（第九轮 M2 五项默认开）：探测运行时开关
+	probeSet        atomic.Bool // probeOn 是否已被 UI/接线显式设置
 }
+
+// SetProbeEnabled 探测运行时开关（六项开关之一（默认开），UI 可切换；
+// 开启后仍经 DiscoverAssets 范围/限速门控）。
+func (a *AttackSurface) SetProbeEnabled(on bool) {
+	a.probeOn.Store(on)
+	a.probeSet.Store(true)
+}
+
+// IsProbeEnabled 探测当前状态（显式设置优先于构造字段）。
+func (a *AttackSurface) IsProbeEnabled() bool {
+	if a.probeSet.Load() {
+		return a.probeOn.Load()
+	}
+	return a.ProbeEnabled
+}
+
+// SetEnabled 三大 AI 开关：关闭后 Analyze 直接拒绝（API/Coordinator 同门控）。
+func (a *AttackSurface) SetEnabled(on bool) { a.disabled.Store(!on) }
+
+// IsEnabled 读开关状态。
+func (a *AttackSurface) IsEnabled() bool { return !a.disabled.Load() }
 
 // Result 是一轮分析结果。
 type Result struct {
@@ -96,10 +132,14 @@ type Result struct {
 	Degraded  bool           `json:"degraded"`           // LLM 不可用，规则降级
 	Rejected  []string       `json:"rejected,omitempty"` // 被拒条目原因（证据缺失等）
 	AssetUsed int            `json:"asset_used"`
+	Truncated int            `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxAssets 被截断的资产数（0=未截断）
 }
 
 // Analyze 执行完整链：范围校验→去重→探测(可选)→上下文→LLM→证据校验→排序→回写。
 func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset) (*Result, error) {
+	if !a.IsEnabled() {
+		return nil, ErrSystemDisabled
+	}
 	if task == nil || task.Scope.Empty() {
 		return nil, fmt.Errorf("%w: 空 Scope", ErrOutOfScope)
 	}
@@ -133,24 +173,46 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 	if maxA <= 0 {
 		maxA = 200
 	}
+	truncatedAssets := 0
 	if len(uniq) > maxA {
+		truncatedAssets = len(uniq) - maxA // 第八轮截断回告，不静默丢弃
 		uniq = uniq[:maxA]
 	}
-	// 4. 可选探测（已校验范围；失败不中断，记入 attrs）。
-	if a.Probe != nil {
-		for i := range uniq {
-			if extra, err := a.Probe(ctx, uniq[i]); err == nil {
-				if uniq[i].Attrs == nil {
-					uniq[i].Attrs = map[string]string{}
-				}
-				for k, v := range extra {
-					uniq[i].Attrs[k] = v
+	// 4. 可选探测：经 DiscoverAssets 门控（开关/范围/限速/并发），
+	// 默认关；失败不中断，记入 attrs。
+	if a.Probe != nil && a.IsProbeEnabled() {
+		rate := a.ProbeRate
+		if task.Scope.RatePerSec > 0 && (rate <= 0 || task.Scope.RatePerSec < rate) {
+			rate = task.Scope.RatePerSec
+		}
+		conc := a.ProbeConcurrent
+		if task.Scope.MaxConcurrent > 0 && (conc <= 0 || task.Scope.MaxConcurrent < conc) {
+			conc = task.Scope.MaxConcurrent
+		}
+		results, derr := DiscoverAssets(ctx, DiscoverConfig{
+			Enabled: true, Scope: task.Scope, RatePerSec: rate, MaxConcurrent: conc,
+		}, uniq, a.Probe)
+		if derr == nil {
+			byID := map[string]DiscoveryResult{}
+			for _, r := range results {
+				byID[r.AssetID] = r
+			}
+			for i := range uniq {
+				if r, ok := byID[uniq[i].ID]; ok && r.Error == "" && len(r.Attrs) > 0 {
+					if uniq[i].Attrs == nil {
+						uniq[i].Attrs = map[string]string{}
+					}
+					for k, v := range r.Attrs {
+						uniq[i].Attrs[k] = v
+					}
 				}
 			}
+		} else if a.Logger != nil {
+			a.Logger.WithCategory(LogAgent).Warn(ctx, "attack-surface probe skipped", "error", derr.Error())
 		}
 	}
 	// 5. LLM 分析；失败降级规则分析。
-	res := &Result{AssetUsed: len(uniq)}
+	res := &Result{AssetUsed: len(uniq), Truncated: truncatedAssets}
 	entries, err := a.llmAnalyze(ctx, task, uniq)
 	if err != nil {
 		res.Degraded = true
@@ -162,7 +224,14 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 		valid[as.ID] = true
 		valid[as.Evidence] = true
 	}
+	assetTarget := map[string]string{}
+	for _, as := range uniq {
+		assetTarget[as.ID] = as.Target
+	}
 	for _, e := range entries {
+		if t, ok := assetTarget[e.AssetID]; ok {
+			e.Target = t
+		}
 		if e.EvidenceRef == "" || !valid[e.EvidenceRef] || !valid[e.AssetID] {
 			res.Rejected = append(res.Rejected, fmt.Sprintf("条目 %q 证据缺失/不匹配，已拒绝", e.Title))
 			continue
@@ -206,12 +275,15 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 		return nil, errors.New("next: LLM 未配置")
 	}
 	ctxJSON, _ := json.Marshal(assets)
+	system := renderPrompt(a.Prompts, "attack_surface", PromptData{
+		Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(ctxJSON),
+	}, "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。")
 	resp, err := a.LLM.Complete(ctx, Request{
-		Model:   a.Model,
+		Capability: "json", Model: a.Model,
 		Purpose: string(AgentAttackSurface),
 		TaskID:  task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。"},
+			{Role: RoleSystem, Content: system},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
@@ -244,7 +316,7 @@ func ruleAnalyze(assets []Asset) []SurfaceEntry {
 			cat, sev = "web", "low"
 		}
 		out = append(out, SurfaceEntry{
-			AssetID: as.ID, Category: cat, Severity: sev, Confidence: ConfInsufficient,
+			AssetID: as.ID, Target: as.Target, Category: cat, Severity: sev, Confidence: ConfInsufficient,
 			Title:       fmt.Sprintf("%s %s 待深入分析", as.Kind, as.Target),
 			EvidenceRef: as.Evidence, Rationale: "LLM 不可用，规则降级生成，未做漏洞判定",
 		})

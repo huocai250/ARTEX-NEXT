@@ -76,7 +76,8 @@ func TestGatewayFailoverAndUsage(t *testing.T) {
 		t.Fatalf("故障转移失败: %+v %v", resp, err)
 	}
 	sum := usage.Summary("t1")
-	if sum.Calls != 1 || sum.InputTokens != 100 || sum.ByPurpose["advisor"] == nil {
+	// 失败调用也记账（9.2 Request Status），故 Calls=2（1 失败+1 成功）。
+	if sum.Calls != 2 || sum.InputTokens != 100 || sum.ByPurpose["advisor"] == nil {
 		t.Fatalf("统计错误: %+v", sum)
 	}
 	// m1 已熔断，候选只剩 m2

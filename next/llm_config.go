@@ -1,0 +1,619 @@
+// LLM 多供应商/多网关/多模型生产接线（V4.0 第八/九章）。
+// 作者：火柴(huocai250)，参考 ARTEX llmpool 故障转移思路，AGPL-3.0。
+// Provider/Gateway/Model/AgentAssignment 四概念分离（8.2）；API Key 只存
+// 环境变量名（9.1），配置持久化与管理中心 API 见 llm_admin_api.go。
+package next
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ProviderEntry 一个供应商/网关入口配置（官方/中转站/本地/企业网关均可）。
+type ProviderEntry struct {
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind"` // openai|anthropic|gemini|ollama|azure|custom
+	BaseURL       string            `json:"base_url"`
+	APIPath       string            `json:"api_path,omitempty"`
+	APIKeyEnv     string            `json:"api_key_env,omitempty"` // 只存环境变量名，永不存真实 Key
+	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
+	TimeoutSec    int               `json:"timeout_sec,omitempty"`
+	MaxRetries    int               `json:"max_retries,omitempty"`
+	MaxConcurrent int               `json:"max_concurrent,omitempty"`
+	Gateway       string            `json:"gateway,omitempty"` // 所属网关名（与 Provider 分离记录）
+	Enabled       bool              `json:"enabled"`
+	// SourceType/Protocol 管理中心展示字段（official/relay/local/enterprise；
+	// openai-compatible/deepseek-compatible/anthropic/gemini），持久化回显，
+	// 路由协议以 Kind 为准。
+	SourceType string `json:"source_type,omitempty"`
+	Protocol   string `json:"protocol,omitempty"`
+	// Mapping 第十二轮 H3：custom 异构协议声明式映射（管理
+	// 中心可配，kind=custom 必填；ollama/azure 可覆盖预设）。
+	Mapping *ProviderMappingSpec `json:"mapping,omitempty"`
+}
+
+// GatewayEntry 网关入口配置（管理中心持久化；与 Provider 分离记录，
+// 模型经 ModelEntry.Gateway 引用网关名。AuthEnv 只存环境变量名）。
+type GatewayEntry struct {
+	ID         string `json:"id,omitempty"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind,omitempty"` // relay/local/enterprise/litellm/ollama/...
+	BaseURL    string `json:"base_url,omitempty"`
+	APIPath    string `json:"api_path,omitempty"`
+	AuthEnv    string `json:"auth_env,omitempty"` // 只存环境变量名
+	HealthPath string `json:"health_path,omitempty"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// ModelEntry 模型目录条目（含能力注册表与价格表，8.9/9.3）。
+type ModelEntry struct {
+	ID                  string                     `json:"id"`
+	Provider            string                     `json:"provider"`
+	UpstreamModel       string                     `json:"upstream_model"`
+	ContextTokens       int                        `json:"context_tokens,omitempty"`
+	MaxOutputTokens     int                        `json:"max_output_tokens,omitempty"`
+	Capabilities        []string                   `json:"capabilities,omitempty"`
+	CapabilityStates    map[string]CapabilityState `json:"capability_states,omitempty"`
+	InputPricePerM      float64                    `json:"input_price_per_m"`
+	OutputPricePerM     float64                    `json:"output_price_per_m"`
+	CacheReadPricePerM  float64                    `json:"cache_read_price_per_m,omitempty"`
+	CacheWritePricePerM float64                    `json:"cache_write_price_per_m,omitempty"`
+	Currency            string                     `json:"currency,omitempty"`
+	PriceEstimated      bool                       `json:"price_estimated,omitempty"` // 估算价，不得当实际费用
+	Priority            int                        `json:"priority,omitempty"`
+	Enabled             bool                       `json:"enabled"`
+	Name                string                     `json:"name,omitempty"`               // 管理中心展示名
+	Gateway             string                     `json:"gateway,omitempty"`            // 所属网关名（引用 Gateways）
+	PriceEffectiveAt    string                     `json:"price_effective_at,omitempty"` // 价格生效时间（展示/审计）
+}
+
+// AssignmentEntry Agent 独立模型配置（8.7）。
+type AssignmentEntry struct {
+	AgentKind    string   `json:"agent_kind"`
+	ModelID      string   `json:"model_id"`
+	Fallbacks    []string `json:"fallbacks,omitempty"`
+	BudgetTokens int      `json:"budget_tokens,omitempty"` // Agent Token 预算（管理中心配置）
+	BudgetCost   float64  `json:"budget_cost,omitempty"`   // Agent 成本预算
+	// 路由偏好（第四轮）：备用段按成本/速度重排，价格上限硬过滤备用。
+	PreferCheap   bool    `json:"prefer_cheap,omitempty"`
+	PreferFast    bool    `json:"prefer_fast,omitempty"`
+	MaxInputPrice float64 `json:"max_input_price,omitempty"`
+	Currency      string  `json:"currency,omitempty"`
+}
+
+// BudgetEntry 任务/项目预算配置。
+type BudgetEntry struct {
+	MaxTokens int     `json:"max_tokens,omitempty"`
+	MaxCost   float64 `json:"max_cost,omitempty"`
+}
+
+// LLMConfig 管理中心持久化的完整配置。
+type LLMConfig struct {
+	Providers   []ProviderEntry   `json:"providers"`
+	Gateways    []GatewayEntry    `json:"gateways,omitempty"`
+	Models      []ModelEntry      `json:"models"`
+	Assignments []AssignmentEntry `json:"assignments,omitempty"`
+	// 任务/项目预算（第四轮）：任务默认预算 + 按项目预算，调用前阻断。
+	TaskBudget      BudgetEntry            `json:"task_budget,omitempty"`
+	ProjectBudgets  map[string]BudgetEntry `json:"project_budgets,omitempty"`
+	DefaultModel    string                 `json:"default_model,omitempty"`
+	FallbackModel   string                 `json:"fallback_model,omitempty"`   // 全局备用模型（管理中心）
+	FailoverEnabled bool                   `json:"failover_enabled,omitempty"` // 开启时分配 Fallbacks 含 FallbackModel
+}
+
+// DefaultLLMConfig 默认配置：主力 DeepSeek V4.1 Flash（只是默认配置，
+// 可经环境变量或管理中心自由更换供应商/网关/模型，V4.0 第八章）。
+// 价格为估算占位（PriceEstimated=true），部署方应在管理中心按实际账单修正。
+func DefaultLLMConfig(getenv func(string) string) LLMConfig {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	base := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_BASE_URL"))
+	if base == "" {
+		base = "https://api.deepseek.com/v1"
+	}
+	model := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_MODEL"))
+	if model == "" {
+		model = "deepseek-v4.1-flash"
+	}
+	keyEnv := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_API_KEY_ENV"))
+	if keyEnv == "" {
+		keyEnv = "DEEPSEEK_API_KEY"
+	}
+	kind := strings.TrimSpace(getenv("ARTEX_NEXT_LLM_KIND"))
+	if kind == "" {
+		kind = "openai"
+	}
+	inP := envFloat(getenv, "ARTEX_NEXT_LLM_INPUT_PRICE_PER_M", 0.5)
+	outP := envFloat(getenv, "ARTEX_NEXT_LLM_OUTPUT_PRICE_PER_M", 2.0)
+	cfg := LLMConfig{
+		Providers: []ProviderEntry{{
+			Name: "deepseek", Kind: kind, BaseURL: base, APIKeyEnv: keyEnv,
+			TimeoutSec: 120, MaxRetries: 2, MaxConcurrent: 4,
+			Gateway: "deepseek-official", Enabled: true,
+		}},
+		Models: []ModelEntry{{
+			ID: "deepseek-v4.1-flash", Provider: "deepseek", UpstreamModel: model,
+			ContextTokens: 256000, MaxOutputTokens: 8192,
+			Capabilities: []string{"chat", "reasoning", "tool-use", "json"},
+			// DeepSeek 官方 API 文档声明 chat/JSON 输出/工具调用；
+			// 换供应商时应在管理中心按其文档改状态，未验证不得选路。
+			CapabilityStates: map[string]CapabilityState{
+				"chat": CapDocumented, "reasoning": CapDocumented,
+				"tool-use": CapDocumented, "json": CapDocumented,
+			},
+			InputPricePerM: inP, OutputPricePerM: outP,
+			CacheReadPricePerM: inP / 10, CacheWritePricePerM: inP,
+			Currency: "CNY", PriceEstimated: true, Priority: 100, Enabled: true,
+		}},
+		DefaultModel: "deepseek-v4.1-flash",
+	}
+	for _, kind := range []AgentKind{AgentAttackSurface, AgentAdvisor, AgentStrategy,
+		AgentFollowup, AgentIntranet, AgentEvidence, AgentReview, AgentReport} {
+		cfg.Assignments = append(cfg.Assignments,
+			AssignmentEntry{AgentKind: string(kind), ModelID: cfg.DefaultModel})
+	}
+	return cfg
+}
+
+func envFloat(getenv func(string) string, key string, def float64) float64 {
+	if v := strings.TrimSpace(getenv(key)); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			return f
+		}
+	}
+	return def
+}
+
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// Validate 校验配置：Key 只允许环境变量名、自定义认证头只允许 env: 引用、
+// 模型/分配引用必须存在。拒绝把真实密钥写进配置落库。
+func (c LLMConfig) Validate() error {
+	providers := map[string]bool{}
+	for _, p := range c.Providers {
+		if p.Name == "" || p.BaseURL == "" {
+			return errors.New("next: provider name/base_url 必填")
+		}
+		if providers[p.Name] {
+			return fmt.Errorf("next: provider %s 重复", p.Name)
+		}
+		providers[p.Name] = true
+		if p.Kind == "" {
+			return fmt.Errorf("next: provider %s kind 必填", p.Name)
+		}
+		known := false
+		for _, k := range RegisteredProviderKinds() {
+			if k == p.Kind {
+				known = true
+			}
+		}
+		if !known {
+			return fmt.Errorf("next: provider %s kind %q 不支持（未注册插件）", p.Name, p.Kind)
+		}
+		if p.Kind == "custom" {
+			if err := p.Mapping.validate(); err != nil {
+				return fmt.Errorf("next: provider %s %w", p.Name, err)
+			}
+		} else if p.Mapping != nil {
+			if err := p.Mapping.validate(); err != nil {
+				return fmt.Errorf("next: provider %s %w", p.Name, err)
+			}
+		}
+		if p.APIKeyEnv != "" && !validSecretRef(p.APIKeyEnv) {
+			return fmt.Errorf("next: provider %s api_key_env 必须是环境变量名或 keyring:NAME 引用（不得填真实 Key）", p.Name)
+		}
+		for k, v := range p.CustomHeaders {
+			lk := strings.ToLower(k)
+			if (lk == "authorization" || lk == "x-api-key" || lk == "api-key") &&
+				!strings.HasPrefix(v, "env:") && !strings.HasPrefix(v, "keyring:") {
+				return fmt.Errorf("next: provider %s 自定义认证头 %s 只允许 env:变量名/keyring:NAME 引用", p.Name, k)
+			}
+			if (strings.HasPrefix(v, "env:") || strings.HasPrefix(v, "keyring:")) && !validSecretRef(v) {
+				return fmt.Errorf("next: provider %s 请求头 %s 的密钥引用无效", p.Name, k)
+			}
+		}
+		// 第十一轮低项：LLM 上限放宽（重试 10→32、并发 256→4096，
+		// 仍保留 sanity 天花板防误填；部署方显式配置优先）。
+		if p.MaxRetries < 0 || p.MaxRetries > 32 || p.MaxConcurrent < 0 || p.MaxConcurrent > 4096 {
+			return fmt.Errorf("next: provider %s 重试/并发配置越界（重试<=32、并发<=4096）", p.Name)
+		}
+		if p.TimeoutSec < 0 || p.TimeoutSec > 3600 {
+			return fmt.Errorf("next: provider %s timeout_sec 越界（<=3600）", p.Name)
+		}
+	}
+	models := map[string]bool{}
+	for _, m := range c.Models {
+		if m.ID == "" || m.UpstreamModel == "" {
+			return errors.New("next: model id/upstream_model 必填")
+		}
+		if models[m.ID] {
+			return fmt.Errorf("next: model %s 重复", m.ID)
+		}
+		models[m.ID] = true
+		if !providers[m.Provider] {
+			return fmt.Errorf("next: model %s 的 provider %s 不存在", m.ID, m.Provider)
+		}
+		if m.InputPricePerM < 0 || m.OutputPricePerM < 0 {
+			return fmt.Errorf("next: model %s 价格不能为负", m.ID)
+		}
+	}
+	if c.DefaultModel != "" && !models[c.DefaultModel] {
+		return fmt.Errorf("next: default_model %s 不存在", c.DefaultModel)
+	}
+	if c.FallbackModel != "" && !models[c.FallbackModel] {
+		return fmt.Errorf("next: fallback_model %s 不存在", c.FallbackModel)
+	}
+	gateways := map[string]bool{}
+	for _, g := range c.Gateways {
+		if g.Name == "" {
+			return errors.New("next: gateway name 必填")
+		}
+		if gateways[g.Name] {
+			return fmt.Errorf("next: gateway %s 重复", g.Name)
+		}
+		gateways[g.Name] = true
+		if g.AuthEnv != "" && !validSecretRef(g.AuthEnv) {
+			return fmt.Errorf("next: gateway %s auth_env 必须是环境变量名或 keyring:NAME 引用（不得填真实 Key）", g.Name)
+		}
+	}
+	for _, a := range c.Assignments {
+		if a.AgentKind == "" || !models[a.ModelID] {
+			return fmt.Errorf("next: assignment %s 的模型 %s 不存在", a.AgentKind, a.ModelID)
+		}
+		for _, fb := range a.Fallbacks {
+			if !models[fb] {
+				return fmt.Errorf("next: assignment %s 的备用模型 %s 不存在", a.AgentKind, fb)
+			}
+		}
+	}
+	return nil
+}
+
+// resolveHeaders 把 env:NAME/keyring:NAME 请求头值解析为真实密钥
+// （只进请求头不落日志；解析失败为空串，认证失败如实呈现）。
+func resolveHeaders(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if strings.HasPrefix(v, "env:") || strings.HasPrefix(v, "keyring:") {
+			out[k] = resolveSecretRefValue(context.Background(), v)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// LLMStack 是由 LLMConfig 构建的生产接线：Registry+Router+Assignment。
+type LLMStack struct {
+	Config      LLMConfig
+	Registry    *ModelRegistry
+	Router      *GatewayRouter
+	Assignments map[AgentKind]AssignmentEntry
+	Prices      *PriceTable
+	Gateways    map[string]*GatewayRuntime // GatewayEntry 生产消费（配额/审计/健康）
+	Budget      *BudgetGuard               // Agent/任务/项目预算生效（调用前阻断）
+	// TaskResolver 按任务 ID 解析任务（Quota/ProjectID 预算来源），
+	// 生产接线注入 TaskManager.Get；为空时只用配置预算。
+	TaskResolver func(taskID string) (*Task, error)
+	Usage        *UsageTracker
+}
+
+// BuildLLMStack 按配置构建全部 Provider Adapter（带重试/并发门）与路由。
+// fallback 为旧 llmpool 适配器：注册为 provider "llmpool" 的兜底模型，
+// 仅在配置模型全部失败时经路由故障转移命中（优先级最低）。
+func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback Client) (*LLMStack, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	reg := NewModelRegistry()
+	providers := map[string]Client{}
+	gateways := map[string]string{}
+	gwRuntimes := map[string]*GatewayRuntime{}
+	for _, g := range cfg.Gateways {
+		rt := &GatewayRuntime{Entry: g, Healthy: g.Enabled}
+		// 网关并发配额：MaxConcurrent 经 Provider 配置传导，此处默认 8。
+		rt.sem = make(chan struct{}, 8)
+		gwRuntimes[g.Name] = rt
+	}
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		to := time.Duration(p.TimeoutSec) * time.Second
+		adapter, err := NewProviderClient(ProviderConfig{
+			Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
+			Timeout: to, APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
+			MaxRetries: p.MaxRetries, MaxConcurrent: p.MaxConcurrent, Mapping: p.Mapping,
+		})
+		if err != nil {
+			return nil, err
+		}
+		gw := p.Gateway
+		if gw == "" {
+			gw = p.Name
+		}
+		// GatewayEntry 真接线：网关 BaseURL/AuthEnv 覆盖 Provider 入口，
+		// 停用网关阻断其下全部 Provider，请求经网关配额/审计/健康记录。
+		if rt, ok := gwRuntimes[gw]; ok {
+			if rt.Entry.BaseURL != "" || rt.Entry.AuthEnv != "" {
+				ov := ProviderConfig{
+					Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
+					Timeout: to, APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
+					MaxRetries: p.MaxRetries, MaxConcurrent: p.MaxConcurrent, Mapping: p.Mapping,
+				}
+				if rt.Entry.BaseURL != "" {
+					ov.BaseURL = rt.Entry.BaseURL
+				}
+				if rt.Entry.APIPath != "" {
+					ov.APIPath = rt.Entry.APIPath
+				}
+				if rt.Entry.AuthEnv != "" {
+					ov.APIKeyEnv = rt.Entry.AuthEnv
+				}
+				if a2, err := NewProviderClient(ov); err == nil {
+					adapter = a2
+				}
+			}
+			providers[p.Name] = gatewayClient{inner: adapter, gw: rt}
+		} else {
+			providers[p.Name] = adapter
+		}
+		gateways[p.Name] = gw
+	}
+	prices := NewPriceTable()
+	for _, m := range cfg.Models {
+		info := ModelInfo{
+			ID: m.ID, Provider: m.Provider, UpstreamModel: m.UpstreamModel,
+			ContextTokens: m.ContextTokens, InputPricePerM: m.InputPricePerM,
+			OutputPricePerM: m.OutputPricePerM, CacheReadPricePerM: m.CacheReadPricePerM,
+			CacheWritePricePerM: m.CacheWritePricePerM, Currency: m.Currency,
+			PriceEstimated: m.PriceEstimated, Capabilities: m.Capabilities,
+			CapabilityStates: m.CapabilityStates, Priority: m.Priority, Enabled: m.Enabled,
+		}
+		if err := reg.Register(info); err != nil {
+			return nil, err
+		}
+		prices.Add(PriceEntry{
+			Model: m.ID, InputPer1K: m.InputPricePerM / 1000,
+			OutputPer1K: m.OutputPricePerM / 1000, CachedPer1K: m.CacheReadPricePerM / 1000,
+			CacheWritePer1K: m.CacheWritePricePerM / 1000, Currency: m.Currency,
+		})
+	}
+	if fallback != nil {
+		providers["llmpool"] = fallback
+		gateways["llmpool"] = "llmpool"
+		_ = reg.Register(ModelInfo{
+			ID: "llmpool-default", Provider: "llmpool", UpstreamModel: "llmpool-default",
+			Capabilities: []string{"chat"}, Priority: -100, Enabled: true,
+		})
+	}
+	for _, m := range cfg.Models {
+		if m.Gateway != "" {
+			gateways[m.Provider] = m.Gateway
+		}
+	}
+	router := NewGatewayRouter(reg, providers, usage)
+	router.Logger = logger
+	router.Gateways = gateways
+	router.Prices = prices
+	budget := NewBudgetGuard()
+	for _, a := range cfg.Assignments {
+		if a.BudgetTokens > 0 || a.BudgetCost > 0 {
+			budget.Set(Budget{Scope: "agent:" + a.AgentKind,
+				MaxTokens: a.BudgetTokens, MaxCost: a.BudgetCost, OnExceed: "pause"})
+		}
+	}
+	for pid, b := range cfg.ProjectBudgets {
+		if b.MaxTokens > 0 || b.MaxCost > 0 {
+			budget.Set(Budget{Scope: "project:" + pid,
+				MaxTokens: b.MaxTokens, MaxCost: b.MaxCost, OnExceed: "pause"})
+		}
+	}
+	stack := &LLMStack{Config: cfg, Registry: reg, Router: router,
+		Assignments: map[AgentKind]AssignmentEntry{}, Prices: prices,
+		Gateways: gwRuntimes, Budget: budget, Usage: usage}
+	for _, a := range cfg.Assignments {
+		stack.Assignments[AgentKind(a.AgentKind)] = a
+	}
+	return stack, nil
+}
+
+// AgentClient 返回某 Agent 的统一 LLM Client：按 Assignment 选模型、
+// 备用模型故障转移、用量记账（经 Router）。未分配时用默认模型。
+// 返回值同时实现 StreamClient，SSE 主链路真流式（第三轮中4）。
+func (s *LLMStack) AgentClient(kind AgentKind) Client {
+	return agentClient{stack: s, kind: kind}
+}
+
+// agentClient Agent 主链路 Client（Complete + StreamComplete 共用
+// 选路/预算逻辑，避免两条路径漂移）。
+type agentClient struct {
+	stack *LLMStack
+	kind  AgentKind
+}
+
+var (
+	_ Client       = agentClient{}
+	_ StreamClient = agentClient{}
+)
+
+func (c agentClient) route(req Request) (RouteRequest, Request, error) {
+	s := c.stack
+	// 任务/项目预算解析：任务 Quota 与 ProjectID 经 TaskResolver，
+	// 配置 TaskBudget 作默认；预算真 Set 进 BudgetGuard 并预检。
+	if req.TaskID != "" && s.TaskResolver != nil {
+		if task, err := s.TaskResolver(req.TaskID); err == nil && task != nil {
+			if req.ProjectID == "" {
+				req.ProjectID = task.ProjectID
+			}
+			if s.Budget != nil && (task.Quota.MaxTokens > 0 || task.Quota.MaxCost > 0) {
+				s.Budget.Set(Budget{Scope: "task:" + req.TaskID,
+					MaxTokens: task.Quota.MaxTokens, MaxCost: task.Quota.MaxCost,
+					OnExceed: "pause"})
+			}
+		}
+	}
+	if s.Budget != nil {
+		if req.TaskID != "" && (s.Config.TaskBudget.MaxTokens > 0 || s.Config.TaskBudget.MaxCost > 0) {
+			if _, ok := s.Budget.Get("task:" + req.TaskID); !ok {
+				s.Budget.Set(Budget{Scope: "task:" + req.TaskID,
+					MaxTokens: s.Config.TaskBudget.MaxTokens,
+					MaxCost:   s.Config.TaskBudget.MaxCost, OnExceed: "pause"})
+			}
+		}
+		scopes := []string{"agent:" + string(c.kind)}
+		if req.TaskID != "" {
+			scopes = append(scopes, "task:"+req.TaskID)
+		}
+		if req.ProjectID != "" {
+			scopes = append(scopes, "project:"+req.ProjectID)
+		}
+		if err := s.Budget.PreCheck(scopes...); err != nil {
+			return RouteRequest{}, req, err
+		}
+	}
+	// 严格选路：首选 + Assignment 备用 +（开启故障转移时）全局备用
+	// + llmpool 兜底（仅 chat 能力，json/tool-use 请求会被能力过滤，
+	// 不静默丢失结构化/工具能力）。绝不发往未配置的任意模型。
+	rr := RouteRequest{PreferredModel: s.Config.DefaultModel, Capabilities: RequiredCapabilities(req), Strict: true}
+	if a, ok := s.Assignments[c.kind]; ok {
+		rr.PreferredModel = a.ModelID
+		rr.Fallbacks = append(rr.Fallbacks, a.Fallbacks...)
+		rr.PreferCheap = a.PreferCheap
+		rr.PreferFast = a.PreferFast
+		rr.MaxInputPrice = a.MaxInputPrice
+		rr.Currency = a.Currency
+	}
+	if s.Config.FailoverEnabled && s.Config.FallbackModel != "" &&
+		s.Config.FallbackModel != rr.PreferredModel {
+		rr.Fallbacks = append(rr.Fallbacks, s.Config.FallbackModel)
+	}
+	if _, ok := s.Registry.Get("llmpool-default"); ok {
+		rr.Fallbacks = append(rr.Fallbacks, "llmpool-default")
+	}
+	if req.Model != "" {
+		rr.PreferredModel = req.Model
+	}
+	if req.Purpose == "" {
+		req.Purpose = string(c.kind)
+	}
+	return rr, req, nil
+}
+
+func (c agentClient) charge(req Request, resp Response) {
+	s := c.stack
+	if s.Budget == nil {
+		return
+	}
+	rec := UsageRecord{TaskID: req.TaskID, Purpose: req.Purpose, Model: resp.Model, Usage: resp.Usage}
+	if info, ok := s.Registry.Get(resp.Model); ok {
+		rec.Cost = info.Cost(resp.Usage)
+	}
+	_ = s.Budget.Charge("agent:"+string(c.kind), rec)
+	if req.TaskID != "" {
+		_ = s.Budget.Charge("task:"+req.TaskID, rec)
+	}
+	if req.ProjectID != "" {
+		_ = s.Budget.Charge("project:"+req.ProjectID, rec)
+	}
+}
+
+func (c agentClient) Complete(ctx context.Context, req Request) (Response, error) {
+	rr, req, err := c.route(req)
+	if err != nil {
+		return Response{}, err
+	}
+	resp, err := c.stack.Router.Complete(ctx, rr, req)
+	if err == nil {
+		c.charge(req, resp)
+	}
+	return resp, err
+}
+
+// StreamComplete 流式主链路：预算预检→Router 流式选路→用量记账。
+func (c agentClient) StreamComplete(ctx context.Context, req Request,
+	onChunk func(StreamChunk) error) error {
+	rr, req, err := c.route(req)
+	if err != nil {
+		return err
+	}
+	resp, err := c.stack.Router.StreamComplete(ctx, rr, req, onChunk)
+	if err == nil {
+		c.charge(req, resp)
+	}
+	return err
+}
+
+// ModelIDs 返回已启用模型 ID（排序，供管理中心展示）。
+func (s *LLMStack) ModelIDs() []string {
+	var out []string
+	for _, m := range s.Registry.List() {
+		out = append(out, m.ID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- Provider 重试/并发（8.8：永久错误不无限重试） ---
+
+// retrySleep 可注入以便测试不真实等待。
+var retrySleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// completeWithRetry 在并发门内执行一次补全，瞬时错误指数退避重试。
+func (a *HTTPAdapter) completeWithRetry(ctx context.Context, req Request,
+	do func(context.Context) (Response, error)) (Response, error) {
+	if a.sem != nil {
+		select {
+		case a.sem <- struct{}{}:
+			defer func() { <-a.sem }()
+		case <-ctx.Done():
+			return Response{}, ctx.Err()
+		}
+	}
+	maxRetries := a.cfg.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * 200 * time.Millisecond
+			if backoff > 5*time.Second {
+				backoff = 5 * time.Second
+			}
+			if err := retrySleep(ctx, backoff); err != nil {
+				return Response{}, err
+			}
+		}
+		resp, err := do(ctx)
+		if err == nil {
+			resp.RetryCount = attempt
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !Retryable(ClassifyError(err)) {
+			return Response{}, err
+		}
+	}
+	return Response{}, lastErr
+}

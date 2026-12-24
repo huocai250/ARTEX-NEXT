@@ -55,10 +55,14 @@ const (
 	ErrKindUnavailable ErrorKind = "unavailable"
 	ErrKindBadResponse ErrorKind = "bad_response"
 	ErrKindModelAbsent ErrorKind = "model_not_found"
+	ErrKindBadRequest  ErrorKind = "bad_request"
 	ErrKindUnknown     ErrorKind = "unknown"
 )
 
 // ClassifyError 按错误文本/状态映射类别，决定重试/切换策略。
+// 第十三轮 M4：永久错误扩围——400/404/405/409/422 等客户端
+// 错误、本地校验/能力未声明/映射无效重试结果不变，不重试
+// （此前归 unknown 被 Retryable 放行，白白退避重试满次数）。
 func ClassifyError(err error) ErrorKind {
 	if err == nil {
 		return ""
@@ -67,22 +71,37 @@ func ClassifyError(err error) ErrorKind {
 	switch {
 	case strings.Contains(s, "401") || strings.Contains(s, "403") || strings.Contains(s, "unauthorized"):
 		return ErrKindAuth
-	case strings.Contains(s, "429") || strings.Contains(s, "rate"):
+	case strings.Contains(s, "429") || strings.Contains(s, "rate limit") ||
+		strings.Contains(s, "rate_limit"):
 		return ErrKindRateLimit
 	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline"):
 		return ErrKindTimeout
 	case strings.Contains(s, "404") && strings.Contains(s, "model"):
 		return ErrKindModelAbsent
-	case strings.Contains(s, "502") || strings.Contains(s, "503") || strings.Contains(s, "connection"):
+	case strings.Contains(s, "http 400") || strings.Contains(s, "http 404") ||
+		strings.Contains(s, "http 405") || strings.Contains(s, "http 409") ||
+		strings.Contains(s, "http 413") || strings.Contains(s, "http 422") ||
+		strings.Contains(s, "bad request") || strings.Contains(s, "invalid") ||
+		strings.Contains(s, "未声明") || strings.Contains(s, "不支持") ||
+		strings.Contains(s, "拒绝静默") || strings.Contains(s, "无效") ||
+		strings.Contains(s, "必填") || strings.Contains(s, "context length") ||
+		strings.Contains(s, "context_length") || strings.Contains(s, "too long"):
+		return ErrKindBadRequest
+	case strings.Contains(s, "502") || strings.Contains(s, "503") ||
+		strings.Contains(s, "504") || strings.Contains(s, "connection") ||
+		strings.Contains(s, "http 500") || strings.Contains(s, "http 502") ||
+		strings.Contains(s, "http 503"):
 		return ErrKindUnavailable
 	default:
 		return ErrKindUnknown
 	}
 }
 
-// Retryable 判断是否值得重试（认证/模型不存在为永久错误）。
+// Retryable 判断是否值得重试（认证/模型不存在/请求错误为
+// 永久错误，不重试；限流/超时/不可用/未知可重试）。
 func Retryable(k ErrorKind) bool {
-	return k != ErrKindAuth && k != ErrKindModelAbsent
+	return k != ErrKindAuth && k != ErrKindModelAbsent &&
+		k != ErrKindBadRequest
 }
 
 // ConnectionTestResult 是 Provider 连接测试结果（V4.0 8.10），失败显示实际原因不伪造成功。
@@ -104,6 +123,11 @@ func TestConnection(ctx context.Context, name string, c Client, model string) Co
 	if err != nil {
 		r.Error = Redact(err.Error())
 		r.Kind = ClassifyError(err)
+		return r
+	}
+	if resp.Text == "" && len(resp.ToolCalls) == 0 {
+		r.Error = "连接成功但模型无任何输出（模型名/配额可能有误）"
+		r.Kind = ErrKindBadResponse
 		return r
 	}
 	r.OK = true
@@ -129,6 +153,14 @@ type BudgetGuard struct {
 
 func NewBudgetGuard() *BudgetGuard {
 	return &BudgetGuard{budgets: map[string]Budget{}, spent: map[string]UsageRecord{}}
+}
+
+// Get 返回某 scope 预算配置。
+func (g *BudgetGuard) Get(scope string) (Budget, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	b, ok := g.budgets[scope]
+	return b, ok
 }
 
 func (g *BudgetGuard) Set(b Budget) {
@@ -234,19 +266,23 @@ func LoadPromptDir(pm *PromptManager, dir string) ([]string, error) {
 
 // ToolResult 是工具统一输出（V4.0 第十一章），保留原始输出便于复核。
 type ToolResult struct {
-	ToolName        string    `json:"tool_name"`
-	ToolVersion     string    `json:"tool_version"`
-	Target          string    `json:"target"`
-	Action          string    `json:"action"`
-	StartTime       time.Time `json:"start_time"`
-	EndTime         time.Time `json:"end_time"`
-	ExitCode        int       `json:"exit_code"`
-	RawOutput       string    `json:"raw_output"`
-	ParsedOutput    any       `json:"parsed_output,omitempty"`
-	Findings        []any     `json:"findings,omitempty"`
-	Evidence        []string  `json:"evidence,omitempty"`
-	Error           string    `json:"error,omitempty"`
-	ExecutionStatus string    `json:"execution_status"` // ok | error | denied | timeout
+	ToolName    string    `json:"tool_name"`
+	ToolVersion string    `json:"tool_version"`
+	Target      string    `json:"target"`
+	Action      string    `json:"action"`
+	StartTime   time.Time `json:"start_time"`
+	EndTime     time.Time `json:"end_time"`
+	ExitCode    int       `json:"exit_code"`
+	RawOutput   string    `json:"raw_output"`
+	// 第十二轮截断回告：原始输出被 MaxOutput 截断时明示
+	// 标志与原始字节数，不静默丢弃。
+	OutputTruncated bool     `json:"output_truncated,omitempty"`
+	OutputBytes     int      `json:"output_bytes,omitempty"`
+	ParsedOutput    any      `json:"parsed_output,omitempty"`
+	Findings        []any    `json:"findings,omitempty"`
+	Evidence        []string `json:"evidence,omitempty"`
+	Error           string   `json:"error,omitempty"`
+	ExecutionStatus string   `json:"execution_status"` // ok | error | denied | timeout
 }
 
 // LogCategory 是日志分类（V4.0 第十八章）。

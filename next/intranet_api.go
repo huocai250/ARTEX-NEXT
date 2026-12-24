@@ -11,6 +11,8 @@ import (
 type IntranetAPI struct {
 	Intranet *Intranet
 	Tasks    *TaskManager
+	Coord    *Coordinator
+	Hub      *ContextHub
 }
 
 type intranetRequest struct {
@@ -42,7 +44,31 @@ func (api *IntranetAPI) run(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "任务未运行"})
 		return
 	}
-	res, err := api.Intranet.Assess(r.Context(), task, req.Input)
+	var res *IntranetResult
+	if api.Coord != nil {
+		var events []AgentEvent
+		events, err = api.Coord.Dispatch(r.Context(), req.TaskID, AgentIntranet,
+			map[string]any{"intranet": req.Input})
+		if err == nil {
+			for _, ev := range events {
+				if v, ok := ev.Payload["result"].(*IntranetResult); ok {
+					res = v
+				}
+			}
+			if res == nil {
+				res = &IntranetResult{}
+			}
+		}
+	} else {
+		res, err = api.Intranet.Assess(r.Context(), task, req.Input)
+	}
+	if err == nil && api.Hub != nil {
+		// 内网路径/凭据发现并入共享上下文，供参谋/报告消费。
+		api.Hub.Update(r.Context(), req.TaskID, func(sc *SharedContext) {
+			sc.Paths = res.Paths
+			sc.CredFindings = res.Cred
+		})
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {

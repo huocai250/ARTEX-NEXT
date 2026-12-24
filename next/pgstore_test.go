@@ -127,7 +127,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(done) != 7 || f.txCount != 7 {
+	if len(done) != 9 || f.txCount != 9 { // 0001-0009
 		t.Fatalf("migrate done=%v tx=%d", done, f.txCount)
 	}
 	// 幂等：再跑无待迁移
@@ -149,7 +149,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rolled) != 2 || rolled[0] != 7 || rolled[1] != 6 {
+	if len(rolled) != 4 || rolled[0] != 9 || rolled[1] != 8 || rolled[2] != 7 || rolled[3] != 6 {
 		t.Fatalf("rollback=%v", rolled)
 	}
 	if _, ok := f.applied[7]; ok {
@@ -201,7 +201,7 @@ func TestQueryAPI(t *testing.T) {
 		t.Fatalf("empty scope code=%d", rec.Code)
 	}
 	req = httptest.NewRequest("POST", "/api/next/tasks",
-		strings.NewReader(`{"title":"x","scope":{"domains":["example.com"]}}`))
+		strings.NewReader(`{"title":"x","scope":{"domains":["example.com"],"subject":"测试单位","record":"AUTH-1"}}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 201 {

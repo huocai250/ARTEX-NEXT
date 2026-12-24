@@ -56,6 +56,13 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	if dec := actool.NewBash().CheckPermissions(ctx, input, permission.Context{}); dec.Behavior == permission.Deny {
 		return actool.Errorf(dec.Message), nil
 	}
+	gateCtx := ctx
+	if tc != nil {
+		gateCtx = WithWorkDir(ctx, tc.WorkingDir)
+	}
+	if err := CheckGate(gateCtx, "bash", in.Command); err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
 	cfg := FromEnv()
 	timeout := cfg.ResolveTimeout(in.TimeoutMS)
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
@@ -67,6 +74,7 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer RegisterInflight("global", cancel)()
 
 	shell, flags := platformShellCmd()
 	cmd := exec.Command(shell, append(flags, in.Command)...)

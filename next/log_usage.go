@@ -2,6 +2,7 @@ package next
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"regexp"
@@ -13,20 +14,26 @@ import (
 // 统一日志：log/slog 结构化输出 + 敏感信息脱敏（密钥/令牌永不落日志）。
 
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(api[_-]?key|authorization|bearer|password|secret|token)\s*[:=]\s*\S+`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
+	regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}`),
+	regexp.MustCompile(`(?i)(api[_-]?key|authorization|password|secret|token)\s*[:=]\s*[^\s\"\',}]+`),
 }
+var bareSecretPattern = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
 
-// Redact 脱敏一段文本。
+// Redact 只脱真实凭据/Key/令牌值；漏洞/证据/结果完整呈现不打码（用户口径）。
 func Redact(s string) string {
 	for _, re := range secretPatterns {
 		s = re.ReplaceAllString(s, "$1=***")
 	}
-	return s
+	return bareSecretPattern.ReplaceAllString(s, "***")
 }
 
-// Logger 是带脱敏的结构化日志器。
-type Logger struct{ inner *slog.Logger }
+// Logger 是带脱敏的结构化日志器。closer 非空时为文件日志器（见 NewFileLogger）；
+// category 非空时每条日志自动带 category（V4.0 第十八章日志分类，见 WithCategory）。
+type Logger struct {
+	inner    *slog.Logger
+	closer   io.Closer
+	category LogCategory
+}
 
 func NewLogger(level slog.Level) *Logger {
 	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})
@@ -34,6 +41,9 @@ func NewLogger(level slog.Level) *Logger {
 }
 
 func (l *Logger) log(ctx context.Context, level slog.Level, msg string, attrs ...any) {
+	if l == nil || l.inner == nil {
+		return
+	}
 	clean := make([]any, len(attrs))
 	for i, a := range attrs {
 		if s, ok := a.(string); ok {
@@ -42,6 +52,23 @@ func (l *Logger) log(ctx context.Context, level slog.Level, msg string, attrs ..
 			clean[i] = a
 		}
 	}
+	// 自动关联 trace_id / task_id / agent_id / category（V4.0 第十八章）；
+	// 调用方已显式给同名键时不重复。
+	attach := func(key, val string) {
+		if val == "" {
+			return
+		}
+		for _, a := range attrs {
+			if a == key {
+				return
+			}
+		}
+		clean = append(clean, key, val)
+	}
+	attach("trace_id", TraceIDFromContext(ctx))
+	attach("task_id", TaskIDFromContext(ctx))
+	attach("agent_id", AgentIDFromContext(ctx))
+	attach("category", string(l.category))
 	l.inner.Log(ctx, level, Redact(msg), clean...)
 }
 
@@ -55,25 +82,32 @@ func (l *Logger) Error(ctx context.Context, msg string, attrs ...any) {
 	l.log(ctx, slog.LevelError, msg, attrs...)
 }
 
-// UsageRecord 是一条 token/成本记账。
+// UsageRecord 是一条 token/成本记账（字段按 V4.0 9.2：Provider/Gateway/
+// Model/Agent/Task ID/Input/Output/Cached Tokens/Duration/Retry Count/
+// Status/Estimated Cost；Cached 在 Usage 内）。
 type UsageRecord struct {
-	TaskID   string
-	Purpose  string
-	Model    string
-	Provider string
-	Usage    Usage
-	Cost     float64
-	At       time.Time
+	TaskID     string
+	Purpose    string
+	Model      string
+	Provider   string
+	Gateway    string
+	Agent      string
+	Usage      Usage
+	Cost       float64 // Estimated Cost；无可靠价格时为估算/未知，不得当实际费用展示
+	Duration   time.Duration
+	RetryCount int
+	Status     string // 如 ok / error / rate_limited
+	At         time.Time
 }
 
 // UsageSummary 是聚合结果。
 type UsageSummary struct {
-	Calls        int
-	InputTokens  int
-	OutputTokens int
-	Cost         float64
-	ByModel      map[string]*UsageSummary
-	ByPurpose    map[string]*UsageSummary
+	Calls        int                      `json:"calls"`
+	InputTokens  int                      `json:"input_tokens"`
+	OutputTokens int                      `json:"output_tokens"`
+	Cost         float64                  `json:"cost"`
+	ByModel      map[string]*UsageSummary `json:"by_model,omitempty"`
+	ByPurpose    map[string]*UsageSummary `json:"by_purpose,omitempty"`
 }
 
 // UsageTracker 是 Token 统计器，线程安全；Sink 可落库（next_usage 表）。
@@ -81,6 +115,7 @@ type UsageTracker struct {
 	mu      sync.Mutex
 	records []UsageRecord
 	Sink    func(UsageRecord) error
+	Logger  *Logger
 }
 
 func NewUsageTracker() *UsageTracker { return &UsageTracker{} }
@@ -93,7 +128,11 @@ func (t *UsageTracker) Record(r UsageRecord) {
 	t.records = append(t.records, r)
 	t.mu.Unlock()
 	if t.Sink != nil {
-		_ = t.Sink(r) // 记账落库失败不阻断主流程，上层可另行监控
+		if err := t.Sink(r); err != nil && t.Logger != nil {
+			// 记账落库失败不阻断主流程，但必须留痕可监控。
+			t.Logger.WithCategory(LogLLM).Error(context.Background(),
+				"usage sink failed", "model", r.Model, "error", err.Error())
+		}
 	}
 }
 

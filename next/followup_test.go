@@ -66,10 +66,14 @@ func TestFollowupNormal(t *testing.T) {
 }
 
 func TestFollowupDisabledEvidenceScope(t *testing.T) {
-	// 默认关闭拒绝
+	// 默认开启（第六轮）；显式关闭拒绝
 	f := &Followup{}
+	if !f.IsEnabled() {
+		t.Fatal("续跳应默认开启（三大 AI 一致）")
+	}
+	f.SetEnabled(false)
 	if _, err := f.Run(context.Background(), testTask(), followupInput()); !errors.Is(err, ErrFollowupDisabled) {
-		t.Fatalf("默认关闭未拒: %v", err)
+		t.Fatalf("显式关闭未拒: %v", err)
 	}
 	// 证据/范围/未注册工具拒绝，有据保留
 	f2 := &Followup{Enabled: true, LLM: mockLLM{text: `{"tasks":[
@@ -132,8 +136,9 @@ func TestFollowupDegradeCoordinatorAPI(t *testing.T) {
 	if err != nil || !res.Degraded || len(res.Tasks) != 1 {
 		t.Fatalf("降级失败: %+v err=%v", res, err)
 	}
-	if res.Tasks[0].Confidence != ConfInsufficient || res.Tasks[0].Plan.Status != PlanWaitingApproval {
-		t.Fatalf("降级编造/非待审批: %+v", res.Tasks[0])
+	// 降级 MEDIUM 复核任务为 PLANNED 自动执行（H2），置信度仍 insufficient 不编造。
+	if res.Tasks[0].Confidence != ConfInsufficient || res.Tasks[0].Plan.Status != PlanPlanned || res.Tasks[0].RequiresApproval {
+		t.Fatalf("降级编造/状态错误: %+v", res.Tasks[0])
 	}
 	tm := NewTaskManager(nil)
 	task, _ := tm.Create("t", Scope{Domains: []string{"example.com"}}, Quota{})
@@ -148,7 +153,7 @@ func TestFollowupDegradeCoordinatorAPI(t *testing.T) {
 	if err != nil || len(events) != 2 {
 		t.Fatalf("Coordinator 失败: %v %v", events, err)
 	}
-	// API：正常 200；默认关闭 409；health
+	// API：正常 200；显式关闭 409；health
 	api := &FollowupAPI{Followup: f2, Tasks: tm}
 	body := `{"task_id":"` + task.ID + `","input":{"objective":"评估","depth":1,"findings":[{"id":"f9","title":"x","severity":"low","target":"https://www.example.com/a","evidence_ref":"fev9"}]}}`
 	rec := httptest.NewRecorder()
@@ -156,11 +161,13 @@ func TestFollowupDegradeCoordinatorAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("API 失败: %d %s", rec.Code, rec.Body.String())
 	}
-	off := &FollowupAPI{Followup: &Followup{}, Tasks: tm}
+	offF := &Followup{}
+	offF.SetEnabled(false)
+	off := &FollowupAPI{Followup: offF, Tasks: tm}
 	rec2 := httptest.NewRecorder()
 	off.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/next/followup", strings.NewReader(body)))
 	if rec2.Code != http.StatusConflict {
-		t.Fatalf("默认关闭 API 应 409: %d", rec2.Code)
+		t.Fatalf("显式关闭 API 应 409: %d", rec2.Code)
 	}
 	rec3 := httptest.NewRecorder()
 	api.Handler().ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/next/followup/health", nil))

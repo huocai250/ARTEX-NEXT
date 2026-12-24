@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/netguard"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	actool "github.com/Autumn-27/norma/tool"
 	"golang.org/x/net/html"
 )
@@ -66,7 +67,13 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("webfetch: 重定向超过 10 跳")
+		}
+		// 每跳重定向目标复查 LegacyGate，防 302 跳出授权范围。
+		return toolguard.CheckGate(req.Context(), "webfetch", "GET "+req.URL.String())
+	}}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -150,6 +157,11 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		}
 		if ext := staticAssetExt(in.URL); ext != "" {
 			return actool.Errorf("Error: WebFetch does not fetch static assets (" + ext + " file). It reads HTML pages, documentation, and API responses — not linked resources like scripts, styles, images, or fonts. Fetch the page that references this asset instead."), nil
+		}
+		// LegacyGate（第三轮 H2）：WebFetch 目标查授权 Scope，
+		// 与 Bash/自定义工具/MCP 同一安全门；未注入门时仅紧急停止生效。
+		if err := toolguard.CheckGate(ctx, "webfetch", "GET "+in.URL); err != nil {
+			return actool.Errorf("Error: " + err.Error()), nil
 		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()

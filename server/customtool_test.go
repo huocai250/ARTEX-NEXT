@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/toolguard"
+	"github.com/Autumn-27/artex/next"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
@@ -112,6 +115,14 @@ print("port=" + str(a["port"]))
 // method/url/header/body templates are rendered from params, the request is sent,
 // and the response status+body are returned. No recording proxy → s.m untouched.
 func TestRunHTTPTool(t *testing.T) {
+	// 本测试只验 HTTP 执行器模板/发送；安全门用 loopback Scope+
+	// Contained 的真门（第六轮：避免其它测试装的空 Scope 门污染顺序）。
+	lg := &next.LegacyGate{Scope: next.Scope{CIDRs: []string{"127.0.0.0/8"}},
+		Contained: func() bool { return true }}
+	toolguard.SetGate(func(ctx context.Context, kind, detail string) error {
+		return lg.Check(ctx, kind, detail)
+	})
+	defer toolguard.SetGate(nil)
 	var gotMethod, gotAuth, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method

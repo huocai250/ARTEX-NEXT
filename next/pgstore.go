@@ -168,12 +168,84 @@ func (s *PGStore) Migrate(ctx context.Context) ([]int, error) {
 	return done, nil
 }
 
-// RollbackTo 事务化回滚到目标版本（先记备份点）。
+// BackupSnapshot 真备份：把全部 next_ 业务表复制为带时间戳的快照表
+// （next_bak_<ts>_<table>），并在 next_migration_backups 记录快照名。
+// 返回快照前缀。表不存在时跳过（未迁移环境）。
+func (s *PGStore) BackupSnapshot(ctx context.Context, note string) (string, error) {
+	if err := s.BackupPoint(ctx, note); err != nil {
+		return "", err
+	}
+	prefix := fmt.Sprintf("next_bak_%s_", time.Now().UTC().Format("20060102_150405"))
+	tables := []string{
+		"next_tasks", "next_usage", "next_agent_events", "next_surface_entries",
+		"next_asset_history", "next_agent_quota", "next_advisor_records",
+		"next_advisor_hypotheses", "next_followup_chain", "next_intranet_nodes",
+		"next_intranet_edges", "next_intranet_paths", "next_cred_exposures",
+		"next_tools", "next_tool_executions", "next_llm_config", "next_approvals",
+		"next_shared_context", "next_models", "next_prompts",
+	}
+	for _, table := range tables {
+		// 表名来自固定白名单，非用户输入。
+		if err := s.exec(ctx, fmt.Sprintf(
+			`CREATE TABLE IF NOT EXISTS %s%s AS SELECT * FROM %s`,
+			prefix, table, table)); err != nil {
+			// 源表不存在（迁移未跑全）时跳过该表，其余继续。
+			continue
+		}
+	}
+	_ = s.exec(ctx, `UPDATE next_migration_backups SET snapshot=$1
+		WHERE id=(SELECT max(id) FROM next_migration_backups)`, prefix)
+	return prefix, nil
+}
+
+// RollbackTo 事务化回滚到目标版本：先真备份快照，每条 down 与删记录
+// 同事务执行，任一失败整条回滚不留半截状态。
 func (s *PGStore) RollbackTo(ctx context.Context, toVersion int) ([]int, error) {
-	if err := s.BackupPoint(ctx, fmt.Sprintf("pre-rollback-to-%d", toVersion)); err != nil {
+	if _, err := s.BackupSnapshot(ctx, fmt.Sprintf("pre-rollback-to-%d", toVersion)); err != nil {
+		return nil, fmt.Errorf("next: 回滚前备份失败，拒绝回滚: %w", err)
+	}
+	applied, err := s.Applied(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return Rollback(ctx, s, toVersion)
+	downs, err := LoadDownMigrations()
+	if err != nil {
+		return nil, err
+	}
+	var versions []int
+	for v := range applied {
+		if v > toVersion {
+			versions = append(versions, v)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(versions)))
+	var done []int
+	for _, v := range versions {
+		d, ok := downs[v]
+		if !ok {
+			return done, fmt.Errorf("next: 迁移 %d 无 down 脚本，拒绝回滚", v)
+		}
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return done, err
+		}
+		if _, err := tx.ExecContext(ctx, d.SQL); err != nil {
+			_ = tx.Rollback()
+			return done, fmt.Errorf("next: 回滚 %d (%s) 失败（已事务回滚）: %w", v, d.Name, err)
+		}
+		if v != 1 {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM next_schema_migrations WHERE version=$1", v); err != nil {
+				_ = tx.Rollback()
+				return done, fmt.Errorf("next: 回滚 %d 删记录失败（已事务回滚）: %w", v, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return done, fmt.Errorf("next: 回滚 %d 提交失败: %w", v, err)
+		}
+		done = append(done, v)
+	}
+	return done, nil
 }
 
 // --- Quota ---
@@ -375,10 +447,10 @@ func (s *PGStore) SaveToolAudit(ctx context.Context, rec ToolAuditRecord) error 
 		at = time.Now()
 	}
 	return s.exec(ctx, `INSERT INTO next_tool_executions
-		(task_id,tool_name,source,target,risk,status,reason,evidence,arg_keys,exit_code,duration_ms,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		(task_id,tool_name,source,target,risk,status,reason,evidence,arg_keys,exit_code,duration_ms,created_at,raw_output)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 		rec.TaskID, rec.ToolName, rec.Source, rec.Target, rec.Risk, rec.Status, Redact(rec.Reason),
-		string(ev), string(keys), rec.ExitCode, rec.DurationMS, at)
+		string(ev), string(keys), rec.ExitCode, rec.DurationMS, at, rec.RawOutput)
 }
 
 // --- Task / Usage ---
@@ -427,9 +499,13 @@ func (s *PGStore) SaveUsage(r UsageRecord) error {
 		at = time.Now()
 	}
 	return s.exec(context.Background(), `INSERT INTO next_usage
-		(task_id,purpose,model,provider,input_tokens,output_tokens,cost,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		r.TaskID, r.Purpose, r.Model, r.Provider, r.Usage.InputTokens, r.Usage.OutputTokens, r.Cost, at)
+		(task_id,purpose,model,provider,gateway,agent,input_tokens,output_tokens,
+		 cached_tokens,cache_write_tokens,cost,duration_ms,retry_count,status,created_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		r.TaskID, r.Purpose, r.Model, r.Provider, r.Gateway, r.Agent,
+		r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedTokens,
+		r.Usage.CacheWriteTokens, r.Cost, r.Duration.Milliseconds(),
+		r.RetryCount, r.Status, at)
 }
 
 // SaveEvent 供 Coordinator.Sink 落库。
@@ -672,7 +748,117 @@ func (s *PGStore) ListIntranet(ctx context.Context, taskID string) (map[string]a
 	return map[string]any{"nodes": nodes, "edges": edges, "paths": paths}, rows.Err()
 }
 
+// --- LLM 配置 / 审批 / 共享上下文（0008） ---
+
+func (s *PGStore) LoadLLMConfig(ctx context.Context) (LLMConfig, bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT config FROM next_llm_config WHERE id=1`)
+	if err != nil {
+		return LLMConfig{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return LLMConfig{}, false, rows.Err()
+	}
+	var raw string
+	if err := rows.Scan(&raw); err != nil {
+		return LLMConfig{}, false, err
+	}
+	var cfg LLMConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return LLMConfig{}, false, err
+	}
+	return cfg, true, rows.Err()
+}
+
+func (s *PGStore) SaveLLMConfig(ctx context.Context, cfg LLMConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(cfg)
+	return s.exec(ctx, `INSERT INTO next_llm_config(id,config,updated_at)
+		VALUES(1,$1,now()) ON CONFLICT(id) DO UPDATE SET config=EXCLUDED.config, updated_at=now()`,
+		string(raw))
+}
+
+func (s *PGStore) SaveApproval(ctx context.Context, a *Approval) error {
+	var plan any
+	if a.Plan != nil {
+		raw, _ := json.Marshal(a.Plan)
+		plan = string(raw)
+	}
+	return s.exec(ctx, `INSERT INTO next_approvals
+		(id,task_id,plan_id,tool,target,risk,status,requested_by,decided_by,reason,plan,created_at,decided_at,args_hash,expires_at,consumed)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,
+		decided_by=EXCLUDED.decided_by, reason=EXCLUDED.reason,
+		plan=EXCLUDED.plan, decided_at=EXCLUDED.decided_at,
+		args_hash=EXCLUDED.args_hash, expires_at=EXCLUDED.expires_at, consumed=EXCLUDED.consumed`,
+		a.ID, a.TaskID, a.PlanID, a.Tool, a.Target, a.Risk, a.Status,
+		a.RequestedBy, a.DecidedBy, a.Reason, plan, a.CreatedAt, a.DecidedAt,
+		a.ArgsHash, a.ExpiresAt, a.Consumed)
+}
+
+func (s *PGStore) ListApprovals(ctx context.Context, taskID, status string) ([]Approval, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,task_id,plan_id,tool,target,risk,status,
+		requested_by,decided_by,reason,plan,created_at,decided_at,
+		COALESCE(args_hash,''),expires_at,COALESCE(consumed,false) FROM next_approvals
+		WHERE ($1='' OR task_id=$1) AND ($2='' OR status=$2) ORDER BY created_at`, taskID, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Approval
+	for rows.Next() {
+		var a Approval
+		var plan sql.NullString
+		if err := rows.Scan(&a.ID, &a.TaskID, &a.PlanID, &a.Tool, &a.Target, &a.Risk,
+			&a.Status, &a.RequestedBy, &a.DecidedBy, &a.Reason, &plan,
+			&a.CreatedAt, &a.DecidedAt, &a.ArgsHash, &a.ExpiresAt, &a.Consumed); err != nil {
+			return nil, err
+		}
+		if plan.Valid && plan.String != "" && plan.String != "null" {
+			var p PlanTask
+			if json.Unmarshal([]byte(plan.String), &p) == nil {
+				a.Plan = &p
+			}
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) SaveShared(ctx context.Context, sc *SharedContext) error {
+	raw, _ := json.Marshal(sc)
+	return s.exec(ctx, `INSERT INTO next_shared_context(task_id,context,updated_at)
+		VALUES($1,$2,now()) ON CONFLICT(task_id) DO UPDATE
+		SET context=EXCLUDED.context, updated_at=now()`, sc.TaskID, string(raw))
+}
+
+func (s *PGStore) LoadShared(ctx context.Context, taskID string) (*SharedContext, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT context FROM next_shared_context WHERE task_id=$1`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, fmt.Errorf("next: 共享上下文 %s 不存在", taskID)
+	}
+	var raw string
+	if err := rows.Scan(&raw); err != nil {
+		return nil, err
+	}
+	var sc SharedContext
+	if err := json.Unmarshal([]byte(raw), &sc); err != nil {
+		return nil, err
+	}
+	return &sc, rows.Err()
+}
+
 var (
+	_ LLMConfigStore = (*PGStore)(nil)
+	_ ApprovalStore  = (*PGStore)(nil)
+	_ SharedStore    = (*PGStore)(nil)
 	_ SurfaceStore   = (*PGStore)(nil)
 	_ AdvisorStore   = (*PGStore)(nil)
 	_ FollowupStore  = (*PGStore)(nil)

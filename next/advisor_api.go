@@ -11,6 +11,7 @@ import (
 type AdvisorAPI struct {
 	Advisor *Advisor
 	Tasks   *TaskManager
+	Coord   *Coordinator
 }
 
 type advisorRequest struct {
@@ -22,7 +23,7 @@ func (api *AdvisorAPI) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/next/advisor", api.advise)
 	mux.HandleFunc("GET /api/next/advisor/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentAdvisor)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": string(AgentAdvisor), "enabled": api.Advisor.IsEnabled()})
 	})
 	return mux
 }
@@ -42,13 +43,42 @@ func (api *AdvisorAPI) advise(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "任务未运行"})
 		return
 	}
-	res, err := api.Advisor.Advise(r.Context(), task, req.Input)
+	var res *AdviceResult
+	if api.Coord != nil {
+		input := map[string]any{"objective": req.Input.Objective, "project_id": req.Input.ProjectID}
+		if len(req.Input.Entries) > 0 {
+			input["entries"] = req.Input.Entries
+		}
+		if len(req.Input.Findings) > 0 {
+			input["findings"] = req.Input.Findings
+		}
+		if len(req.Input.History) > 0 {
+			input["history"] = req.Input.History
+		}
+		var events []AgentEvent
+		events, err = api.Coord.Dispatch(r.Context(), req.TaskID, AgentAdvisor, input)
+		if err == nil {
+			res = &AdviceResult{}
+			for _, ev := range events {
+				if rec, ok := ev.Payload["recommendation"].(Recommendation); ok {
+					res.Recommendations = append(res.Recommendations, rec)
+				}
+				if d, ok := ev.Payload["degraded"].(bool); ok {
+					res.Degraded = d
+				}
+			}
+		}
+	} else {
+		res, err = api.Advisor.Advise(r.Context(), task, req.Input)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		if isOutOfScope(err) {
 			status = http.StatusForbidden
 		} else if errors.Is(err, ErrQuotaExceeded) {
 			status = http.StatusTooManyRequests
+		} else if errors.Is(err, ErrSystemDisabled) {
+			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error(), "result": res})
 		return

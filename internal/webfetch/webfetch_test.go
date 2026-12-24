@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/artex/internal/toolguard"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -172,4 +173,53 @@ func TestSDKMetadataPreserved(t *testing.T) {
 	if local.Name() != base.Name() || local.Description() != base.Description() || !reflect.DeepEqual(local.InputSchema(), base.InputSchema()) {
 		t.Fatal("SDK tool contract changed")
 	}
+}
+
+// 第三轮 H2: WebFetch 接 LegacyGate，目标与每跳重定向复查。
+func TestWebFetchLegacyGate(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("final-page"))
+	}))
+	defer target.Close()
+	tool := New(actool.WebFetchConfig{})
+	// 门拒绝一切：请求不发出。
+	toolguard.SetGate(func(_ context.Context, kind, detail string) error {
+		if kind != "webfetch" {
+			t.Errorf("gate kind=%s", kind)
+		}
+		return fmt.Errorf("gate denied %s", detail)
+	})
+	defer toolguard.SetGate(nil)
+	result := callFetch(t, tool, target.URL+"/start", false)
+	if hits.Load() != 0 || !strings.Contains(resultText(result), "gate denied") {
+		t.Fatalf("门拒绝时不应发出请求: hits=%d result=%v", hits.Load(), result)
+	}
+	// 门只拒重定向目标：首跳放行、302 复查拒绝。
+	toolguard.SetGate(func(_ context.Context, _, detail string) error {
+		if strings.Contains(detail, "/final") {
+			return fmt.Errorf("redirect out of scope")
+		}
+		return nil
+	})
+	result = callFetch(t, tool, target.URL+"/start", false)
+	if !strings.Contains(resultText(result), "redirect out of scope") {
+		t.Fatalf("重定向应复查门: %v", result)
+	}
+	// 门放行：正常抓取。
+	toolguard.SetGate(func(context.Context, string, string) error { return nil })
+	result = callFetch(t, tool, target.URL+"/final", false)
+	if !strings.Contains(resultText(result), "final-page") {
+		t.Fatalf("门放行应正常抓取: %v", result)
+	}
+}
+
+func resultText(r actool.Result) string {
+	raw, _ := json.Marshal(r)
+	return string(raw)
 }
