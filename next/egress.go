@@ -88,8 +88,8 @@ type allowEntry struct {
 
 func parseAllowEntry(raw string) (allowEntry, error) {
 	s := strings.TrimSpace(strings.ToLower(raw))
-	if s == "" {
-		return allowEntry{}, errors.New("next: 白名单条目为空")
+	if s == "" || strings.ContainsAny(s, " \t") {
+		return allowEntry{}, errors.New("next: 白名单条目为空或含空白")
 	}
 	if i := strings.Index(s, "://"); i >= 0 { // 容忍误填 URL，只取 authority
 		u, err := url.Parse(s)
@@ -140,6 +140,7 @@ func (e allowEntry) matches(host string, port int) bool {
 // EgressProxy 白名单出口代理。经 NewEgressProxy 构造，Start 后监听。
 type EgressProxy struct {
 	cfg       EgressConfig
+	allowMu   sync.RWMutex // 任务目标运行时动态加入白名单（AddAllowHosts）
 	allow     []allowEntry
 	denyList  []allowEntry
 	upstream  *url.URL
@@ -325,6 +326,8 @@ func (p *EgressProxy) Allowed(host string, port int) bool {
 	if host == "" || port < 1 || port > 65535 {
 		return false
 	}
+	p.allowMu.RLock()
+	defer p.allowMu.RUnlock()
 	for _, e := range p.denyList {
 		if e.matches(host, port) {
 			return false
@@ -336,6 +339,51 @@ func (p *EgressProxy) Allowed(host string, port int) bool {
 		}
 	}
 	return false
+}
+
+// AddAllowHosts 运行时把任务目标加入白名单（任务创建/启动时自动授权，
+// 不必重启或手填 .env）。重复条目忽略；无效条目跳过并返回个数。
+func (p *EgressProxy) AddAllowHosts(hosts []string) int {
+	p.allowMu.Lock()
+	defer p.allowMu.Unlock()
+	added := 0
+	for _, raw := range hosts {
+		e, err := parseAllowEntry(raw)
+		if err != nil {
+			continue
+		}
+		dup := false
+		for _, old := range p.allow {
+			if old.host == e.host && old.port == e.port && old.anyPrt == e.anyPrt &&
+				(old.cidr == nil) == (e.cidr == nil) &&
+				(old.cidr == nil || old.cidr.String() == e.cidr.String()) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			p.allow = append(p.allow, e)
+			added++
+		}
+	}
+	return added
+}
+
+// AllowHostsSnapshot 当前白名单条目（日志/状态回显）。
+func (p *EgressProxy) AllowHostsSnapshot() []string {
+	p.allowMu.RLock()
+	defer p.allowMu.RUnlock()
+	out := make([]string, 0, len(p.allow))
+	for _, e := range p.allow {
+		if e.cidr != nil {
+			out = append(out, e.cidr.String())
+		} else if e.anyPrt {
+			out = append(out, e.host)
+		} else {
+			out = append(out, fmt.Sprintf("%s:%d", e.host, e.port))
+		}
+	}
+	return out
 }
 
 // waitRate 按 RequestsPerSec 预约起始槽位并等待（限速）。
@@ -729,6 +777,8 @@ func (p *EgressProxy) lookupIP(ctx context.Context, host string) ([]net.IP, erro
 // 条目不算）。第十三轮 M2：带端口条目只覆盖该实际端口
 // （10.0.0.1:8443 不证明 10.0.0.1:443 已授权）。
 func (p *EgressProxy) ipExplicitlyAllowed(ip net.IP, port int) bool {
+	p.allowMu.RLock()
+	defer p.allowMu.RUnlock()
 	for _, e := range p.allow {
 		if e.cidr != nil && e.cidr.Contains(ip) {
 			return true
@@ -742,6 +792,8 @@ func (p *EgressProxy) ipExplicitlyAllowed(ip net.IP, port int) bool {
 }
 
 func (p *EgressProxy) ipDenied(ip net.IP, port int) bool {
+	p.allowMu.RLock()
+	defer p.allowMu.RUnlock()
 	for _, e := range p.denyList {
 		if e.matches(ip.String(), port) {
 			return true

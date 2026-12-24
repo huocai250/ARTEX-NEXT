@@ -40,6 +40,17 @@ type nextSystem struct {
 	strategy  *next.StrategyAgent
 	autoMu    sync.Mutex
 	auto      map[int64]autoPipelineStatus
+	// 任务目标自动授权：Scope 缓存 + 已授权 egress 白名单（egress
+	// 后启动时并入，不必手填 .env）。
+	scopeMu        sync.Mutex
+	scopeCache     map[int64]cachedTaskScope
+	egressAllowMu  sync.Mutex
+	egressAllowAdd []string
+}
+
+type cachedTaskScope struct {
+	scope next.Scope
+	at    time.Time
 }
 
 // registerNextRoutes 构建 next 子系统并注册 /api/next/* 到主 mux。
@@ -307,6 +318,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		Approvals: approvals, Logger: logger,
 		Strict:    envOn(os.Getenv("ARTEX_NEXT_LEGACY_GATE_STRICT")),
 		Contained: s.legacyContained,
+		// 任务目标即授权范围：执行 ctx 带 TaskID 时自动解析该任务
+		// 目标为 Scope（并加入 egress 白名单），不必手填 .env。
+		ScopeResolver: s.taskGateScope,
 	}
 	toolguard.SetGate(func(ctx context.Context, kind, detail string) error {
 		if wd := toolguard.WorkDirFrom(ctx); wd != "" {
@@ -345,6 +359,11 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			} else {
 				deny = append(deny, base, "*."+base)
 			}
+		}
+		if s.nextSys != nil {
+			s.nextSys.egressAllowMu.Lock()
+			allow = append(allow, s.nextSys.egressAllowAdd...)
+			s.nextSys.egressAllowMu.Unlock()
 		}
 		listen := os.Getenv("ARTEX_NEXT_EGRESS_ADDR")
 		if listen == "" {
@@ -397,9 +416,20 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	}
 	// M4：自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
 	// 旧任务创建后自动进三大 AI 主闭环，仍受 Scope/审批门控。
-	if next.AutoPipelineEnabledFromEnv(os.Getenv) && s.m != nil {
-		s.m.SetOnTaskCreated(s.maybeAutoPipeline)
-		log.Printf("[next] 自动流水线已开启（默认开，旧任务创建后自动跑三大 AI 闭环）")
+	if s.m != nil {
+		autoPipeline := next.AutoPipelineEnabledFromEnv(os.Getenv)
+		s.m.SetOnTaskCreated(func(legacyID int64) {
+			// 设好目标直接能用：任务目标自动授权（Scope+egress），
+			// MCP browser 预初始化补齐工具缓存。
+			s.authorizeTaskScope(legacyID)
+			s.discoverEmptyMCPsOnStartup()
+			if autoPipeline {
+				s.maybeAutoPipeline(legacyID)
+			}
+		})
+		if autoPipeline {
+			log.Printf("[next] 自动流水线已开启（默认开，旧任务创建后自动跑三大 AI 闭环）")
+		}
 	}
 	logger.WithCategory(next.LogDeploy).Info(context.Background(),
 		"next subsystem wired", "egress", egressProxy != nil,

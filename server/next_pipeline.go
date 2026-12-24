@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/next"
 )
@@ -273,6 +274,124 @@ func mergeScope(dst *next.Scope, hosts, cidrs []string) {
 	}
 }
 
+// scopeForLegacyTaskFull 任务授权范围全口径：task_scope + 任务目标
+// 文本推导（目标无则描述+名称）+ env 声明合并。用户在「任务」里
+// 设好目标即自动授权，不必手填 .env 或去 NEXT 页填 Scope。
+func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, error) {
+	task, err := s.m.pg.GetTask(legacyID)
+	if err != nil {
+		return next.Scope{}, nil, fmt.Errorf("旧任务 %d 读取失败: %w", legacyID, err)
+	}
+	scope, err := s.scopeFromLegacyTask(legacyID)
+	if err != nil {
+		return next.Scope{}, nil, err
+	}
+	hosts, cidrs, targets := s.deriveTargetsFromText(task.Goal)
+	if len(targets) == 0 {
+		hosts, cidrs, targets = s.deriveTargetsFromText(task.Description + " " + task.Name)
+	}
+	mergeScope(&scope, hosts, cidrs)
+	env := next.ScopeFromEnv(nil)
+	mergeScope(&scope, env.Hosts, env.CIDRs)
+	for _, d := range env.Domains {
+		found := false
+		for _, old := range scope.Domains {
+			if strings.EqualFold(old, d) {
+				found = true
+			}
+		}
+		if !found {
+			scope.Domains = append(scope.Domains, d)
+		}
+	}
+	scope.ExcludedHosts = append(scope.ExcludedHosts, env.ExcludedHosts...)
+	scope.ExcludedDomains = append(scope.ExcludedDomains, env.ExcludedDomains...)
+	scope.ExcludedCIDRs = append(scope.ExcludedCIDRs, env.ExcludedCIDRs...)
+	if scope.Subject == "" {
+		scope.Subject = env.Subject
+	}
+	if scope.Record == "" {
+		scope.Record = env.Record
+	}
+	return scope, targets, nil
+}
+
+// egressAllowEntries Scope -> egress 白名单条目（域名含基域+子域，
+// 通配只含真子域，与 startEgress 初始口径一致）。
+func egressAllowEntries(scope next.Scope) []string {
+	allow := append(append([]string{}, scope.Hosts...), scope.CIDRs...)
+	for _, d := range scope.Domains {
+		base, wild := next.DomainEntryParts(d)
+		if wild {
+			allow = append(allow, "*."+base)
+		} else {
+			allow = append(allow, base, "*."+base)
+		}
+	}
+	return allow
+}
+
+// authorizeTaskScope 任务创建/启动时自动授权：目标加入 egress 白名单
+// （运行中动态加入；egress 未启动时先记账，启动时并入）。
+func (s *Server) authorizeTaskScope(legacyID int64) next.Scope {
+	if s.m == nil || s.m.pg == nil {
+		return next.Scope{}
+	}
+	scope, targets, err := s.scopeForLegacyTaskFull(legacyID)
+	if err != nil || scope.Empty() {
+		return scope
+	}
+	entries := egressAllowEntries(scope)
+	if s.nextSys != nil {
+		s.nextSys.egressAllowMu.Lock()
+		seen := map[string]bool{}
+		for _, e := range s.nextSys.egressAllowAdd {
+			seen[e] = true
+		}
+		for _, e := range entries {
+			if !seen[e] {
+				s.nextSys.egressAllowAdd = append(s.nextSys.egressAllowAdd, e)
+			}
+		}
+		eg := s.nextSys.egress
+		s.nextSys.egressAllowMu.Unlock()
+		if eg != nil {
+			if n := eg.AddAllowHosts(entries); n > 0 {
+				log.Printf("[next] 任务 %d 目标已自动授权启用（egress 白名单 +%d，目标 %v）", legacyID, n, targets)
+			}
+		}
+	}
+	return scope
+}
+
+// taskGateScope LegacyGate 动态 Scope：执行 ctx 带 TaskID 时用该任务
+// 目标自动授权（15 秒缓存，目标改动很快生效）；无任务（启动预初始化/
+// 对话）返回 false 走全局 Scope，不报错。
+func (s *Server) taskGateScope(ctx context.Context) (next.Scope, bool) {
+	legacyID := agent.RunInfoFrom(ctx).TaskID
+	if legacyID <= 0 || s.m == nil || s.m.pg == nil {
+		return next.Scope{}, false
+	}
+	if s.nextSys != nil {
+		s.nextSys.scopeMu.Lock()
+		if c, ok := s.nextSys.scopeCache[legacyID]; ok && time.Since(c.at) < 15*time.Second {
+			s.nextSys.scopeMu.Unlock()
+			return c.scope, !c.scope.Empty()
+		}
+		s.nextSys.scopeMu.Unlock()
+	}
+	scope := s.authorizeTaskScope(legacyID)
+	if s.nextSys != nil {
+		s.nextSys.scopeMu.Lock()
+		if s.nextSys.scopeCache == nil {
+			s.nextSys.scopeCache = map[int64]cachedTaskScope{}
+		}
+		s.nextSys.scopeCache[legacyID] = cachedTaskScope{scope: scope, at: time.Now()}
+		s.nextSys.scopeMu.Unlock()
+	}
+	return scope, !scope.Empty()
+}
+
 // runLegacyPipeline 旧任务进三大 AI 主闭环（同步执行，调用方控超时）。
 func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.PipelineResult, error) {
 	ns := s.nextSys
@@ -283,21 +402,13 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	if err != nil {
 		return nil, fmt.Errorf("旧任务 %d 读取失败: %w", legacyID, err)
 	}
-	scope, err := s.scopeFromLegacyTask(legacyID)
+	// 自动配置：Scope 从任务目标推导并自动授权 egress，
+	// 用户不需要去 NEXT 页手填。
+	scope, targets, err := s.scopeForLegacyTaskFull(legacyID)
 	if err != nil {
 		return nil, err
 	}
-	// 自动配置：Scope 从任务目标推导（目标无目标时退描述+名称），
-	// 与 task_scope 合并；用户不需要去 NEXT 页手填。
-	hosts, cidrs, targets := s.deriveTargetsFromText(task.Goal)
-	if len(targets) == 0 {
-		hosts, cidrs, targets = s.deriveTargetsFromText(task.Description + " " + task.Name)
-	}
-	mergeScope(&scope, hosts, cidrs)
-	if scope.Empty() {
-		// 回退全局 Scope（env 声明）；两者皆空明确报错不假装跑。
-		scope = next.ScopeFromEnv(nil)
-	}
+	s.authorizeTaskScope(legacyID)
 	title0 := task.Name
 	if title0 == "" {
 		title0 = task.Description

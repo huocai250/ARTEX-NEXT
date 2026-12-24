@@ -194,6 +194,8 @@ func (p *EgressProxy) domainExplicitlyAllowed(host string, port int) bool {
 	if net.ParseIP(host) != nil {
 		return false
 	}
+	p.allowMu.RLock()
+	defer p.allowMu.RUnlock()
 	for _, e := range p.allow {
 		if e.cidr != nil || net.ParseIP(e.host) != nil {
 			continue

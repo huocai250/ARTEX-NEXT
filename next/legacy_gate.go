@@ -702,7 +702,15 @@ func (g *LegacyGate) scopeFor(ctx context.Context) Scope {
 	return g.Scope
 }
 
+// mcpProxyArgPat MCP browser 的捕获/出口代理参数：本地基础设施地址，
+// 不是测试目标。启动预初始化（tools/list）时无任务 Scope 也不应因此
+// 被拒；真正导航目标由 egress 白名单（任务目标自动加入）+ 任务 Scope 管。
+var mcpProxyArgPat = regexp.MustCompile(`--proxy-server(?:=|\s+)\S+`)
+
 func (g *LegacyGate) Check(ctx context.Context, kind, detail string) error {
+	if kind == "mcp" {
+		detail = mcpProxyArgPat.ReplaceAllString(detail, "--proxy-server <infra>")
+	}
 	scope := g.scopeFor(ctx)
 	if EmergencyStopStatus("global") || scope.EmergencyStopped() {
 		return fmt.Errorf("%w: %s", ErrEmergencyStop, kind)
