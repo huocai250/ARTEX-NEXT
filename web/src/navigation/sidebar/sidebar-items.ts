@@ -85,7 +85,7 @@ export const sidebarItems: NavGroup[] = [
   },
   {
     id: 3,
-    label: "ARTEX NEXT",
+    label: "ARTEX-NEXT",
     items: [
       { id: "next-ai", title: "AI 控制中心", url: "/next/ai", icon: Brain },
       { id: "next-attack-surface", title: "自动攻击面", url: "/next/attack-surface", icon: Target },
