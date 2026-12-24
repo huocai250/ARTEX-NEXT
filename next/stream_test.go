@@ -113,7 +113,7 @@ func TestStreamOpenAIToolCalls(t *testing.T) {
 
 func TestStreamAnthropicToolUse(t *testing.T) {
 	srv := sseServer(t, func(r *http.Request, body string) {
-		if r.URL.Path != "/messages" || r.Header.Get("anthropic-version") == "" {
+		if r.URL.Path != "/v1/messages" || r.Header.Get("anthropic-version") == "" {
 			t.Errorf("路径/版本头错误: %s", r.URL.Path)
 		}
 		for _, want := range []string{`"stream":true`, `"input_schema"`, `"type":"tool_use"`,
@@ -160,7 +160,7 @@ func TestStreamAnthropicToolUse(t *testing.T) {
 
 func TestStreamGeminiFunctionCall(t *testing.T) {
 	srv := sseServer(t, func(r *http.Request, body string) {
-		if r.URL.Path != "/models/gem-x:streamGenerateContent" || r.URL.Query().Get("alt") != "sse" {
+		if r.URL.Path != "/v1beta/models/gem-x:streamGenerateContent" || r.URL.Query().Get("alt") != "sse" {
 			t.Errorf("流式 URL 错误: %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		for _, want := range []string{`"functionDeclarations"`, `"functionCall"`,

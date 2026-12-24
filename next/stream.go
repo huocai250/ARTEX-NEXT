@@ -91,6 +91,67 @@ func normalizeArgs(s string) json.RawMessage {
 	return raw
 }
 
+// normalizeProviderBasePath 把 BaseURL/APIPath 归一到与系统「模型接入」
+// 相同的约定，避免镜像过来的配置在管理中心连接测试 404：
+//   - 完整端点 URL 容忍：BaseURL 已含 /chat/completions、/responses、
+//     /v1/messages、/models/{model}:generateContent 时剥掉再拼，不重复；
+//   - anthropic：BaseURL 不以 /v1 结尾时默认路径 /v1/messages（如
+//     https://api.deepseek.com/anthropic → /anthropic/v1/messages，
+//     与旧系统 norma 拼法一致），以 /v1 结尾时 /messages；
+//   - gemini：剥 /models 后缀，无版本段时补 /v1beta（同旧系统）；
+//   - openai：默认 /chat/completions。
+func normalizeProviderBasePath(kind, base, path string) (string, string) {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	path = strings.TrimSpace(path)
+	if path != "" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if path != "" && strings.HasSuffix(base, path) {
+		base = strings.TrimRight(strings.TrimSuffix(base, path), "/")
+	}
+	strip := func(suffixes ...string) {
+		for _, s := range suffixes {
+			if strings.HasSuffix(base, s) {
+				base = strings.TrimRight(strings.TrimSuffix(base, s), "/")
+				return
+			}
+		}
+	}
+	switch kind {
+	case "anthropic":
+		if path == "" {
+			strip("/v1/messages", "/messages")
+			if strings.HasSuffix(base, "/v1") {
+				path = "/messages"
+			} else {
+				path = "/v1/messages"
+			}
+		}
+	case "gemini":
+		if idx := strings.Index(base, "/models/"); idx >= 0 {
+			base = strings.TrimRight(base[:idx], "/")
+		}
+		strip("/models")
+		if path == "" {
+			seg := base
+			if i := strings.LastIndexByte(base, '/'); i >= 0 {
+				seg = base[i+1:]
+			}
+			switch strings.ToLower(seg) {
+			case "v1", "v1beta", "v1alpha", "v1beta1":
+			default:
+				base += "/v1beta"
+			}
+		}
+	default: // openai
+		if path == "" {
+			strip("/chat/completions", "/responses")
+			path = "/chat/completions"
+		}
+	}
+	return base, path
+}
+
 // wireRequest 构造某协议的 URL、请求头与请求体。密钥只进请求头，永不进 body/日志。
 // API 路径与自定义请求头按 V4.0 8.1/8.4 可配置，默认值见 ProviderConfig。
 func (a *HTTPAdapter) wireRequest(req Request, stream bool) (string, map[string]string, map[string]any) {
@@ -110,11 +171,7 @@ func (a *HTTPAdapter) wireRequest(req Request, stream bool) (string, map[string]
 		}
 		headers[defHeader] = defPrefix + key
 	}
-	base := strings.TrimRight(a.cfg.BaseURL, "/")
-	path := a.cfg.APIPath
-	if path != "" && !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	base, path := normalizeProviderBasePath(a.cfg.Kind, a.cfg.BaseURL, a.cfg.APIPath)
 	switch a.cfg.Kind {
 	case "gemini":
 		applyAuth("x-goog-api-key", "")

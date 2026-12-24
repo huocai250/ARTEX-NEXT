@@ -88,26 +88,18 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 
 	// 2) API 路径：按协议默认/自定义路径构造完整 URL 展示校验。
 	start = time.Now()
-	apiPath := p.APIPath
-	if apiPath == "" {
-		switch p.Kind {
-		case "anthropic":
-			apiPath = "/messages"
-		case "gemini":
-			apiPath = "/models/{model}:generateContent"
-		default:
-			apiPath = "/chat/completions"
-		}
+	normBase, apiPath := normalizeProviderBasePath(p.Kind, p.BaseURL, p.APIPath)
+	if p.Kind == "gemini" && apiPath == "" {
+		apiPath = "/models/{model}:generateContent"
 	}
-	add("api_path", p.BaseURL != "" || true, false,
-		strings.TrimSuffix(p.BaseURL, "/")+apiPath, start)
+	add("api_path", p.BaseURL != "" || true, false, normBase+apiPath, start)
 
 	// 3+4) 认证与模型存在：OpenAI 兼容走 GET /models；其它协议
 	// 以文本请求结果判定认证，模型存在标记跳过并说明。
 	start = time.Now()
 	authChecked := false
 	if p.Kind == "openai" && p.BaseURL != "" {
-		modelsURL := strings.TrimSuffix(p.BaseURL, "/") + "/models"
+		modelsURL := normBase + "/models"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
 		if err == nil {
 			if p.APIKeyEnv != "" {

@@ -424,7 +424,11 @@ func (a *mappedAdapter) newHTTPRequest(ctx context.Context, req Request, stream 
 		path = "/" + path
 	}
 	path = strings.ReplaceAll(path, "{model}", req.Model)
-	u := strings.TrimRight(a.cfg.BaseURL, "/") + path
+	base := strings.TrimRight(strings.TrimSpace(a.cfg.BaseURL), "/")
+	if strings.HasSuffix(base, path) { // 完整端点 URL 容忍，不重复拼
+		base = strings.TrimRight(strings.TrimSuffix(base, path), "/")
+	}
+	u := base + path
 	if len(a.mapping.Query) > 0 {
 		sep := "?"
 		if strings.Contains(u, "?") {

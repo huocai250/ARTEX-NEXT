@@ -103,7 +103,7 @@ type ProviderConfig struct {
 	APIKeyEnv string // 环境变量名；为空表示无鉴权（本地网关）
 	Timeout   time.Duration
 	// APIPath 自定义 API 路径，空用协议默认值（openai /chat/completions、
-	// anthropic /messages、gemini /models/{model}:generateContent，
+	// anthropic /v1/messages（BaseURL 以 /v1 结尾时 /messages）、gemini /models/{model}:generateContent，
 	// gemini 路径中可用 {model} 占位）。
 	APIPath string
 	// CustomHeaders 自定义请求头（含自定义认证头）。协议鉴权头在密钥
