@@ -122,6 +122,33 @@ type AnnualTrafficStats struct {
 	TotalRecords  int64 `json:"total_records"`
 }
 
+// AnnualNextStats contains count-only ARTEX-NEXT three-AI dispatch metrics
+// (自动攻击面 / 自动参谋 / 自动续跳 plus intranet, tool executions, approvals, usage).
+// Tables are optional: a database without NEXT migrations reports Available=false.
+type AnnualNextStats struct {
+	Available        bool               `json:"available"`
+	TasksTotal       int64              `json:"tasks_total"`
+	TasksRunning     int64              `json:"tasks_running"`
+	SurfaceEntries   int64              `json:"surface_entries"`
+	SurfaceHigh      int64              `json:"surface_high"`
+	AdvisorRecords   int64              `json:"advisor_records"`
+	AdvisorApproval  int64              `json:"advisor_requires_approval"`
+	FollowupChain    int64              `json:"followup_chain"`
+	FollowupMaxDepth int64              `json:"followup_max_depth"`
+	IntranetNodes    int64              `json:"intranet_nodes"`
+	IntranetPaths    int64              `json:"intranet_paths"`
+	CredExposures    int64              `json:"cred_exposures"`
+	ToolExecutions   int64              `json:"tool_executions"`
+	ToolExecOK       int64              `json:"tool_exec_ok"`
+	ApprovalsTotal   int64              `json:"approvals_total"`
+	ApprovalsPassed  int64              `json:"approvals_passed"`
+	UsageCalls       int64              `json:"usage_calls"`
+	UsageTokens      int64              `json:"usage_tokens"`
+	UsageCost        float64            `json:"usage_cost"`
+	AgentEvents      int64              `json:"agent_events"`
+	ByAgent          []AnnualNamedCount `json:"by_agent"`
+}
+
 // AnnualRhythmStats contains yearly cadence, streak, monthly, hourly, and heatmap data.
 type AnnualRhythmStats struct {
 	ActiveDays        int               `json:"active_days"`
@@ -156,6 +183,7 @@ type AnnualReport struct {
 	Conversations AnnualConversationsStats `json:"conversations"`
 	Arsenal       AnnualArsenalStats       `json:"arsenal"`
 	Traffic       AnnualTrafficStats       `json:"traffic"`
+	Next          AnnualNextStats          `json:"next"`
 	Rhythm        AnnualRhythmStats        `json:"rhythm"`
 }
 
@@ -214,6 +242,7 @@ func (d *DB) BuildAnnualReport(ctx context.Context, year int, now time.Time, loc
 			TopSkills: []AnnualNamedCount{},
 			TopModels: []AnnualModelUsage{},
 		},
+		Next: AnnualNextStats{ByAgent: []AnnualNamedCount{}},
 		Rhythm: AnnualRhythmStats{
 			BestWeekday:  -1,
 			PeakHour:     -1,
@@ -241,13 +270,15 @@ func (d *DB) BuildAnnualReport(ctx context.Context, year int, now time.Time, loc
 	if err := d.queryAnnualRhythm(ctx, start, end, tzInterval, &rep.Rhythm); err != nil {
 		return nil, fmt.Errorf("annual rhythm: %w", err)
 	}
+	// NEXT three-AI stats are best-effort: missing tables must not break the report.
+	_ = d.queryAnnualNext(ctx, start, end, &rep.Next)
 
 	if val, ok, err := d.GetSetting(AnnualReportSeenSettingKey(year)); err == nil && ok {
 		v := strings.TrimSpace(strings.ToLower(val))
 		rep.Seen = v == "1" || v == "true" || v == "yes"
 	}
 
-	rep.HasData = rep.Findings.Total > 0 || rep.Tasks.Total > 0 || rep.Conversations.Total > 0
+	rep.HasData = rep.Findings.Total > 0 || rep.Tasks.Total > 0 || rep.Conversations.Total > 0 || rep.Next.TasksTotal > 0
 	rep.PersonaCode, rep.RankTier = ComputeAnnualPersonaAndRank(rep)
 	return rep, nil
 }
@@ -755,6 +786,7 @@ func ComputeAnnualPersonaAndRank(rep *AnnualReport) (personaCode string, rankTie
 
 	hours := rep.Tasks.ActiveRunSeconds / 3600
 	score := rep.Findings.Total*10 +
+		rep.Next.SurfaceEntries*3 + rep.Next.AdvisorRecords*3 + rep.Next.FollowupChain*4 + rep.Next.TasksTotal*4 +
 		(rep.Findings.Critical+rep.Findings.High)*15 +
 		rep.Tasks.Total*4 +
 		rep.Conversations.Total*2 +
@@ -793,6 +825,91 @@ func ComputeAnnualPersonaAndRank(rep *AnnualReport) (personaCode string, rankTie
 		personaCode = "steady_operator"
 	}
 	return personaCode, rankTier
+}
+
+
+// tableExists reports whether a (possibly absent) NEXT table is present.
+func (d *DB) annualTableExists(ctx context.Context, name string) bool {
+	var reg sql.NullString
+	if err := d.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, name).Scan(&reg); err != nil {
+		return false
+	}
+	return reg.Valid && reg.String != ""
+}
+
+// annualCount runs a single-count query, returning 0 on any error (best-effort).
+func (d *DB) annualCount(ctx context.Context, query string, args ...any) int64 {
+	var n int64
+	if err := d.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return 0
+	}
+	return n
+}
+
+// queryAnnualNext aggregates ARTEX-NEXT three-AI dispatch counts for the year.
+// Every table is probed first so pre-NEXT databases degrade to Available=false.
+func (d *DB) queryAnnualNext(ctx context.Context, start, end time.Time, out *AnnualNextStats) error {
+	if !d.annualTableExists(ctx, "next_tasks") {
+		return nil
+	}
+	out.Available = true
+	out.TasksTotal = d.annualCount(ctx, `SELECT COUNT(*) FROM next_tasks WHERE created_at >= $1 AND created_at < $2`, start, end)
+	out.TasksRunning = d.annualCount(ctx, `SELECT COUNT(*) FROM next_tasks WHERE created_at >= $1 AND created_at < $2 AND state = 'running'`, start, end)
+	if d.annualTableExists(ctx, "next_surface_entries") {
+		out.SurfaceEntries = d.annualCount(ctx, `SELECT COUNT(*) FROM next_surface_entries WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.SurfaceHigh = d.annualCount(ctx, `SELECT COUNT(*) FROM next_surface_entries WHERE created_at >= $1 AND created_at < $2 AND LOWER(severity) IN ('critical','high')`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_advisor_records") {
+		out.AdvisorRecords = d.annualCount(ctx, `SELECT COUNT(*) FROM next_advisor_records WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.AdvisorApproval = d.annualCount(ctx, `SELECT COUNT(*) FROM next_advisor_records WHERE created_at >= $1 AND created_at < $2 AND requires_approval = true`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_followup_chain") {
+		out.FollowupChain = d.annualCount(ctx, `SELECT COUNT(*) FROM next_followup_chain WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.FollowupMaxDepth = d.annualCount(ctx, `SELECT COALESCE(MAX(depth),0) FROM next_followup_chain WHERE created_at >= $1 AND created_at < $2`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_intranet_nodes") {
+		out.IntranetNodes = d.annualCount(ctx, `SELECT COUNT(*) FROM next_intranet_nodes WHERE updated_at >= $1 AND updated_at < $2`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_intranet_paths") {
+		out.IntranetPaths = d.annualCount(ctx, `SELECT COUNT(*) FROM next_intranet_paths WHERE created_at >= $1 AND created_at < $2`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_cred_exposures") {
+		out.CredExposures = d.annualCount(ctx, `SELECT COUNT(*) FROM next_cred_exposures WHERE created_at >= $1 AND created_at < $2`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_tool_executions") {
+		out.ToolExecutions = d.annualCount(ctx, `SELECT COUNT(*) FROM next_tool_executions WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.ToolExecOK = d.annualCount(ctx, `SELECT COUNT(*) FROM next_tool_executions WHERE created_at >= $1 AND created_at < $2 AND status = 'ok'`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_approvals") {
+		out.ApprovalsTotal = d.annualCount(ctx, `SELECT COUNT(*) FROM next_approvals WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.ApprovalsPassed = d.annualCount(ctx, `SELECT COUNT(*) FROM next_approvals WHERE created_at >= $1 AND created_at < $2 AND status IN ('approved','executed')`, start, end)
+	}
+	if d.annualTableExists(ctx, "next_usage") {
+		out.UsageCalls = d.annualCount(ctx, `SELECT COUNT(*) FROM next_usage WHERE created_at >= $1 AND created_at < $2`, start, end)
+		out.UsageTokens = d.annualCount(ctx, `SELECT COALESCE(SUM(GREATEST(input_tokens,0)+GREATEST(output_tokens,0)),0) FROM next_usage WHERE created_at >= $1 AND created_at < $2`, start, end)
+		var cost float64
+		if err := d.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost),0) FROM next_usage WHERE created_at >= $1 AND created_at < $2`, start, end).Scan(&cost); err == nil {
+			out.UsageCost = math.Round(cost*10000) / 10000
+		}
+	}
+	if d.annualTableExists(ctx, "next_agent_events") {
+		out.AgentEvents = d.annualCount(ctx, `SELECT COUNT(*) FROM next_agent_events WHERE created_at >= $1 AND created_at < $2`, start, end)
+		rows, err := d.QueryContext(ctx, `
+SELECT COALESCE(NULLIF(BTRIM(kind), ''), 'unknown') AS k, COUNT(*) AS cnt
+FROM next_agent_events
+WHERE created_at >= $1 AND created_at < $2
+GROUP BY k ORDER BY cnt DESC, k ASC LIMIT 6`, start, end)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var item AnnualNamedCount
+				if err := rows.Scan(&item.Name, &item.Count); err == nil {
+					out.ByAgent = append(out.ByAgent, item)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func makeEmptyMonthly() []AnnualMonthStat {

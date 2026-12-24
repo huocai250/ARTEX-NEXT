@@ -2345,6 +2345,30 @@ export interface AnnualRhythmStats {
   daily_heatmap: AnnualDailyStat[];
 }
 
+export interface AnnualNextStats {
+  available: boolean;
+  tasks_total: number;
+  tasks_running: number;
+  surface_entries: number;
+  surface_high: number;
+  advisor_records: number;
+  advisor_requires_approval: number;
+  followup_chain: number;
+  followup_max_depth: number;
+  intranet_nodes: number;
+  intranet_paths: number;
+  cred_exposures: number;
+  tool_executions: number;
+  tool_exec_ok: number;
+  approvals_total: number;
+  approvals_passed: number;
+  usage_calls: number;
+  usage_tokens: number;
+  usage_cost: number;
+  agent_events: number;
+  by_agent: AnnualNamedCount[];
+}
+
 export interface AnnualReport {
   year: number;
   generated_at: string;
@@ -2361,5 +2385,6 @@ export interface AnnualReport {
   conversations: AnnualConversationsStats;
   arsenal: AnnualArsenalStats;
   traffic: AnnualTrafficStats;
+  next?: AnnualNextStats;
   rhythm: AnnualRhythmStats;
 }

@@ -370,7 +370,7 @@ export function renderAnnualShareCardDataURL(report: AnnualReport, opts: RenderA
 
     ctx.fillStyle = skin === "terminal" ? "#6EE7B7" : "#A1A1AA";
     ctx.font = `700 20px ${fontSans}`;
-    ctx.fillText(`@ARTEX · ${personaLabel}`, 44, 362);
+    ctx.fillText(`@ARTEX-NEXT · ${personaLabel}`, 44, 362);
 
     // Mini 26x7 yearly heatmap
     const heatLevels = buildHeatmapLevels(report, 26, 7);
@@ -382,7 +382,7 @@ export function renderAnnualShareCardDataURL(report: AnnualReport, opts: RenderA
     ctx.fill();
     ctx.fillStyle = skin === "terminal" ? "#86EFAC" : "#E4E4E7";
     ctx.font = `700 16px ${fontMono}`;
-    ctx.fillText(`ARTEX ${report.year} WRAPPED`, 68, 607);
+    ctx.fillText(`ARTEX-NEXT ${report.year} WRAPPED`, 68, 607);
 
     ctx.fillStyle = "#71717A";
     ctx.font = `600 12px ${fontMono}`;
@@ -627,7 +627,7 @@ export function renderAnnualShareCardDataURL(report: AnnualReport, opts: RenderA
     // Footer
     ctx.fillStyle = skin === "terminal" ? "#86EFAC" : "#E4E4E7";
     ctx.font = `700 18px ${fontMono}`;
-    ctx.fillText(`ARTEX ${report.year} WRAPPED`, 54, 1312);
+    ctx.fillText(`ARTEX-NEXT ${report.year} WRAPPED`, 54, 1312);
     ctx.fillStyle = "#71717A";
     ctx.font = `600 15px ${fontMono}`;
     const priv = "COUNT-ONLY · ZERO SENSITIVE DATA";
@@ -656,7 +656,7 @@ export function buildAnnualMarkdownSummary(
 
   if (isEn) {
     const lines = [
-      `# ARTEX ${report.year} Annual Wrapped`,
+      `# ARTEX-NEXT ${report.year} Annual Wrapped`,
       "",
       `> Count-only summary (zero domains, IPs, companies, task names, or finding titles)`,
       "",
@@ -670,6 +670,11 @@ export function buildAnnualMarkdownSummary(
       `- **Conversations**: ${report.conversations.total} chats, ${formatCompactNumber(report.conversations.turns)} turns, ${report.conversations.side_questions} follow-ups`,
       `- **AI Arsenal**: ${formatCompactNumber(report.arsenal.tool_calls_total)} tool calls, ${formatCompactNumber(report.arsenal.skill_calls_total)} skill triggers, ${formatCompactNumber(report.arsenal.total_tokens)} LLM tokens (${report.arsenal.cache_hit_rate}% cache hit)`,
     ];
+    if (report.next?.available) {
+      lines.push(
+        `- **ARTEX-NEXT Three-AI Dispatch**: ${report.next.tasks_total} NEXT tasks, ${formatCompactNumber(report.next.surface_entries)} attack-surface entries (${report.next.surface_high} critical/high), ${formatCompactNumber(report.next.advisor_records)} advisor suggestions, ${formatCompactNumber(report.next.followup_chain)} follow-up hops (max depth ${report.next.followup_max_depth}), ${formatCompactNumber(report.next.tool_executions)} tool runs, ${formatCompactNumber(report.next.usage_tokens)} NEXT tokens`,
+      );
+    }
     if (report.traffic.available) {
       lines.push(
         `- **Captured Traffic**: ${formatCompactNumber(report.traffic.total_records)} records (${formatCompactNumber(report.traffic.http_exchanges)} HTTP / ${formatCompactNumber(report.traffic.net_flows)} flows / ${formatCompactNumber(report.traffic.dns_queries)} DNS)`,
@@ -682,7 +687,7 @@ export function buildAnnualMarkdownSummary(
   }
 
   const lines = [
-    `# ARTEX ${report.year} 年度总结报告`,
+    `# ARTEX-NEXT ${report.year} 年度总结报告`,
     "",
     `> 纯计数摘要（不含任何域名、IP、企业名、任务名或漏洞标题）`,
     "",
@@ -696,6 +701,11 @@ export function buildAnnualMarkdownSummary(
     `- **对话协作**：${report.conversations.total} 次对话，${formatCompactNumber(report.conversations.turns)} 轮交互，${report.conversations.side_questions} 次追问`,
     `- **AI 军火库**：工具调用 ${formatCompactNumber(report.arsenal.tool_calls_total)} 次，Skill 触发 ${formatCompactNumber(report.arsenal.skill_calls_total)} 次，LLM 消耗 ${formatCompactNumber(report.arsenal.total_tokens)} Tokens（缓存命中率 ${report.arsenal.cache_hit_rate}%）`,
   ];
+  if (report.next?.available) {
+    lines.push(
+      `- **ARTEX-NEXT 三大 AI 下发**：NEXT 任务 ${report.next.tasks_total} 个，自动攻击面条目 ${formatCompactNumber(report.next.surface_entries)} 条（高危/严重 ${report.next.surface_high}），自动参谋建议 ${formatCompactNumber(report.next.advisor_records)} 条，自动续跳 ${formatCompactNumber(report.next.followup_chain)} 跳（最大深度 ${report.next.followup_max_depth}），工具执行 ${formatCompactNumber(report.next.tool_executions)} 次，NEXT Token ${formatCompactNumber(report.next.usage_tokens)}`,
+    );
+  }
   if (report.traffic.available) {
     lines.push(
       `- **捕获流量记录**：${formatCompactNumber(report.traffic.total_records)} 条（HTTP ${formatCompactNumber(report.traffic.http_exchanges)} / 非 HTTP 流 ${formatCompactNumber(report.traffic.net_flows)} / DNS ${formatCompactNumber(report.traffic.dns_queries)}）`,

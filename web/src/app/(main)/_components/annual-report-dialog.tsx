@@ -49,6 +49,7 @@ const SCREENS = [
   { id: "month", theme: "bg-[#C5A3FF] text-[#0B0B0C]", dark: false },
   { id: "explore", theme: "bg-[#FF5514] text-[#0B0B0C]", dark: false },
   { id: "arsenal", theme: "bg-[#1E3BFF] text-white", dark: true },
+  { id: "next", theme: "bg-gradient-to-br from-[#0C0C0E] via-[#101828] to-[#1E3BFF] text-white", dark: true },
   { id: "rank", theme: "bg-[#0C0C0E] text-white", dark: true },
   { id: "share", theme: "bg-[#0C0C0E] text-white", dark: true },
 ] as const;
@@ -253,14 +254,14 @@ export function AnnualReportDialog() {
         rankLabel,
         logoImg,
       });
-    downloadDataURL(url, `artex-${report.year}-wrapped-${skin}-${ratio}.png`);
+    downloadDataURL(url, `artex-next-${report.year}-wrapped-${skin}-${ratio}.png`);
     toast.success(liveT("annual.share.savedPng"));
   };
 
   const handleDownloadMd = () => {
     if (!report) return;
     const md = buildAnnualMarkdownSummary(report, { isEn, personaLabel, rankLabel });
-    downloadTextFile(md, `artex-${report.year}-annual-report.md`);
+    downloadTextFile(md, `artex-next-${report.year}-annual-report.md`);
     toast.success(liveT("annual.share.savedMd"));
   };
 
@@ -323,7 +324,7 @@ export function AnnualReportDialog() {
           {/* Top Story Progress + Meta Header */}
           <div className="space-y-3">
             {report?.has_data ? (
-              <div className="grid grid-cols-8 gap-1.5">
+              <div className="grid grid-cols-9 gap-1.5">
                 {SCREENS.map((s, idx) => (
                   <button
                     key={s.id}
@@ -422,7 +423,7 @@ export function AnnualReportDialog() {
                 return (
                   <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
                     {/* biome-ignore lint/performance/noImgElement: static export brand svg */}
-                    <img src="/logo.svg" alt="ARTEX" className="size-16 rounded-2xl bg-white p-1 shadow-lg" />
+                    <img src="/logo.svg" alt="ARTEX-NEXT" className="size-16 rounded-2xl bg-white p-1 shadow-lg" />
                     <h3 className="font-bold text-white text-xl">
                       {liveT("annual.emptyTitle", { year: report?.year ?? ANNUAL_REPORT_YEAR })}
                     </h3>
@@ -437,7 +438,7 @@ export function AnnualReportDialog() {
                       <div className="space-y-4">
                         <div className="flex items-center gap-3">
                           {/* biome-ignore lint/performance/noImgElement: static export brand svg */}
-                          <img src="/logo.svg" alt="ARTEX" className="size-14 rounded-2xl bg-white shadow-md" />
+                          <img src="/logo.svg" alt="ARTEX-NEXT" className="size-14 rounded-2xl bg-white shadow-md" />
                           <span className="inline-flex items-center rounded-full bg-white px-3 py-1 font-extrabold text-[#0B0B0C] text-xs">
                             {liveT("annual.cover.activeDays", { count: report.rhythm.active_days })}
                           </span>
@@ -825,6 +826,68 @@ export function AnnualReportDialog() {
                       </div>
                     </div>
                   );
+                case "next": {
+                  const nx = report.next;
+                  const tiles: Array<[string, string]> = nx?.available
+                    ? [
+                        [liveT("annual.next.surface"), formatCompactNumber(nx.surface_entries)],
+                        [liveT("annual.next.surfaceHigh"), formatCompactNumber(nx.surface_high)],
+                        [liveT("annual.next.advisor"), formatCompactNumber(nx.advisor_records)],
+                        [liveT("annual.next.advisorApproval"), formatCompactNumber(nx.advisor_requires_approval)],
+                        [liveT("annual.next.followup"), formatCompactNumber(nx.followup_chain)],
+                        [liveT("annual.next.followupDepth"), String(nx.followup_max_depth)],
+                        [liveT("annual.next.tools"), `${formatCompactNumber(nx.tool_executions)} / ${formatCompactNumber(nx.tool_exec_ok)}`],
+                        [liveT("annual.next.approvals"), `${formatCompactNumber(nx.approvals_total)} / ${formatCompactNumber(nx.approvals_passed)}`],
+                        [liveT("annual.next.intranet"), `${formatCompactNumber(nx.intranet_nodes)} / ${formatCompactNumber(nx.intranet_paths)}`],
+                        [liveT("annual.next.cred"), formatCompactNumber(nx.cred_exposures)],
+                        [liveT("annual.next.usage"), formatCompactNumber(nx.usage_calls)],
+                        [liveT("annual.next.events"), formatCompactNumber(nx.agent_events)],
+                      ]
+                    : [];
+                  return (
+                    <div className="space-y-5">
+                      <div>
+                        <div className="font-extrabold text-[#CEFF2E] text-xs uppercase tracking-widest">
+                          {liveT("annual.next.eyebrow")}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-baseline gap-3">
+                          <span className="font-black text-6xl text-white leading-none tracking-tight sm:text-7xl">
+                            {formatCompactNumber(nx?.tasks_total ?? 0)}
+                          </span>
+                          <span className="font-bold text-base text-white/85">{liveT("annual.next.headline")}</span>
+                          {nx?.available ? (
+                            <span className="rounded-full bg-[#CEFF2E] px-2.5 py-0.5 font-extrabold text-[#0B0B0C] text-xs">
+                              {liveT("annual.next.usageTokens")}: {formatCompactNumber(nx.usage_tokens)}
+                              {nx.usage_cost > 0 ? ` · $${nx.usage_cost.toFixed(2)}` : ""}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      {tiles.length > 0 ? (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          {tiles.map(([label, val]) => (
+                            <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.07] p-3 backdrop-blur">
+                              <div className="font-semibold text-[11px] text-white/70">{label}</div>
+                              <div className="mt-1 font-black font-mono text-2xl text-white">{val}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="max-w-md text-sm text-zinc-400">{liveT("annual.next.empty")}</p>
+                      )}
+                      {nx?.by_agent && nx.by_agent.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {nx.by_agent.map((a) => (
+                            <span key={a.name} className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-2.5 py-1 font-mono text-xs">
+                              <span>{a.name}</span>
+                              <span className="font-bold text-[#CEFF2E]">{formatCompactNumber(a.count)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
                 case "rank":
                   return (
                     <div className="space-y-6">
@@ -918,7 +981,7 @@ export function AnnualReportDialog() {
                           // biome-ignore lint/performance/noImgElement: dynamic Canvas PNG data URL preview
                           <img
                             src={shareCardUrl}
-                            alt={`ARTEX ${report.year} Wrapped`}
+                            alt={`ARTEX-NEXT ${report.year} Wrapped`}
                             className="max-h-[314px] w-auto rounded-xl shadow-2xl"
                           />
                         ) : null}
