@@ -172,6 +172,20 @@ export interface NextProject {
   scope?: NextTask["scope"];
   created_at?: string;
 }
+export interface AutoPipelineStatus {
+  legacy_task_id: number;
+  next_task_id?: string;
+  title?: string;
+  targets?: string[];
+  status: string;
+  stages?: string[];
+  stop_note?: string;
+  error?: string;
+  pending_approvals?: number;
+  executions?: number;
+  started_at?: string;
+  finished_at?: string;
+}
 export interface RunResult {
   run_id?: string;
   id?: string;
@@ -620,6 +634,8 @@ export const nextApi = {
     ),
   task: (id: string) => getJSON<NextTask>(`/api/next/tasks/${encodeURIComponent(id)}`),
   tasks: () => getJSON<{ tasks: NextTask[] }>("/api/next/tasks"),
+  autoPipelines: () =>
+    getJSON<{ pipelines: AutoPipelineStatus[] }>("/api/next/legacy/pipelines"),
   cancelTask: (id: string) => postJSON<{ ok: boolean }>(`/api/next/tasks/${encodeURIComponent(id)}/cancel`, {}),
   projects: () => getJSON<{ projects: NextProject[] }>("/api/next/projects"),
   createProject: (p: Omit<NextProject, "id">) => postJSON<NextProject>("/api/next/projects", p),

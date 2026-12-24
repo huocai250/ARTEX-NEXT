@@ -10,7 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -136,6 +140,139 @@ func (s *Server) scopeFromLegacyTask(legacyID int64) (next.Scope, error) {
 	return scope, nil
 }
 
+// autoPipelineStatus 旧任务自动下发三大 AI 的状态（AI 控制中心回显）。
+type autoPipelineStatus struct {
+	LegacyTaskID     int64    `json:"legacy_task_id"`
+	NextTaskID       string   `json:"next_task_id,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Targets          []string `json:"targets,omitempty"`
+	Status           string   `json:"status"` // running|done|failed
+	Stages           []string `json:"stages,omitempty"`
+	StopNote         string   `json:"stop_note,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	PendingApprovals int      `json:"pending_approvals,omitempty"`
+	Executions       int      `json:"executions,omitempty"`
+	StartedAt        string   `json:"started_at,omitempty"`
+	FinishedAt       string   `json:"finished_at,omitempty"`
+}
+
+func (s *Server) setAutoStatus(st autoPipelineStatus) {
+	if s.nextSys == nil {
+		return
+	}
+	s.nextSys.autoMu.Lock()
+	defer s.nextSys.autoMu.Unlock()
+	if s.nextSys.auto == nil {
+		s.nextSys.auto = map[int64]autoPipelineStatus{}
+	}
+	if old, ok := s.nextSys.auto[st.LegacyTaskID]; ok {
+		if st.NextTaskID == "" {
+			st.NextTaskID = old.NextTaskID
+		}
+		if st.Title == "" {
+			st.Title = old.Title
+		}
+		if len(st.Targets) == 0 {
+			st.Targets = old.Targets
+		}
+		if st.StartedAt == "" {
+			st.StartedAt = old.StartedAt
+		}
+	}
+	s.nextSys.auto[st.LegacyTaskID] = st
+}
+
+func (s *Server) autoStatuses() []autoPipelineStatus {
+	if s.nextSys == nil {
+		return nil
+	}
+	s.nextSys.autoMu.Lock()
+	defer s.nextSys.autoMu.Unlock()
+	out := make([]autoPipelineStatus, 0, len(s.nextSys.auto))
+	for _, st := range s.nextSys.auto {
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LegacyTaskID > out[j].LegacyTaskID })
+	return out
+}
+
+var (
+	reAutoURL    = regexp.MustCompile(`https?://[^\s'"<>\])}，。；;]+`)
+	reAutoCIDR   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\b`)
+	reAutoIP     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+	reAutoDomain = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?::\d{1,5})?\b`)
+)
+
+// deriveTargetsFromText 从任务目标/描述自由文本提取目标（URL/IP/CIDR/域名），
+// 用户在「任务」里填的目标即授权范围来源，不再要求去 NEXT 页手填 Scope。
+// 精确主机入 Hosts（不扩成域名后缀），LLM 网关主机排除。
+func (s *Server) deriveTargetsFromText(text string) (hosts, cidrs, targets []string) {
+	seen := map[string]bool{}
+	add := func(host, target string) {
+		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if host == "" || seen[host] {
+			return
+		}
+		if gw := s.llmHost(); gw != "" && host == gw {
+			return
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+		targets = append(targets, target)
+	}
+	rest := text
+	for _, m := range reAutoURL.FindAllString(text, -1) {
+		m = strings.TrimRight(m, ".,;:!?，。；：！？")
+		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
+			add(u.Hostname(), m)
+		}
+		rest = strings.Replace(rest, m, " ", 1)
+	}
+	for _, m := range reAutoCIDR.FindAllString(rest, -1) {
+		if _, _, err := net.ParseCIDR(m); err == nil && !seen[m] {
+			seen[m] = true
+			cidrs = append(cidrs, m)
+			targets = append(targets, m)
+		}
+		rest = strings.Replace(rest, m, " ", 1)
+	}
+	for _, m := range reAutoIP.FindAllString(rest, -1) {
+		host := strings.Split(m, ":")[0]
+		if net.ParseIP(host) != nil {
+			add(host, m)
+		}
+		rest = strings.Replace(rest, m, " ", 1)
+	}
+	for _, m := range reAutoDomain.FindAllString(rest, -1) {
+		host := strings.Split(m, ":")[0]
+		add(host, m)
+	}
+	return hosts, cidrs, targets
+}
+
+func mergeScope(dst *next.Scope, hosts, cidrs []string) {
+	seenH := map[string]bool{}
+	for _, h := range dst.Hosts {
+		seenH[strings.ToLower(h)] = true
+	}
+	for _, h := range hosts {
+		if !seenH[h] {
+			dst.Hosts = append(dst.Hosts, h)
+			seenH[h] = true
+		}
+	}
+	seenC := map[string]bool{}
+	for _, c := range dst.CIDRs {
+		seenC[c] = true
+	}
+	for _, c := range cidrs {
+		if !seenC[c] {
+			dst.CIDRs = append(dst.CIDRs, c)
+			seenC[c] = true
+		}
+	}
+}
+
 // runLegacyPipeline 旧任务进三大 AI 主闭环（同步执行，调用方控超时）。
 func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.PipelineResult, error) {
 	ns := s.nextSys
@@ -150,10 +287,25 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	if err != nil {
 		return nil, err
 	}
+	// 自动配置：Scope 从任务目标推导（目标无目标时退描述+名称），
+	// 与 task_scope 合并；用户不需要去 NEXT 页手填。
+	hosts, cidrs, targets := s.deriveTargetsFromText(task.Goal)
+	if len(targets) == 0 {
+		hosts, cidrs, targets = s.deriveTargetsFromText(task.Description + " " + task.Name)
+	}
+	mergeScope(&scope, hosts, cidrs)
 	if scope.Empty() {
 		// 回退全局 Scope（env 声明）；两者皆空明确报错不假装跑。
 		scope = next.ScopeFromEnv(nil)
 	}
+	title0 := task.Name
+	if title0 == "" {
+		title0 = task.Description
+	}
+	s.setAutoStatus(autoPipelineStatus{
+		LegacyTaskID: legacyID, Title: title0, Targets: targets,
+		Status: "running", StartedAt: time.Now().Format(time.RFC3339),
+	})
 	title := task.Name
 	if title == "" {
 		title = task.Description
@@ -163,6 +315,17 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	})
 	if err != nil {
 		return nil, err
+	}
+	s.setAutoStatus(autoPipelineStatus{
+		LegacyTaskID: legacyID, NextTaskID: nt.ID, Title: title,
+		Targets: targets, Status: "running",
+	})
+	// 自动启动：Ensure 建的任务是 pending，Dispatch 要求 running，
+	// 不启动三大 AI 一步都跑不了（此前自动流水线在此静默失败）。
+	if nt.State == next.TaskPending || nt.State == next.TaskPaused {
+		if err := ns.tasks.Transition(nt.ID, next.TaskRunning); err != nil {
+			return nil, fmt.Errorf("next 任务 %s 自动启动失败: %w", nt.ID, err)
+		}
 	}
 	// 旧资产/findings 喂入。
 	var legacyAssets []next.LegacyAsset
@@ -203,6 +366,24 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 			})
 		}
 	}
+	// 创建瞬间旧资产还没被 seed/agent 发现：用推导目标合成资产喂攻击面。
+	if len(legacyAssets) == 0 {
+		for i, tg := range targets {
+			kind := "domain"
+			host := tg
+			if u, err := url.Parse(tg); err == nil && u.Hostname() != "" {
+				kind, host = "url", u.Hostname()
+			} else if net.ParseIP(strings.Split(tg, ":")[0]) != nil {
+				kind = "ip"
+			}
+			_ = host
+			legacyAssets = append(legacyAssets, next.LegacyAsset{
+				ID:   fmt.Sprintf("auto-target-%d-%d", legacyID, i),
+				Kind: kind, Target: tg,
+				Attrs: map[string]string{"source": "task-goal"},
+			})
+		}
+	}
 	assets, _ := next.FeedLegacy(ctx, ns.hub, nt.ID, legacyAssets, legacyFindings)
 	objective := task.Goal
 	if objective == "" {
@@ -234,9 +415,25 @@ func (s *Server) maybeAutoPipeline(legacyID int64) {
 	defer cancel()
 	res, err := s.runLegacyPipeline(ctx, legacyID)
 	if err != nil {
+		s.setAutoStatus(autoPipelineStatus{
+			LegacyTaskID: legacyID, Status: "failed", Error: err.Error(),
+			FinishedAt: time.Now().Format(time.RFC3339),
+		})
 		log.Printf("[next] 自动流水线任务 %d 失败: %v", legacyID, err)
 		return
 	}
+	s.setAutoStatus(autoPipelineStatus{
+		LegacyTaskID: legacyID, NextTaskID: res.TaskID, Status: "done",
+		Stages: res.Stages, StopNote: res.StopNote,
+		PendingApprovals: res.PendingApprovals, Executions: len(res.Executions),
+		FinishedAt: time.Now().Format(time.RFC3339),
+	})
 	raw, _ := json.Marshal(res)
 	log.Printf("[next] 自动流水线任务 %d 完成: %s", legacyID, string(raw))
+}
+
+// handleAutoPipelines GET /api/next/legacy/pipelines
+// AI 控制中心回显：旧任务自动下发三大 AI 的状态列表。
+func (s *Server) handleAutoPipelines(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"pipelines": s.autoStatuses()})
 }

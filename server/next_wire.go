@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/internal/sandbox"
@@ -37,6 +38,8 @@ type nextSystem struct {
 	unified   *next.UnifiedTasks
 	egress    *next.EgressProxy
 	strategy  *next.StrategyAgent
+	autoMu    sync.Mutex
+	auto      map[int64]autoPipelineStatus
 }
 
 // registerNextRoutes 构建 next 子系统并注册 /api/next/* 到主 mux。
@@ -419,6 +422,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	inner.Handle("/api/next/sessions", (&next.SessionAPI{Manager: sessions}).Handler())
 	inner.Handle("/api/next/sessions/", (&next.SessionAPI{Manager: sessions}).Handler())
 	inner.HandleFunc("POST /api/next/legacy/tasks/{id}/pipeline", s.handleLegacyPipeline)
+	inner.HandleFunc("GET /api/next/legacy/pipelines", s.handleAutoPipelines)
 	inner.Handle("/api/next/cluster/tasks", queue.QueueHandler())
 	inner.Handle("/api/next/cluster/tasks/", queue.QueueHandler())
 	inner.Handle("/api/next/cluster/", cluster.Handler())

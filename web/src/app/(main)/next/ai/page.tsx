@@ -9,7 +9,6 @@ import { useState } from "react";
 import Link from "next/link";
 
 import {
-  CreateTaskForm,
   HealthBadge,
   InfoCard,
   PageShell,
@@ -170,18 +169,57 @@ export default function Page() {
   const executions = useNextQuery(() => nextApi.executions());
   const llm = useNextQuery(() => nextApi.llmConfig());
   const systems = useNextQuery(() => nextApi.systems());
+  const auto = useNextQuery(() => nextApi.autoPipelines());
+  const nextTasks = useNextQuery(() => nextApi.tasks());
 
   const model = llm.data?.models.find((m) => m.id === llm.data?.defaultModelId) ?? llm.data?.models[0];
   const provider = model ? llm.data?.providers.find((p) => p.id === model.providerId) : undefined;
 
   return (
     <PageShell title={ui("next.ai.title")} desc={ui("next.ai.desc")}>
-      <CreateTaskForm
-        onCreated={() => {
-          stats.reload();
-          quota.reload();
-        }}
-      />
+      <div className="space-y-2 rounded-lg border p-4">
+        <p className="font-medium text-sm">自动下发（任务页创建后自动配置到三大 AI，无需在此填写）</p>
+        <QueryState
+          query={auto}
+          empty={(d) => d.pipelines.length === 0}
+          emptyText="暂无自动下发记录：在「任务」里创建新任务后，这里显示攻击面/参谋/续跳下发状态"
+        >
+          {(d) => (
+            <div className="space-y-2">
+              {d.pipelines.slice(0, 10).map((pl) => (
+                <div key={pl.legacy_task_id} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="font-medium">任务 #{pl.legacy_task_id}</span>
+                  {pl.title ? <span className="text-muted-foreground">{pl.title}</span> : null}
+                  <span>{pl.status === "running" ? "下发中" : pl.status === "done" ? "已下发" : "失败"}</span>
+                  {pl.targets?.length ? (
+                    <span className="text-muted-foreground">目标 {pl.targets.join(", ")}</span>
+                  ) : null}
+                  {pl.stages?.length ? <span className="text-xs">阶段 {pl.stages.join(" → ")}</span> : null}
+                  {pl.pending_approvals ? <span className="text-xs">待审批 {pl.pending_approvals}</span> : null}
+                  {pl.error ? <span className="text-destructive text-xs">{pl.error}</span> : null}
+                  {pl.stop_note ? <span className="text-muted-foreground text-xs">{pl.stop_note}</span> : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </QueryState>
+        <QueryState query={nextTasks} empty={(d) => d.tasks.length === 0} emptyText="暂无 NEXT 任务">
+          {(d) => (
+            <div className="space-y-1">
+              {d.tasks.slice(-10).map((t) => (
+                <div key={t.id} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-muted-foreground">{t.id}</span>
+                  <span>{t.title}</span>
+                  <span className="text-xs">{t.state}</span>
+                  {t.scope?.hosts?.length ? (
+                    <span className="text-muted-foreground text-xs">Scope {t.scope.hosts.join(", ")}</span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </QueryState>
+      </div>
       <div className="grid gap-4 md:grid-cols-3">
         {AI_SYSTEMS.map((s) => (
           <div key={s.id} className="space-y-2 rounded-lg border p-4">
