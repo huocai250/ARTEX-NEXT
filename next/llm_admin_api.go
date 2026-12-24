@@ -192,7 +192,7 @@ func (api *LLMAdminAPI) testConnection(w http.ResponseWriter, r *http.Request) {
 	detailed := TestProviderDetailed(ctx, prov, model, nil)
 	result := map[string]any{
 		"provider": prov.Name, "model": modelID, "ok": detailed.OK,
-		"items": detailed.Items, "usage": detailed.Usage,
+		"items": detailed.Items, "usage": detailed.Usage, "latency_ms": totalLatencyMS(detailed.Items),
 		"gateway": gatewayName, "effective_origin": urlOrigin(prov.BaseURL),
 	}
 	if detailed.Error != "" {
@@ -382,4 +382,13 @@ func (api *LLMAdminAPI) ReplaceConfig(ctx context.Context, cfg LLMConfig) error 
 		api.OnChange(stack)
 	}
 	return nil
+}
+
+// totalLatencyMS 连接测试总延迟（逐项延迟之和，前端显示用）。
+func totalLatencyMS(items []ConnectionTestItem) int64 {
+	var sum int64
+	for _, it := range items {
+		sum += it.LatencyMS
+	}
+	return sum
 }
