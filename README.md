@@ -32,7 +32,7 @@ ARTEX NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 |---|---|---|
 | AI 自动攻击面 | 全资产分析、风险排序、资产回写 | 每条结论强制证据锚定，无据拒绝 |
 | AI 自动参谋 | 任务规划、风险判断、工具与调度建议 | 只建议不执行，执行走审批 |
-| AI 自动续跳 | 基于发现生成后续验证任务 | 锚定 finding，默认关闭 |
+| AI 自动续跳 | 基于发现生成后续验证任务 | 锚定 finding，三大 AI 默认开启（可显式关闭） |
 
 ## 架构
 
@@ -66,21 +66,21 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
 
 | Phase | 内容 | 状态 |
 |---|---|---|
-| 0 | 环境确认 | ✅ 完成 |
-| 1 | 四仓库审计 | ✅ 完成 |
-| 2 | LLM Client / Gateway / Registry / Coordinator 基础架构 | ✅ 完成 |
-| 3 | AI 自动攻击面 | ✅ 完成 |
-| 4 | AI 自动参谋 | ✅ 完成 |
-| 5 | AI 自动续跳 | ✅ 完成 |
-| 6 | 内网安全评估 | ✅ 完成 |
-| 7 | 工具系统 | ✅ 完成 |
-| 8 | 前端升级 | ✅ 完成 |
-| 9 | 数据与 API 兼容 | ✅ 完成 |
-| 10 | 跨平台部署 | ✅ 完成 |
-| 11 | 全面测试 | ✅ 完成 |
-| 12 | 最终交付 | ✅ 完成 |
+| 0 | 环境确认 | ⚠️ PARTIAL：Go 可用，Docker/PG/LLM Key 本机缺失（环境阻塞） |
+| 1 | 四仓库审计 | ✅ 审计完成，分支/HEAD 已核实 |
+| 2 | LLM Client / Gateway / Registry / Coordinator 基础架构 | ⚠️ PARTIAL：本地测试通过，真实供应商未联调 |
+| 3 | AI 自动攻击面 | ⚠️ PARTIAL：分析链+开关/probe/discovery 已接线，真实探测/LLM 未联调 |
+| 4 | AI 自动参谋 | ⚠️ PARTIAL：只建议不执行，真实 LLM 未联调 |
+| 5 | AI 自动续跳 | ⚠️ PARTIAL：默认开启（可显式关闭），真实长任务恢复未在 PG 实测 |
+| 6 | 内网安全评估 | ⚠️ PARTIAL：分析完成，横向受控验证/session/tunnel 已接线（第九轮默认开，=off 关），真实内网未联调 |
+| 7 | 工具系统 | ⚠️ PARTIAL：门控完成，工具 Path 主服务已消费，真实二进制未验收 |
+| 8 | 前端升级 | ⚠️ PARTIAL：八页与后端路径/字段已对齐（httptest 全链），登录态浏览器验收待做 |
+| 9 | 数据与 API 兼容 | ⚠️ PARTIAL：迁移与接线完成，真实 PG 未联调 |
+| 10 | 跨平台部署 | ⚠️ PARTIAL：五目标交叉编译通过，Docker 未实跑 |
+| 11 | 全面测试 | ⚠️ PARTIAL：`next` 214 条 PASS（第十三轮口径；第十二轮 207 条、第十一轮 201 条）、vet/tsc 全过；server/traffic 受环境限制 |
+| 12 | 最终交付 | ⚠️ PARTIAL：终核整合完成（不推送），部署验收待实机 |
 
-> Phase 交付物已齐；真实 PostgreSQL、Docker、LLM 与工具二进制仍需部署环境验收，详见最终报告。
+> 总体结论 PARTIAL：Phase 交付物已产出，2026-12-24 终核整合已完成前后端 API 对齐、三大 AI 开关与 cluster 挂载（httptest/mock 级验证）；流式/Tool Calling/egress 已接主链路，真实 PostgreSQL、Docker、LLM 与工具二进制为环境阻塞，仍需部署环境验收。详见 [`docs/upgrade/FINAL-REPORT.md`](docs/upgrade/FINAL-REPORT.md)。
 
 审计、进度、最终报告、使用与故障排查文档见 [`docs/upgrade/`](docs/upgrade/)。
 

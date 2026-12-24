@@ -1,5 +1,8 @@
 # Phase 9 数据与 API 兼容报告
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 作者：火柴(huocai250) · 参考 ARTEX / ARTEX-Pro / artex-Intranet-Extended-Edition / ARTEX-Pro-wpsec · AGPL-3.0
 日期：2026-12-24 · 结论：PARTIAL（接线完成并构建通过；真实 PG/LLM 联调阻塞）
 

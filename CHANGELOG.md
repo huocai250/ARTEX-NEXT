@@ -4,6 +4,36 @@
 
 ## [Unreleased]
 
+### 第十三轮修复（ARTEX NEXT，2026-12-24）
+
+- S1 危险环境变量名单（LD_*/DYLD_*/PATH/BASH_ENV/ENV/NODE_OPTIONS/PYTHONSTARTUP/RUBYOPT/PERL5OPT/JAVA_TOOL_OPTIONS/GIT_SSH*/LESSOPEN/*PAGER 等，含前缀赋值/export/declare/env/sudo 形态与脚本内容内赋值）按未知代码执行（绑定 HIGH 审批或 Contained）；git -c 危险键（core.sshCommand/core.pager/core.fsmonitor/credential.helper/filter.*/diff.external/protocol.ext.allow 等）/--config-env/ext::/--upload-pack、ssh/scp/sftp/rsync ProxyCommand/LocalCommand/KnownHostsCommand/Match exec（含 -F 配置文件内容，不可读 fail-closed）、nmap --script 本地脚本文件扫内容（脚本内目标并入 Scope，内置脚本名维持原口径）同口径；未知命令取消纯字母/通用子命令/数据配置文件参数免审批（--help 纯信息仍放行）。
+- M1 文档统一 214 条（第十一轮 201 条、第十二轮 207 条记录补入 FINAL-REPORT，README/current-status/test-results/FINAL-REPORT 当前数字同口径）；M2 egress 排除名单与带端口显式放行查实际拨号端口；M3 http-form 默认登录路径 /login、WinRM 裸主机 https:5986 优先（显式 http/:5985 尊重）；M4 永久错误不重试（400/404/405/409/413/422/本地校验归 bad_request）、azure 流式 tool_calls 稀疏 index 完整组装、图片空消息建 user 消息承接不静默丢；M5 批准档案凭据深检（嵌套结构/键名变体/值形态/全部字符串字段，引用形态放行）。
+- L1 OpenAPI 补 tasks（GET 列表、{id} 详情/取消）；工具输出上限真可配（NewToolSystem 构造读 ARTEX_NEXT_TOOL_MAX_OUTPUT，ExecRunner 捕获上限 ARTEX_NEXT_EXEC_MAX_OUTPUT 可配、未设取 max(1MiB, TOOL_MAX_OUTPUT)，.env.example/compose 透传）。
+- 验证：`go vet ./next/ ./server/ ./db/ ./internal/toolguard/ ./cmd/...` PASS、`go build ./...` PASS、`go test ./next/ -count=1 -v` 214 条 PASS（207+第十三轮新增 7）、toolguard/db PASS、server 子集 PASS、前端 `tsc --noEmit` PASS、compose/OpenAPI YAML 解析通过。真实 PG/Docker/LLM/工具二进制/三平台实机仍环境阻塞。本轮不推送。
+
+### 第十二轮修复（ARTEX NEXT，2026-12-24）
+
+- S1 未知二进制/未知命令带目标（字面或配置文件内目标）不免审批（绑定 HIGH 或 Contained，目标仍逐个查 Scope+DNS）；rg --pre/--hostname-bin、fd -x/-X/--exec、bat --pager、sort --compress-program、zip -T/-TT/--unzip-command 的 exec 参数纳入判定；脚本已扫按全路径（basename 相同不算，cd 基准解析）。
+- H1 egress SNI 按目标豁免：IP 字面目标无 SNI/IP SNI 放行（域名 SNI 仍须白名单）、ECH 外层公开名不比对（命中排除名单仍拒）、ClientHello 跨 TCP 分段/多 TLS 记录分片完整读取解析并原样回放。
+- H2 异构 Provider 能力不静默丢：azure/ollama/custom 完整下发与解析 tool_calls（含历史回填与流式分片组装）、images、ResponseFormat、TopP，未声明映射明确拒绝；Complete 按 MaxRetries 重试并回告 RetryCount，StreamComplete 同受并发门、首 chunk 前可重试。
+- H3 LLM 管理中心协议下拉补 Ollama/Azure OpenAI/自定义映射（custom mapping JSON 可配、后端校验与构建贯通），Agent 分配全 8 项（attack-surface/advisor/strategy/followup/intranet/evidence/review/report）+ default。
+- H4 测试账户补 http-form/WinRM/SSH/SMB(NTLMv2)/LDAPS，自签证书与未知 SSH 主机密钥显式选项（allow_self_signed，默认严格校验），login_path/域/表单字段/自签选项进审批绑定。
+- 中低：流水线去重键含参数哈希+跨阶段去重回告（deduped，API 返回 executions/pending_approvals/stop_note）、工具输出截断回告（output_truncated/output_bytes）、文档条数更新（第十一轮 201 条→第十二轮 207 条）、OpenAPI 补新端点（approvals/archive、discovery-max-hosts、tunnels/forward/close、legacy pipeline）、批准档案 UI 导出/导入+整档校验（绑定哈希/明文凭据/结构）、上限可配（ARTEX_NEXT_MAX_ADVICE/MAX_FOLLOWUP_PER_RUN/TOOL_MAX_OUTPUT）、python -m 模块 allowlist 可配（ARTEX_NEXT_PY_MODULE_ALLOWLIST）、egress 私网授权域名通（白名单域名解析私网放行，回环/排除仍拒）。
+- 验证：`go vet ./next/ ./server/ ./db/ ./internal/toolguard/ ./cmd/...` PASS、`go build ./...` PASS、`go test ./next/ -count=1 -v` 207 条 PASS（201+第十二轮新增 6）、toolguard/db/server 子集 PASS、前端 `tsc --noEmit` PASS、compose/OpenAPI YAML 解析通过。真实 PG/Docker/LLM/工具二进制/三平台实机仍环境阻塞。本轮不推送。
+
+### 第十一轮修复（ARTEX NEXT，2026-12-24）
+
+- H1 本地脚本网络写操作绑定 HIGH 审批可放行（哈希含脚本内容，与内联同口径）；H2 监听模式 nc/ncat/socat -l 绑定 HIGH/CRITICAL 审批或 Contained 放行并审计；H3 未知代码执行（裸入口点/python -m 未知模块）须 HIGH 审批或 Contained，纯本地已知工具放行。
+- M1 发现上限 256 改 env（ARTEX_NEXT_DISCOVERY_MAX_HOSTS）/UI 可调；M2 横向/凭据验证补专用测试账户认证验证（http-basic/http-bearer/ldap-bind，凭据只经引用）；M3 Provider 插件异构协议（ollama/azure 预设 + custom 声明式映射）；M4 自动流水线默认开（=off 关）。
+- 低：历史文档标注（36 篇+HISTORY 索引）、续跳深度 env 可配、LLM 上限放宽（重试 32/并发 4096）、egress SNI 校验（默认开）/WAF（默认关）、批准档案导出导入迁移（不复活已消费/过期）。
+
+### 第六轮修复（ARTEX NEXT，2026-12-24）
+
+- 旧路径门：wrapper+未知命令、本地脚本内容扫描、未知命令单标签主机/dword IP 提取三绕过封堵。
+- 集群 claim/complete 限 Worker/admin；任务须带 scope，Worker 与本地 Scope 取交集，证据不自动伪造。
+- 审批消费绑定工具/目标/参数/任务+风险下限；string 参数 flag 注入拦截；能力门全查。
+- 放宽：admin 可注册解释器类工具（HIGH 下限）、三大 AI 默认开启（CRITICAL 仍默认关）、Scope 内只读联网不强制 HIGH 审批、间接目标绑定审批可放行。
+
 ## [0.3.41] - 2026-12-16
 
 ### 安全修复（沙箱逃逸，强烈建议升级）

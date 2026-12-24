@@ -1,5 +1,8 @@
 # ARTEX NEXT Phase 0 环境报告
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 作者：火柴(huocai250) · 参考 ARTEX / ARTEX-Pro / artex-Intranet-Extended-Edition / ARTEX-Pro-wpsec
 日期：2026-12-24（Asia/Shanghai）
 

@@ -1,5 +1,8 @@
 # Phase 11 全面测试报告（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 结论：PARTIAL（能跑的全跑了；真实 PG/Docker/LLM 联调需部署环境，用户起床后按验收清单实跑）
 
 ## 全仓 Go 测试（go1.26.12，go test ./... -count=1）
@@ -40,3 +43,5 @@
 ## Phase 12 建议
 
 最终交付：FINAL-REPORT.md（原架构/四仓分析/迁移对照/已实现-未实现清单）、使用与故障排查文档、完整源码打包推送（等用户审批）。
+
+> 口径更新（2026-12-24）：本报告为 Phase 11 当时快照。当前 `next` 测试 193 条 PASS（第十轮口径；189/183/169/156/142/138/128/116/91 为历史轮次）；govulncheck 已扫 `./next/` 无漏洞（全仓未扫），npm audit 未完成（registry 403），详见 vuln-scan-20261224.md 与 FINAL-REPORT.md §11。作者：火柴(huocai250)，参考 ARTEX/ARTEX-Pro/内网扩展版/wpsec，AGPL-3.0。

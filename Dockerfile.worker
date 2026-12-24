@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+#
+# ARTEX NEXT Worker 节点镜像（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）。
+# 独立 Worker 执行工具（提示词 §13.4 混合部署 / §13.5 分布式多 Worker）：
+# 与主服务同一 NEXT 二进制（不内嵌前端，Worker 不对外提供 UI），
+# 启动时向控制面注册节点并周期心跳（deploy/worker-entrypoint.sh），
+# 工具真实执行仍受 ARTEX_NEXT_TOOL_EXEC + 授权范围/审批/CRITICAL 门控。
+#   docker build -f Dockerfile.worker -t artex-next-worker:latest .
+#   docker compose --profile worker up -d --build worker
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG ARTEX_BUILD_VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+      -trimpath -ldflags="-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}" \
+      -o /out/artex ./cmd/artex
+
+FROM debian:bookworm-slim
+# Worker 工具面：只装常用探测/诊断工具；重工具链仍在沙箱镜像（Dockerfile.sandbox）。
+# 无法在某平台提供的第三方工具不假装兼容，Health 会报 unavailable（见 deploy/tool-paths.md）。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl tzdata jq \
+      nmap dnsutils iputils-ping netcat-openbsd \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ENV TZ=Asia/Shanghai \
+    ARTEX_WORKER_ADDR=http://worker:8787 \
+    ARTEX_WORKER_CAPACITY=2 \
+    ARTEX_CLUSTER_HEARTBEAT_S=10
+COPY --from=go-builder /out/artex /app/artex
+COPY deploy/worker-entrypoint.sh /app/worker-entrypoint.sh
+COPY skills/ /app/skills/
+RUN chmod +x /app/artex /app/worker-entrypoint.sh \
+    && mkdir -p /app/data && chown -R 1000:1000 /app
+USER 1000:1000
+VOLUME ["/app/data"]
+EXPOSE 8787
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=6 \
+  CMD curl -fsS --max-time 3 http://127.0.0.1:8787/api/health >/dev/null || exit 1
+ENTRYPOINT ["/app/worker-entrypoint.sh"]
+CMD ["-addr", ":8787", "-proxy", ""]

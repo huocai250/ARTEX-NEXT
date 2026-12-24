@@ -7,10 +7,10 @@
 
 ## 结论
 
-- 待推送增量文件集：`~/workspace/artex-next/publish/`，共 **116 个文件**（含本清单）。
+- 原待推送增量文件集：`~/workspace/artex-next/publish/`，共 **116 个文件**（含本清单旧版），总字节数 641545 bytes（2026-12-24 复核）。
+- 2026-12-24 补完轮新增收录 19 个文件（见“补完轮新增收录”），应收录总数 **135 个文件**；publish/ 实际仍为 116 个，待主对话重组文件集并终核，本轮未推送、未改 publish/。
 - 该文件集是覆盖 ARTEX 基线的 NEXT 增量与修改文件，不是脱离基线单独运行的完整仓库。完整源码 = ARTEX 基线工作树 `~/workspace/artex-next/work/` 中排除生成物后的全部文件；推送时必须确认目标仓库已含完整基线，或先合并基线再覆盖本增量集。
-- 用户审批前未推送。
-- 待推送文件集总字节数：641581 bytes。
+- 推送口径（2026-12-24 第十轮核对仓库记录）：完整源码已推送——`huocai250/ARTEX-Next` 含 2026-12-23T23:22Z 的 `full source batch 0–4` 五个提交（完整源码 1034 文件记录）及后续 release workflow 提交（核对时 HEAD `394bba5`）；`publish/` 116 文件增量集未推送，其后各修复轮（含第十轮）改动只在本地 `work/`、未推送。推送增量时以仓库现 HEAD 为基线合并，不再按「完整基线未进仓」处理。本轮不推送、未改 `publish/`。
 
 ## 分类计数
 
@@ -23,18 +23,18 @@
 | `agent` | 1 |
 | `db` | 1 |
 | `deploy` | 8 |
-| `docs` | 35 |
-| `next` | 44 |
+| `docs` | 35（补完轮 +4，应为 39） |
+| `next` | 44（补完轮 +14，应为 58） |
 | `prompts` | 8 |
 | `server` | 3 |
-| `web` | 12 |
+| `web` | 12（补完轮 +1，应为 13） |
 
 ## 与 ARTEX 基线差异
 
 - 删除文件：0。
 - 修改基线文件：`.env.example`、`agent/side_questions_test.go`、`db/db.go`、`server/server.go`、`web/src/i18n/messages.ts`、`web/src/navigation/sidebar/sidebar-items.ts`；Phase 12 另修改 `.gitignore` 放行 `docs/upgrade/`。
 - 新增：`next/` 全部源码/测试/迁移与 down 脚本、`prompts/` 八模板、`server/next_wire.go`、`server/next_llm.go`、Web 八页与共享组件/API client、`deploy/`、`docs/upgrade/` 全部审计/阶段/进度/最终/使用/排查/验收文档。
-- README 为 ARTEX NEXT 专用说明，13 个 Phase 均为 ✅；LICENSE 为 AGPL-3.0。
+- README 为 ARTEX NEXT 专用说明，进度表为 PARTIAL 口径（不全 ✅）；LICENSE 为 AGPL-3.0 并已补版权行（火柴 huocai250）。
 - 排除：`web/node_modules/`、`web/.next/`、`web/out/`、`web/tsconfig.tsbuildinfo`、`web/next-env.d.ts`、构建二进制、本地 `.env`、数据库与运行时密钥。
 
 ## 完整源码组成
@@ -162,10 +162,33 @@
 - `web/src/lib/next-api.ts`
 - `web/src/navigation/sidebar/sidebar-items.ts`
 
+## 补完轮新增收录（2026-12-24，修复中/待验证）
+
+- `next/cluster.go`
+- `next/cluster_test.go`
+- `next/discovery.go`
+- `next/discovery_test.go`
+- `next/egress.go`
+- `next/egress_test.go`
+- `next/session_tunnel.go`
+- `next/session_tunnel_test.go`
+- `next/stream.go`
+- `next/stream_test.go`
+- `next/tool_paths.go`
+- `next/tool_paths_test.go`
+- `next/trace_log.go`
+- `next/trace_log_test.go`
+- `docs/upgrade/audit/audit-notes-main.md`
+- `docs/upgrade/audit/audit-notes-pro.md`
+- `docs/upgrade/audit/audit-notes-refs.md`
+- `docs/upgrade/vuln-scan-20261224.md`
+- `web/scripts/build-static.mjs`
+
 ## 推送前检查
 
 - [ ] 用户已审批推送。
 - [ ] 目标仓库完整基线状态已确认。
 - [ ] 无 `.env`、真实 Key、密码、Token、数据库或二进制生成物。
-- [ ] README 13 Phase 全 ✅，LICENSE 为 AGPL-3.0，作者与参考项目标注保留。
+- [ ] README 进度为 PARTIAL 口径，LICENSE 为 AGPL-3.0 且含版权行，作者与参考项目标注保留。
+- [ ] publish/ 已重组收录补完轮 19 个文件（应收录 135 个），并与本清单逐项对齐。
 - [ ] 推送后按验收清单实跑 Docker/PG/LLM/三大 AI。

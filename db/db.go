@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"strings"
@@ -179,6 +180,13 @@ func Open(dsn string) (*DB, error) {
 			if _, err := next.NewPGStore(sqlDB).Migrate(context.Background()); err != nil {
 				return fmt.Errorf("apply next migrations: %w", err)
 			}
+		}
+		// 存量明文 LLM Key 批量转密文（V4.0 9.1，第二轮修复 H7）：
+		// 启动即迁移，不再等下次保存；失败不阻断启动但明确记录。
+		if n, err := d.MigratePlaintextKeys(); err != nil {
+			log.Printf("[db] 明文 Key 迁移失败（存量明文仍在库中，请排查）: %v", err)
+		} else if n > 0 {
+			log.Printf("[db] 已迁移 %d 条存量明文 LLM Key 为密文", n)
 		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)

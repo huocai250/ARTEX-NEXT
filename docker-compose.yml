@@ -1,3 +1,12 @@
+# ARTEX NEXT Docker Compose（作者：火柴(huocai250)，参考 ARTEX，AGPL-3.0）
+# 主服务/代理/权限三件套均由本地 NEXT 代码 build（Dockerfile 多阶段：前端静态导出
+# 内嵌 embedui），不用上游镜像 ruoji6/artex。用法：
+#   cp .env.example .env   # 改占位密码；ARTEX_HOST_DATA_DIR 改为本机 ./data 绝对路径
+#   docker compose up -d --build
+#   docker compose --profile worker up -d --build worker        # 独立 Worker 节点
+#   docker compose --profile build-sandbox build sandbox-image  # 本地构建沙箱镜像
+# 开发/生产覆盖：-f docker-compose.yml -f docker-compose.dev.yml（或 .prod.yml）
+# 混合/分布式：deploy/HYBRID-DISTRIBUTED.md
 services:
   postgres:
     image: postgres:16-alpine
@@ -20,7 +29,12 @@ services:
   # 强制非 root、无特权、禁用宿主机命名空间、受限数据目录挂载，且仅允许操作 artex-sbx-* 沙箱容器。
   # 本服务仅挂载 artex-internal 网络，不接入 artex-sandbox，也不对宿主机公布 2375 端口。
   docker-socket-proxy:
-    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    image: ${ARTEX_IMAGE:-artex-next}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
     entrypoint: ["/app/artex"]
     command: ["docker-proxy"]
     environment:
@@ -101,7 +115,12 @@ services:
   # GNU chown -R 默认不跟随符号链接、基于 fd 遍历，沙箱预置的符号链接无法把 chown 引到数据目录之外。
   # 数据目录只在属主变化时整体迁移一次（.artex-owner 记录），skills 很小每次都校正。
   artex-perms:
-    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    image: ${ARTEX_IMAGE:-artex-next}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
     user: "0:0"
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -129,7 +148,12 @@ services:
     restart: "no"
 
   artex:
-    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    image: ${ARTEX_IMAGE:-artex-next}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
     # 控制面不以 root 运行（必须与 ARTEX_SANDBOX_USER 一致，才能读写沙箱产生的工作区文件）。
     user: ${ARTEX_RUN_AS:-1000:1000}
     depends_on:
@@ -164,7 +188,7 @@ services:
       ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:-}
       # 宿主机 Docker 早于 25 时设为 1.43；留空使用默认 1.44
       ARTEX_DOCKER_API_VERSION: ${ARTEX_DOCKER_API_VERSION:-}
-      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}
+      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-artex-next-sandbox:latest}
       ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
       ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
       ARTEX_SANDBOX_USER: ${ARTEX_SANDBOX_USER:-1000:1000}
@@ -187,6 +211,60 @@ services:
       ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-true}
       ARTEX_SANDBOX_DNS: ${ARTEX_SANDBOX_DNS:-}
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      # ---- ARTEX NEXT 接线（.env 同名变量；LLM Key 在系统 profile 里配）----
+      ARTEX_NEXT_MIGRATIONS: ${ARTEX_NEXT_MIGRATIONS:-on}
+      ARTEX_NEXT_TOOL_EXEC: ${ARTEX_NEXT_TOOL_EXEC:-on}
+      ARTEX_NEXT_TOOL_PORT_SCAN_PATH: ${ARTEX_NEXT_TOOL_PORT_SCAN_PATH:-}
+      ARTEX_NEXT_TOOL_VULN_SCAN_PATH: ${ARTEX_NEXT_TOOL_VULN_SCAN_PATH:-}
+      ARTEX_NEXT_FOLLOWUP: ${ARTEX_NEXT_FOLLOWUP:-on}
+      ARTEX_NEXT_SESSION: ${ARTEX_NEXT_SESSION:-on}
+      ARTEX_NEXT_PROBE: ${ARTEX_NEXT_PROBE:-on}
+      ARTEX_NEXT_DISCOVERY: ${ARTEX_NEXT_DISCOVERY:-on}
+      ARTEX_NEXT_DISCOVERY_MAX_HOSTS: ${ARTEX_NEXT_DISCOVERY_MAX_HOSTS:-256}
+      ARTEX_NEXT_FOLLOWUP_MAX_DEPTH: ${ARTEX_NEXT_FOLLOWUP_MAX_DEPTH:-3}
+      ARTEX_NEXT_MAX_ADVICE: ${ARTEX_NEXT_MAX_ADVICE:-12}
+      ARTEX_NEXT_MAX_FOLLOWUP_PER_RUN: ${ARTEX_NEXT_MAX_FOLLOWUP_PER_RUN:-6}
+      ARTEX_NEXT_TOOL_MAX_OUTPUT: ${ARTEX_NEXT_TOOL_MAX_OUTPUT:-65536}
+      ARTEX_NEXT_EXEC_MAX_OUTPUT: ${ARTEX_NEXT_EXEC_MAX_OUTPUT:-}
+      ARTEX_NEXT_PY_MODULE_ALLOWLIST: ${ARTEX_NEXT_PY_MODULE_ALLOWLIST:-}
+      ARTEX_NEXT_ENABLE_CRITICAL: ${ARTEX_NEXT_ENABLE_CRITICAL:-off}
+      ARTEX_NEXT_PROMPTS_DIR: ${ARTEX_NEXT_PROMPTS_DIR:-}
+      ARTEX_NEXT_LLM_BASE_URL: ${ARTEX_NEXT_LLM_BASE_URL:-}
+      ARTEX_NEXT_LLM_MODEL: ${ARTEX_NEXT_LLM_MODEL:-}
+      ARTEX_NEXT_LLM_KIND: ${ARTEX_NEXT_LLM_KIND:-}
+      ARTEX_NEXT_LLM_API_KEY_ENV: ${ARTEX_NEXT_LLM_API_KEY_ENV:-}
+      ARTEX_NEXT_LLM_INPUT_PRICE_PER_M: ${ARTEX_NEXT_LLM_INPUT_PRICE_PER_M:-}
+      ARTEX_NEXT_LLM_OUTPUT_PRICE_PER_M: ${ARTEX_NEXT_LLM_OUTPUT_PRICE_PER_M:-}
+      # 旧路径授权范围 + 出口代理（S1/H5：未透传等于安全门默认无范围）
+      ARTEX_NEXT_SCOPE_HOSTS: ${ARTEX_NEXT_SCOPE_HOSTS:-}
+      ARTEX_NEXT_SCOPE_DOMAINS: ${ARTEX_NEXT_SCOPE_DOMAINS:-}
+      ARTEX_NEXT_SCOPE_CIDRS: ${ARTEX_NEXT_SCOPE_CIDRS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_HOSTS: ${ARTEX_NEXT_SCOPE_EXCLUDED_HOSTS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_DOMAINS: ${ARTEX_NEXT_SCOPE_EXCLUDED_DOMAINS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_CIDRS: ${ARTEX_NEXT_SCOPE_EXCLUDED_CIDRS:-}
+      ARTEX_NEXT_SCOPE_SUBJECT: ${ARTEX_NEXT_SCOPE_SUBJECT:-}
+      ARTEX_NEXT_SCOPE_RECORD: ${ARTEX_NEXT_SCOPE_RECORD:-}
+      ARTEX_NEXT_LEGACY_GATE_STRICT: ${ARTEX_NEXT_LEGACY_GATE_STRICT:-off}
+      # 第十轮 H2：Contained 显式声明透传（此前 .env 有变量但 compose 未透传，原生/外部管控声明不可达）
+      ARTEX_NEXT_LEGACY_CONTAINED: ${ARTEX_NEXT_LEGACY_CONTAINED:-off}
+      ARTEX_NEXT_EGRESS: ${ARTEX_NEXT_EGRESS:-on}
+      ARTEX_NEXT_EGRESS_ADDR: ${ARTEX_NEXT_EGRESS_ADDR:-127.0.0.1:18080}
+      ARTEX_NEXT_EGRESS_UPSTREAM: ${ARTEX_NEXT_EGRESS_UPSTREAM:-}
+      ARTEX_NEXT_EGRESS_SNI: ${ARTEX_NEXT_EGRESS_SNI:-on}
+      ARTEX_NEXT_EGRESS_WAF: ${ARTEX_NEXT_EGRESS_WAF:-off}
+      ARTEX_NEXT_LOG_FILE: ${ARTEX_NEXT_LOG_FILE:-}
+      ARTEX_NEXT_AUTO_PIPELINE: ${ARTEX_NEXT_AUTO_PIPELINE:-on}
+      ARTEX_NEXT_PROVIDER_PLUGINS_DIR: ${ARTEX_NEXT_PROVIDER_PLUGINS_DIR:-}
+      ARTEX_NEXT_TOOL_PLUGINS_DIR: ${ARTEX_NEXT_TOOL_PLUGINS_DIR:-}
+      ARTEX_MASTER_KEY: ${ARTEX_MASTER_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ARTEX_CLUSTER_TOKEN: ${ARTEX_CLUSTER_TOKEN:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 3 http://127.0.0.1:8787/api/health >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
     ports:
       - "8787:8787"
       - "8788:8788"
@@ -215,7 +293,7 @@ services:
   # 独立透明代理网关（#218 Phase 3）：仅本容器持有 CAP_NET_ADMIN，接管 artex-sandbox 网桥的
   # 全部 TCP / DNS / UDP 流量并阻断直连外网 NAT，沙箱容器继续保持非 root + CapDrop: ALL。
   artex-gateway:
-    image: ${ARTEX_GATEWAY_IMAGE:-ruoji6/artex-gateway}:${ARTEX_TAG:-latest}
+    image: ${ARTEX_GATEWAY_IMAGE:-artex-next-gateway}:${ARTEX_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.gateway
@@ -248,6 +326,97 @@ services:
     pids_limit: 128
     restart: unless-stopped
 
+  # 独立 Worker 节点（§13.4/§13.5）：profile 启用，可 --scale worker=N 扩多节点
+  # （每副本 ARTEX_WORKER_ID 须唯一，默认用容器主机名）。启动自动向控制面注册+心跳，
+  # 用法与远程节点见 deploy/HYBRID-DISTRIBUTED.md。Worker 不发布宿主机端口，
+  # 只在 artex-internal 内被控制面按注册地址分发。
+  worker:
+    profiles: ["worker"]
+    image: ${ARTEX_WORKER_IMAGE:-artex-next-worker}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+      args:
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
+    user: ${ARTEX_RUN_AS:-1000:1000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      artex:
+        condition: service_started
+    environment:
+      TZ: Asia/Shanghai
+      HOME: /tmp
+      ARTEX_PG_DSN: postgres://${ARTEX_PG_APP_USER:-artex_app}:${ARTEX_PG_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      ARTEX_CLUSTER_CONTROL_URL: ${ARTEX_CLUSTER_CONTROL_URL:-http://artex:8787}
+      ARTEX_CLUSTER_TOKEN: ${ARTEX_CLUSTER_TOKEN:-}
+      ARTEX_WORKER_ID: ${ARTEX_WORKER_ID:-}
+      ARTEX_WORKER_ADDR: ${ARTEX_WORKER_ADDR:-http://worker:8787}
+      ARTEX_WORKER_LABELS: ${ARTEX_WORKER_LABELS:-zone=compose,role=worker}
+      ARTEX_WORKER_CAPACITY: ${ARTEX_WORKER_CAPACITY:-2}
+      ARTEX_NEXT_MIGRATIONS: ${ARTEX_NEXT_MIGRATIONS:-on}
+      ARTEX_NEXT_TOOL_EXEC: ${ARTEX_NEXT_TOOL_EXEC:-on}
+      ARTEX_NEXT_TOOL_PORT_SCAN_PATH: ${ARTEX_NEXT_TOOL_PORT_SCAN_PATH:-/usr/bin/nmap}
+      ARTEX_NEXT_TOOL_VULN_SCAN_PATH: ${ARTEX_NEXT_TOOL_VULN_SCAN_PATH:-}
+      ARTEX_NEXT_FOLLOWUP: ${ARTEX_NEXT_FOLLOWUP:-on}
+      ARTEX_NEXT_SESSION: ${ARTEX_NEXT_SESSION:-on}
+      ARTEX_NEXT_PROBE: ${ARTEX_NEXT_PROBE:-on}
+      ARTEX_NEXT_DISCOVERY: ${ARTEX_NEXT_DISCOVERY:-on}
+      ARTEX_NEXT_DISCOVERY_MAX_HOSTS: ${ARTEX_NEXT_DISCOVERY_MAX_HOSTS:-256}
+      ARTEX_NEXT_FOLLOWUP_MAX_DEPTH: ${ARTEX_NEXT_FOLLOWUP_MAX_DEPTH:-3}
+      ARTEX_NEXT_MAX_ADVICE: ${ARTEX_NEXT_MAX_ADVICE:-12}
+      ARTEX_NEXT_MAX_FOLLOWUP_PER_RUN: ${ARTEX_NEXT_MAX_FOLLOWUP_PER_RUN:-6}
+      ARTEX_NEXT_TOOL_MAX_OUTPUT: ${ARTEX_NEXT_TOOL_MAX_OUTPUT:-65536}
+      ARTEX_NEXT_EXEC_MAX_OUTPUT: ${ARTEX_NEXT_EXEC_MAX_OUTPUT:-}
+      ARTEX_NEXT_PY_MODULE_ALLOWLIST: ${ARTEX_NEXT_PY_MODULE_ALLOWLIST:-}
+      ARTEX_NEXT_ENABLE_CRITICAL: ${ARTEX_NEXT_ENABLE_CRITICAL:-off}
+      # 旧路径授权范围 + 出口代理（S1/H5：未透传等于安全门默认无范围）
+      ARTEX_NEXT_SCOPE_HOSTS: ${ARTEX_NEXT_SCOPE_HOSTS:-}
+      ARTEX_NEXT_SCOPE_DOMAINS: ${ARTEX_NEXT_SCOPE_DOMAINS:-}
+      ARTEX_NEXT_SCOPE_CIDRS: ${ARTEX_NEXT_SCOPE_CIDRS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_HOSTS: ${ARTEX_NEXT_SCOPE_EXCLUDED_HOSTS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_DOMAINS: ${ARTEX_NEXT_SCOPE_EXCLUDED_DOMAINS:-}
+      ARTEX_NEXT_SCOPE_EXCLUDED_CIDRS: ${ARTEX_NEXT_SCOPE_EXCLUDED_CIDRS:-}
+      ARTEX_NEXT_SCOPE_SUBJECT: ${ARTEX_NEXT_SCOPE_SUBJECT:-}
+      ARTEX_NEXT_SCOPE_RECORD: ${ARTEX_NEXT_SCOPE_RECORD:-}
+      ARTEX_NEXT_LEGACY_GATE_STRICT: ${ARTEX_NEXT_LEGACY_GATE_STRICT:-off}
+      # 第十轮 H2：Contained 显式声明透传（此前 .env 有变量但 compose 未透传，原生/外部管控声明不可达）
+      ARTEX_NEXT_LEGACY_CONTAINED: ${ARTEX_NEXT_LEGACY_CONTAINED:-off}
+      ARTEX_NEXT_EGRESS: ${ARTEX_NEXT_EGRESS:-on}
+      ARTEX_NEXT_EGRESS_ADDR: ${ARTEX_NEXT_EGRESS_ADDR:-127.0.0.1:18080}
+      ARTEX_NEXT_EGRESS_UPSTREAM: ${ARTEX_NEXT_EGRESS_UPSTREAM:-}
+      ARTEX_NEXT_EGRESS_SNI: ${ARTEX_NEXT_EGRESS_SNI:-on}
+      ARTEX_NEXT_EGRESS_WAF: ${ARTEX_NEXT_EGRESS_WAF:-off}
+      ARTEX_NEXT_LOG_FILE: ${ARTEX_NEXT_LOG_FILE:-}
+      ARTEX_NEXT_AUTO_PIPELINE: ${ARTEX_NEXT_AUTO_PIPELINE:-on}
+      ARTEX_NEXT_PROVIDER_PLUGINS_DIR: ${ARTEX_NEXT_PROVIDER_PLUGINS_DIR:-}
+      ARTEX_NEXT_TOOL_PLUGINS_DIR: ${ARTEX_NEXT_TOOL_PLUGINS_DIR:-}
+      ARTEX_MASTER_KEY: ${ARTEX_MASTER_KEY:-}
+    volumes:
+      - worker-data:/app/data
+      - ./skills:/app/skills:ro
+    networks:
+      - artex-internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${ARTEX_WORKER_MEMORY_LIMIT:-1g}
+    pids_limit: 256
+    restart: unless-stopped
+
+  # 沙箱镜像本地构建（build-only，profile 启用，不常驻运行）：
+  # 沙箱容器由控制面经 docker-socket-proxy 动态创建，镜像须预先存在于宿主机。
+  #   docker compose --profile build-sandbox build sandbox-image
+  sandbox-image:
+    profiles: ["build-sandbox"]
+    image: ${ARTEX_SANDBOX_IMAGE:-artex-next-sandbox:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    entrypoint: ["/bin/true"]
+    restart: "no"
+
 networks:
   artex-internal:
     # 固定名称（不带 compose 项目名前缀）。容器连接多个网络时，Docker 按网络名字母顺序
@@ -271,3 +440,4 @@ networks:
       com.docker.network.bridge.enable_icc: "false"
 volumes:
   pgdata:
+  worker-data:

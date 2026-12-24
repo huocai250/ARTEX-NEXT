@@ -1,4 +1,7 @@
 # Phase 4 AI 自动参谋报告
+
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
 作者：火柴(huocai250)；参考项目：ARTEX-Pro（原型）、ARTEX（基线）；许可证 AGPL-3.0
 结论：PARTIAL（后端完整链完成并测试通过；前端参谋页属 Phase 8、工具真实接线属 Phase 7、真实 LLM 联调需 Key，未做）
 

@@ -1,0 +1,14 @@
+ARTEX NEXT
+Copyright (C) 2026 火柴 (huocai250)
+
+Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+See LICENSE for the full text.
+
+Reference projects (studied and re-implemented; no wholesale copying):
+- ARTEX (main baseline) — https://github.com/huocai250/ARTEX
+- ARTEX-Pro (three AI systems prototype) — https://github.com/huocai250/ARTEX-Pro
+- artex-Intranet-Extended-Edition (intranet assessment reference)
+- ARTEX-Pro-wpsec (egress/interception governance reference)
+
+All four reference repositories are AGPL-3.0. Third-party dependencies
+retain their own licenses as recorded in go.mod / web/package.json.

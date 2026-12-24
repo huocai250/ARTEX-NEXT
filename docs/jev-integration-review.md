@@ -1,5 +1,8 @@
 # Jev / System One 接入核验
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 核验日期：2026-11-03。协议依据：TypeSafe 官方 `https://api.typesafe.ai/openapi.json`（OpenAPI 3.1.0，API schema 0.2.0）。
 
 ## 请求与配置

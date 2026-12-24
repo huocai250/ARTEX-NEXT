@@ -1,5 +1,8 @@
 # Phase 6 内网安全评估报告
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 作者：火柴(huocai250)。参考项目：artex-Intranet-Extended-Edition（honeydetect/recon/session/tunnel 思路）。许可证：AGPL-3.0。
 结论：**PARTIAL**（后端分析链完成；前端拓扑页 Phase 8、工具真实接线 Phase 7、真实 LLM 联调需 Key、PG 实现待旧系统接线）。
 

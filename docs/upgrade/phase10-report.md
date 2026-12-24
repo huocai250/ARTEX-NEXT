@@ -1,5 +1,8 @@
 # Phase 10 跨平台部署报告（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 结论：PARTIAL（部署交付物+交叉编译实测完成；Docker 实机启动需部署环境，本机无 Docker）
 
 ## 交付物

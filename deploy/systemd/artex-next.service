@@ -1,0 +1,30 @@
+# ARTEX NEXT systemd unit（作者：火柴(huocai250)，AGPL-3.0）
+# 安装：改 WorkingDirectory/User/ExecStart 为本机实际值后
+#   sudo cp deploy/systemd/artex-next.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now artex-next
+# 日志：journalctl -u artex-next -f
+[Unit]
+Description=ARTEX NEXT (authorized security assessment platform)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artex
+Group=artex
+WorkingDirectory=/opt/artex-next
+ExecStart=/opt/artex-next/artex -addr :8787 -proxy 127.0.0.1:8788
+EnvironmentFile=-/opt/artex-next/.env
+Restart=on-failure
+RestartSec=3
+# 页面一键更新请求重启的退出码 75 也要拉起
+RestartForceExitStatus=75
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/artex-next/data /opt/artex-next/skills
+
+[Install]
+WantedBy=multi-user.target

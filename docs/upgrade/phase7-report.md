@@ -1,5 +1,8 @@
 # Phase 7 工具系统报告
 
+> **历史文档标注（第十一轮）**：本文为历史阶段记录，内容反映当时状态，可能已被后续修复取代；当前行为以代码、CHANGELOG 与 USER-GUIDE 为准。
+
+
 作者：火柴(huocai250)。参考项目：ARTEX（旧工具/MCP/Skills 执行层）、ARTEX-Pro、artex-Intranet-Extended-Edition、ARTEX-Pro-wpsec。许可证：AGPL-3.0。
 结论：**PARTIAL**（注册/适配/校验/解析/风险控制后端链完成；前端工具页 Phase 8、真实工具二进制接线与旧系统 Worker 桥接待部署环境、真实 LLM 联调需 Key、PG 实现待旧系统接线）。
 

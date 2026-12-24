@@ -65,15 +65,15 @@ docker compose logs --tail=100
 
 处理：先停服务并备份数据库。不要手工改已应用迁移文件或删除迁移记录。记录失败版本号与完整错误。临时隔离可设 `ARTEX_NEXT_MIGRATIONS=off` 启动旧系统，但 NEXT 落库与查询会不可用。回滚必须先备份，再由维护者执行 down/RollbackTo。
 
-## 9. 页面有 MockNote 或数据不更新
+## 9. 页面数据不更新或为空
 
-当前前端部分页面仍保留 MockNote，查询接口虽已补齐，页面绑定未全量改造。先区分：
+前端 MockNote 已清除、八页绑真实查询 API（第十轮逐页核实，登录态全量验收未做）。先区分：
 
 - 健康徽标红：后端或鉴权问题。
-- 健康正常但列表为空：可能尚无任务数据，也可能页面未绑定真实查询。
-- 工具页显示 mock：工具接口请求失败后降级。
+- 健康正常但列表为空：可能尚无任务数据，也可能接口返回空或报错被页面明确提示。
+- 页面明确报错：保存报错原文，不要把空列表当真实结果。
 
-保存页面截图、浏览器地址、接口状态码与日志。不要把 mock 数据当真实结果。
+保存页面截图、浏览器地址、接口状态码与日志。
 
 ## 10. LLM 无结果、全部 insufficient 或规则降级
 
@@ -93,13 +93,13 @@ HIGH 工具未审批、CRITICAL 未开启也会返回 403。先走审批流程�
 
 ## 13. 续跳返回 409 或不生成任务
 
-续跳默认关闭，未开启返回 409 是正常行为。开启前确认 Scope、证据、审批与深度上限。若已开启仍无任务，检查输入是否有任务结果/findings/参谋建议、证据是否可锚定、是否达到深度上限、指纹是否与历史重复、配额是否耗尽。
+续跳默认开启（三大 AI 一致）；返回 409 表示已被显式关闭（ARTEX_NEXT_FOLLOWUP=off 或控制中心开关），确认 Scope、证据、审批与深度上限后重新开启。若已开启仍无任务，检查输入是否有任务结果/findings/参谋建议、证据是否可锚定、是否达到深度上限、指纹是否与历史重复、配额是否耗尽。
 
 ## 14. 工具 unavailable 或执行返回 503
 
-内置工具默认未安装，Path 为空时 unavailable 正常。真实执行还受 `ARTEX_NEXT_TOOL_EXEC` 控制，默认 off。
+内置工具默认未安装，Path 为空时 unavailable 正常。真实执行第九轮起默认开，`ARTEX_NEXT_TOOL_EXEC=off` 可显式关。
 
-当前已知缺口：`ARTEX_NEXT_TOOL_PORT_SCAN_PATH` 与 `ARTEX_NEXT_TOOL_VULN_SCAN_PATH` 尚未被接线代码消费，填写后健康状态可能仍为 unavailable。这不是用户配置错误，需要先补代码接线。不要绕过 Tool Registry 直接在页面或任务里拼 shell 命令。
+工具 Path 由 `next/tool_paths.go` 解析全部 `ARTEX_NEXT_TOOL_<工具名>_PATH`、主服务启动时消费；填写后健康状态仍 unavailable 时先核路径在容器内是否存在/可执行。不要绕过 Tool Registry 直接在页面或任务里拼 shell 命令。
 
 ## 15. 参数或证据返回 400
 
@@ -126,3 +126,7 @@ docker compose exec postgres pg_dump -U artex artex > backup.sql
 ## 19. 什么时候停下来找维护者
 
 出现以下情况不要继续试：迁移校验和不一致、数据库鉴权反复失败、需要删数据卷、真实工具要开启 CRITICAL、Scope 与授权不一致、日志出现凭据明文、Compose 需要改安全相关挂载或权限。保存自检输出、脱敏截图、日志与复现步骤后交维护者。
+
+## 20. Termux / android-arm64 前端构建失败
+
+Turbopack 不支持 Termux/android-arm64。构建脚本 `web/scripts/build-static.mjs` 会自动 fallback 到 `--webpack`；也可手动强制：`NEXT_BUILD_WEBPACK=1` 或给脚本传 `--webpack`。看到 webpack 构建日志属预期行为，不是故障。仍失败时保存完整构建日志与 Node 版本。

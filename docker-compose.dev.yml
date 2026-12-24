@@ -1,0 +1,30 @@
+# ARTEX NEXT 开发覆盖（作者：火柴(huocai250)，AGPL-3.0）
+# 用法：docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+# 与生产分离（提示词 §12 开发/部署环境分离）：暴露 PG 端口、前端 next dev 热更新、
+# 工具真实执行强制关、沙箱透明网关可关以便本地调试。不要用于生产。
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+  artex:
+    environment:
+      ARTEX_NEXT_TOOL_EXEC: "on"
+      ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-false}
+
+  # 前端开发服务（next dev 热更新，/api 反代到 artex 服务，见 web/next.config.mjs）
+  frontend-dev:
+    profiles: ["dev-frontend"]
+    image: node:22-bookworm-slim
+    working_dir: /app
+    volumes:
+      - ./web:/app
+    environment:
+      AUTOPENTEST_API: http://artex:8787
+    command: ["sh", "-c", "npm ci --no-audit --no-fund && npm run dev -- -H 0.0.0.0 -p 3000"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - artex
+    networks:
+      - artex-internal

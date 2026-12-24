@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ARTEX NEXT launchd 服务（作者：火柴(huocai250)，AGPL-3.0）
+     安装：把下面 /opt/artex-next 改成本机实际目录后
+       cp deploy/macos/com.artex.next.plist ~/Library/LaunchAgents/
+       launchctl load ~/Library/LaunchAgents/com.artex.next.plist
+     卸载：launchctl unload ~/Library/LaunchAgents/com.artex.next.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.artex.next</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/artex-next/artex</string>
+    <string>-addr</string>
+    <string>:8787</string>
+    <string>-proxy</string>
+    <string>127.0.0.1:8788</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/opt/artex-next</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/opt/artex-next/artex-next.log</string>
+  <key>StandardErrorPath</key>
+  <string>/opt/artex-next/artex-next.log</string>
+</dict>
+</plist>

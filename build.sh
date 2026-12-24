@@ -128,18 +128,13 @@ else
 fi
 
 if [ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]; then
-  [ -d server/webui/dist ] || die_l "ARTEX_SKIP_FRONTEND=1 但 server/webui/dist 不存在" "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
+  [ -f server/webui/dist/index.html ] || die_l "ARTEX_SKIP_FRONTEND=1 但 server/webui/dist/index.html 不存在（无前端二进制首页 404）" "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
 else
   command -v npm >/dev/null 2>&1 || die_l "未检测到 npm（前端静态构建需要 Node.js/npm）" "npm not found (Node.js/npm is required for static frontend build)"
-  command -v rsync >/dev/null 2>&1 || die_l "未检测到 rsync" "rsync not found"
   info_l "构建前端静态资源" "Building static frontend assets"
-  if [ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]; then
-    (cd web && npm ci)
-  fi
-  (cd web && npm run build:static)
-  info_l "同步前端资源到 server/webui/dist" "Syncing frontend assets to server/webui/dist"
-  mkdir -p server/webui/dist
-  rsync -a --delete web/out/ server/webui/dist/
+  # Termux/android-arm64 自动 --webpack、失败重试、校验并同步到 server/webui/dist
+  # （deploy/build-frontend.sh；无 rsync 时自动 cp，作者：火柴(huocai250)）。
+  bash deploy/build-frontend.sh
 fi
 
 compress_binary() {
