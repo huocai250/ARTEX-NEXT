@@ -17,13 +17,14 @@ export const NEXT_POLL_MS = 15000;
 export function PageShell({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
   const { ui } = useUITranslation();
   return (
-    <div className="space-y-4 p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h1 className="font-semibold text-xl">{title}</h1>
-          <p className="text-muted-foreground text-sm">{desc}</p>
+    <div className="mx-auto w-full max-w-[1400px] space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="font-semibold text-2xl tracking-tight">{title}</h1>
+          <p className="max-w-2xl text-muted-foreground text-sm leading-relaxed">{desc}</p>
         </div>
-        <span className="text-muted-foreground text-xs">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-muted-foreground text-xs shadow-xs">
+          <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
           {ui("next.autoRefresh", { seconds: NEXT_POLL_MS / 1000 })}
         </span>
       </div>
@@ -67,7 +68,19 @@ export function HealthBadge({ name }: { name: string }) {
       clearInterval(t);
     };
   }, [name, ui]);
-  return <Badge variant={running ? "default" : "secondary"}>{s ?? ui("next.health.checking")}</Badge>;
+  return (
+    <Badge
+      variant="outline"
+      className={
+        running
+          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+          : "border-border bg-muted/60 text-muted-foreground"
+      }
+    >
+      <span className={`size-1.5 rounded-full ${running ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/50"}`} />
+      {s ?? ui("next.health.checking")}
+    </Badge>
+  );
 }
 
 export function InfoCard({ title, rows }: { title: string; rows: [string, string][] }) {
@@ -76,11 +89,11 @@ export function InfoCard({ title, rows }: { title: string; rows: [string, string
       <CardHeader>
         <CardTitle className="text-base">{title}</CardTitle>
       </CardHeader>
-      <CardContent className="space-y-2">
+      <CardContent className="divide-y divide-border/60">
         {rows.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-4 text-sm">
+          <div key={k} className="flex justify-between gap-4 py-2 text-sm first:pt-0 last:pb-0">
             <span className="text-muted-foreground">{k}</span>
-            <span className="text-right">{v}</span>
+            <span className="text-right font-medium tabular-nums">{v}</span>
           </div>
         ))}
       </CardContent>
@@ -115,7 +128,18 @@ export function RiskBadge({ risk, prefix }: { risk: string | number | undefined 
   const label = ui(`next.risk.${level}`);
   return (
     <Badge
-      variant={level === "critical" || level === "high" ? "destructive" : level === "medium" ? "default" : "secondary"}
+      variant="outline"
+      className={
+        level === "critical"
+          ? "border-rose-500/40 bg-rose-500/10 font-semibold text-rose-600 dark:text-rose-400"
+          : level === "high"
+            ? "border-red-500/40 bg-red-500/10 font-semibold text-red-600 dark:text-red-400"
+            : level === "medium"
+              ? "border-amber-500/40 bg-amber-500/10 font-semibold text-amber-600 dark:text-amber-400"
+              : level === "low"
+                ? "border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                : "border-border bg-muted/60 text-muted-foreground"
+      }
     >
       {prefix ? `${prefix} ${label}` : label}
     </Badge>
@@ -188,7 +212,7 @@ export function QueryState<T>({
     return <p className="text-muted-foreground text-sm">{ui("next.loading")}</p>;
   if (query.error && query.data === null)
     return (
-      <div className="space-y-2 rounded-lg border border-destructive/50 p-4 text-sm">
+      <div className="space-y-2 rounded-2xl border border-destructive/40 bg-destructive/5 p-5 text-sm">
         <p className="text-destructive">{ui("next.loadFailed", { error: query.error })}</p>
         <p className="text-muted-foreground">{ui("next.noPlaceholder")}</p>
         <Button size="sm" variant="outline" onClick={query.reload}>
@@ -198,7 +222,11 @@ export function QueryState<T>({
     );
   if (query.data === null) return <p className="text-muted-foreground text-sm">{ui("next.empty")}</p>;
   if (empty?.(query.data))
-    return <p className="rounded-lg border p-4 text-muted-foreground text-sm">{emptyText ?? ui("next.empty")}</p>;
+    return (
+      <p className="rounded-2xl border border-dashed border-border bg-muted/30 px-4 py-8 text-center text-muted-foreground text-sm">
+        {emptyText ?? ui("next.empty")}
+      </p>
+    );
   return (
     <>
       {query.error ? <p className="text-destructive text-xs">{ui("next.loadFailed", { error: query.error })}</p> : null}
@@ -234,7 +262,7 @@ export function useAction() {
   );
   const note = msg ? (
     <p
-      className={`rounded-lg border p-3 text-sm ${failed ? "border-destructive/50 text-destructive" : "text-muted-foreground"}`}
+      className={`rounded-xl border px-3.5 py-2.5 text-sm ${failed ? "border-destructive/40 bg-destructive/5 text-destructive" : "border-emerald-500/30 bg-emerald-500/5 text-foreground"}`}
     >
       {msg}
     </p>
@@ -252,8 +280,8 @@ export function ActionPanel({
   note?: React.ReactNode;
 }) {
   return (
-    <section className="space-y-3 rounded-lg border p-4">
-      <p className="font-medium text-sm">{title}</p>
+    <section className="space-y-4 rounded-2xl bg-card p-5 shadow-[0_1px_2px_rgb(15_23_42/0.05),0_4px_16px_-8px_rgb(15_23_42/0.12)] ring-1 ring-foreground/8 dark:shadow-none dark:ring-white/10">
+      <p className="font-semibold text-sm tracking-tight">{title}</p>
       {children}
       {note}
     </section>
@@ -364,7 +392,7 @@ export function ApprovalQueue({ taskId = "" }: { taskId?: string }) {
         {(d) => (
           <div className="space-y-2">
             {d.approvals.map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
+              <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 p-3.5 text-sm transition-colors hover:bg-muted/50">
                 <span className="font-medium">{a.tool || a.id}</span>
                 {a.target ? <Badge variant="outline">{a.target}</Badge> : null}
                 {a.risk ? <RiskBadge risk={a.risk} /> : null}

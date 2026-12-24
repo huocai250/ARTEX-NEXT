@@ -617,20 +617,20 @@ export default function DashboardPage() {
   // ── render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="flex flex-1 flex-col gap-4 pb-6">
+    <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-5 pb-6">
       {/* ── Header ── */}
       <div>
         <div className="flex items-center gap-6">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight">{translate("overview.title")}</h1>
-            <p className="text-xs text-muted-foreground">{translate("overview.subtitle")}</p>
+            <h1 className="text-2xl font-semibold tracking-tight">{translate("overview.title")}</h1>
+            <p className="mt-0.5 text-sm text-muted-foreground">{translate("overview.subtitle")}</p>
           </div>
           <SystemResourceStatus metrics={systemMetrics} />
         </div>
       </div>
 
       {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {/* 活跃任务 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">

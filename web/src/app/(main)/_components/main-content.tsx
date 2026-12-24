@@ -67,7 +67,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
     <>
       <header
         className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
+          "flex h-14 shrink-0 items-center gap-2 border-b border-border/70 bg-background/80 backdrop-blur-md transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-14",
           "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
         )}
       >
@@ -94,7 +94,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
               type="button"
               onClick={openAnnualReportDialog}
               title={t("annual.topbarTitle")}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/70 px-2.5 py-1 font-medium text-foreground text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-medium text-foreground text-xs shadow-xs transition-colors hover:bg-amber-500/20"
             >
               <SparklesIcon className="size-3 text-amber-500" />
               <span className="hidden md:inline">{t("annual.topbarButton")}</span>
@@ -107,7 +107,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
+      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 lg:p-8 md:has-data-[content-padding=false]:p-0 lg:has-data-[content-padding=false]:p-0">
         {children}
       </div>
     </>
