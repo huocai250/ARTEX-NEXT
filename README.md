@@ -88,10 +88,10 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
 
 本项目参考并融合以下项目，保留来源标注：
 
-- [ARTEX](https://github.com/huocai250/ARTEX) — 主基线
-- [ARTEX-Pro](https://github.com/huocai250/ARTEX-Pro) — 三大 AI 系统原型
-- [artex-Intranet-Extended-Edition](https://github.com/huocai250/artex-Intranet-Extended-Edition) — 内网评估
-- [ARTEX-Pro-wpsec](https://github.com/huocai250/ARTEX-Pro-wpsec) — 代理与拦截
+- [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) — 主基线
+- [huocai250/ARTEX-Pro](https://github.com/huocai250/ARTEX-Pro) — 三大 AI 系统原型
+- [panda0x123/artex-ymh](https://github.com/panda0x123/artex-ymh) — 内网评估
+- [wpsec/ARTEX-Pro](https://github.com/wpsec/ARTEX-Pro) — 代理与拦截
 
 ## 许可证
 

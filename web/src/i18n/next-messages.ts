@@ -2,8 +2,8 @@
 // NEXT 八页主要文案走 i18n，不在页面硬编码中文；后端返回的数据字段原样展示。
 export const nextMessages = {
   "next.footer": [
-    "ARTEX NEXT · 作者 火柴(huocai250) · 参考 ARTEX / ARTEX-Pro / 内网扩展版 / wpsec · AGPL-3.0",
-    "ARTEX NEXT · by huocai250 · based on ARTEX / ARTEX-Pro / intranet edition / wpsec · AGPL-3.0",
+    "ARTEX NEXT · 作者 火柴(huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0",
+    "ARTEX NEXT · by huocai250 · based on RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0",
   ],
   "next.task.cancel": ["取消任务", "Cancel task"],
   "next.task.cancelConfirm": ["确定取消这个任务？", "Cancel this task?"],

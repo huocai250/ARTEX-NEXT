@@ -5,10 +5,10 @@ Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 See LICENSE for the full text.
 
 Reference projects (studied and re-implemented; no wholesale copying):
-- ARTEX (main baseline) — https://github.com/huocai250/ARTEX
-- ARTEX-Pro (three AI systems prototype) — https://github.com/huocai250/ARTEX-Pro
-- artex-Intranet-Extended-Edition (intranet assessment reference)
-- ARTEX-Pro-wpsec (egress/interception governance reference)
+- RuoJi6/ARTEX (main baseline) — https://github.com/RuoJi6/ARTEX
+- huocai250/ARTEX-Pro (three AI systems prototype) — https://github.com/huocai250/ARTEX-Pro
+- panda0x123/artex-ymh (intranet assessment reference) — https://github.com/panda0x123/artex-ymh
+- wpsec/ARTEX-Pro (egress/interception governance reference) — https://github.com/wpsec/ARTEX-Pro
 
 All four reference repositories are AGPL-3.0. Third-party dependencies
 retain their own licenses as recorded in go.mod / web/package.json.
