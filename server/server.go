@@ -345,6 +345,9 @@ func (s *Server) Close() {
 				_ = gw.Close()
 			}
 		}
+		if s.nextSys != nil && s.nextSys.egress != nil {
+			_ = s.nextSys.egress.Close()
+		}
 		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			mgr.Shutdown(sctx)

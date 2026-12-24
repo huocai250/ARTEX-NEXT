@@ -12,7 +12,11 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-type nextLLMAdapter struct{ s *Server }
+type nextLLMAdapter struct {
+	s      *Server
+	usage  *next.UsageTracker
+	logger *next.Logger
+}
 
 func (a nextLLMAdapter) Complete(ctx context.Context, req next.Request) (next.Response, error) {
 	prov, cfg, ok := a.s.globalProvider()
@@ -40,8 +44,19 @@ func (a nextLLMAdapter) Complete(ctx context.Context, req next.Request) (next.Re
 		System: system, Messages: msgs, MaxTokens: maxTokens, Thinking: "disabled",
 	})
 	if err != nil {
+		if a.logger != nil {
+			a.logger.WithCategory(next.LogLLM).Warn(ctx, "llmpool fallback failed",
+				"purpose", req.Purpose, "error", next.Redact(err.Error()))
+		}
 		return next.Response{}, err
 	}
+	if a.logger != nil {
+		a.logger.WithCategory(next.LogLLM).Info(ctx, "llmpool fallback ok",
+			"purpose", req.Purpose, "model", cfg.Model,
+			"input_tokens", usage.InputTokens, "output_tokens", usage.OutputTokens)
+	}
+	// 用量记账由 Router 统一做（本适配器作为 llmpool 兜底 provider），
+	// 此处不重复记账。
 	return next.Response{
 		Text: msg.Text(), Model: cfg.Model, Provider: "llmpool",
 		Usage:   next.Usage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens},

@@ -15,6 +15,38 @@ ARTEX_ORIG_ARGS=("$@")
 # shellcheck source=scripts/deploy-lib.sh
 . ./scripts/deploy-lib.sh
 
+# ---- ARTEX NEXT 本地构建（作者：火柴(huocai250)）----
+# 主服务/网关/沙箱镜像全部由本地 NEXT 代码 build，不用上游 ruoji6/* 镜像。
+# 旧 .env 里残留的上游镜像名自动改成本地名（用户自定义的其它镜像名不动）。
+fix_upstream_image_env(){
+  case "$(env_get ARTEX_IMAGE .env)" in
+    ruoji6/artex|"") env_set ARTEX_IMAGE artex-next .env ;;
+  esac
+  case "$(env_get ARTEX_GATEWAY_IMAGE .env)" in
+    ruoji6/artex-gateway|"") env_set ARTEX_GATEWAY_IMAGE artex-next-gateway .env ;;
+  esac
+  case "$(env_get ARTEX_SANDBOX_IMAGE .env)" in
+    ruoji6/artex-sandbox|"") env_set ARTEX_SANDBOX_IMAGE artex-next-sandbox:latest .env ;;
+  esac
+}
+# 覆盖 deploy-lib 的 pull_docker_images：本地 build 代替拉上游镜像，
+# 只拉第三方基础镜像 postgres。--skip-pull 时跳过（用已构建的本地镜像）。
+pull_docker_images(){
+  if [ "${ARTEX_SKIP_PULL:-0}" = "1" ]; then
+    info_l "已跳过镜像构建/拉取（ARTEX_SKIP_PULL=1，用本地已有镜像）" \
+           "Skipped image build/pull (ARTEX_SKIP_PULL=1, using local images)"
+    return 0
+  fi
+  info_l "本地构建 ARTEX NEXT 镜像（主服务内嵌前端 embedui）…" \
+         "Building ARTEX NEXT images locally (frontend embedded via embedui)..."
+  docker compose -f "$COMPOSE_FILE" build artex docker-socket-proxy artex-perms artex-gateway
+  if ! docker compose -f "$COMPOSE_FILE" --profile build-sandbox build sandbox-image; then
+    warn_l "沙箱镜像构建失败：沙箱工具将不可用，可稍后单独执行 docker compose --profile build-sandbox build sandbox-image" \
+           "Sandbox image build failed; sandbox tools unavailable until built separately"
+  fi
+  docker pull postgres:16-alpine
+}
+
 is_managed_deploy_file(){
   case "$1" in
     update.sh|install.sh|reset-password.sh|start.sh|start.bat|build.sh|dev.sh|\
@@ -190,6 +222,7 @@ update_docker(){
   ok_l "已创建回滚快照：${snap_id}" "Created rollback snapshot: ${snap_id}"
 
   prepare_env_for_docker "$tag" .env
+  fix_upstream_image_env
   prepare_migrated_workspaces ./data
 
   deploy_with_rollback "$snap_id"
@@ -244,8 +277,10 @@ update_local(){
 
   if command -v npm >/dev/null 2>&1; then
     info_l "重建前端静态产物…" "Rebuilding static frontend assets..."
-    ( cd web && npm ci && npm run build:static )
-    rm -rf server/webui/dist && cp -r web/out server/webui/dist
+    # Termux/android-arm64 自动 --webpack、失败清缓存重试、校验 index.html
+    # （旧版此处直跑 build:static，重构建必撞 Turbopack；作者：火柴(huocai250)）。
+    bash deploy/build-frontend.sh \
+      || die_l "前端构建失败，请查看上方日志" "Frontend build failed; see log above"
     info_l "重新编译内嵌单二进制…" "Rebuilding embedded single binary..."
     CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
   else

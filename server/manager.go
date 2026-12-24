@@ -291,9 +291,11 @@ type Manager struct {
 	mu                  sync.RWMutex
 	tasks               map[string]*Task
 	workerConfigChanged func()
-	active              string
-	trafficOn           bool // 流量捕获开关（默认关；settings.traffic_capture）
-	llmRecOn            bool // LLM 录制开关（默认关；settings.llm_record）
+	// onTaskCreated 旧任务创建后回调（NEXT 自动流水线，默认未设置）。
+	onTaskCreated func(id int64)
+	active        string
+	trafficOn     bool // 流量捕获开关（默认关；settings.traffic_capture）
+	llmRecOn      bool // LLM 录制开关（默认关；settings.llm_record）
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
 	webSearchOn      bool
@@ -305,7 +307,11 @@ type Manager struct {
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
-	globalProxy         string
+	globalProxy string
+	// nextEgress ARTEX NEXT 白名单出口代理（ARTEX_NEXT_EGRESS=on 时由
+	// next_wire 注入固定监听地址）。用户未配 globalProxy 时，目标流量
+	// 经它出网并受 Scope 白名单门控（第二轮修复 H5）。
+	nextEgress          string
 	proxyPool           *proxyPoolState
 	forwardProxy        *dynamicForwardProxy
 	proxyPoolConfigured atomic.Bool
@@ -1094,11 +1100,37 @@ func (m *Manager) ProxyAddr() string {
 	}
 	m.mu.RLock()
 	global := m.globalProxy
+	egress := m.nextEgress
 	m.mu.RUnlock()
 	if (global != "" || m.proxyPoolConfigured.Load()) && m.forwardProxy != nil {
 		return m.forwardProxy.Addr()
 	}
-	return maskSecrets(global)
+	if global != "" {
+		return maskSecrets(global)
+	}
+	// NEXT egress 接主链：capture 关时 agent bash/WebFetch 直接经白名单代理。
+	return egress
+}
+
+// SetNextEgressProxy 注入 NEXT 白名单出口代理地址（空=清除）。
+// capture 开时作为 MITM 上游（用户 globalProxy 优先）；关时经 ProxyAddr
+// 直接发给 agent。调用方须重建 agent 使 bash env 生效（启动期注入天然生效）。
+func (m *Manager) SetNextEgressProxy(raw string) {
+	m.mu.Lock()
+	m.nextEgress = strings.TrimSpace(raw)
+	global := m.globalProxy
+	m.mu.Unlock()
+	if m.traffic != nil && global == "" {
+		_ = m.traffic.SetUpstreamProxy(m.nextEgress)
+	}
+	m.syncBrowserMCPProxy()
+}
+
+// NextEgressProxy 返回 NEXT egress 地址（空=未启用）。
+func (m *Manager) NextEgressProxy() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.nextEgress
 }
 
 // ProxyCACert returns the CA cert path agents must trust to verify HTTPS through
@@ -1159,9 +1191,14 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	}
 	m.mu.Lock()
 	m.globalProxy = raw
+	egress := m.nextEgress
 	m.mu.Unlock()
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+		upstream := raw
+		if upstream == "" {
+			upstream = egress
+		}
+		if err := m.traffic.SetUpstreamProxy(upstream); err != nil {
 			return err
 		}
 	}
@@ -1280,8 +1317,19 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 	m.mu.Lock()
 	m.tasks[t.ID] = t
 	m.active = t.ID
+	cb := m.onTaskCreated
 	m.mu.Unlock()
+	if cb != nil {
+		go cb(pt.ID)
+	}
 	return t, nil
+}
+
+// SetOnTaskCreated 设置旧任务创建后回调（NEXT 自动流水线接线）。
+func (m *Manager) SetOnTaskCreated(cb func(id int64)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onTaskCreated = cb
 }
 
 // RenameTaskCategory persists a category name and refreshes every live task DTO
@@ -2063,6 +2111,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2115,6 +2164,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is
