@@ -43,7 +43,11 @@ func (s EnvSecretStore) Get(_ context.Context, name string) (string, error) {
 	if !envNamePattern.MatchString(name) {
 		return "", fmt.Errorf("next: 密钥引用 %q 不是合法环境变量名", name)
 	}
-	return get(name), nil
+	v := get(name)
+	if strings.TrimSpace(v) == name || IsPlaceholderSecretValue(v) {
+		return "", nil // 占位符/示例值不算已配置 Key
+	}
+	return v, nil
 }
 
 // KeyringSecretStore 系统密钥库：默认走 OS 实现（Windows Credential
@@ -68,6 +72,17 @@ var ProfileKeyResolver func(ctx context.Context, profileID string) (string, erro
 // keyring 为空时用 OS 系统密钥库默认实现。
 func ResolveSecretRef(ctx context.Context, ref string, keyring SecretStore) (string, error) {
 	ref = strings.TrimSpace(ref)
+	v, err := resolveSecretRefRaw(ctx, ref, keyring)
+	if err != nil {
+		return "", err
+	}
+	if IsPlaceholderSecretValue(v) {
+		return "", nil // 占位符/示例值不算已配置 Key
+	}
+	return v, nil
+}
+
+func resolveSecretRefRaw(ctx context.Context, ref string, keyring SecretStore) (string, error) {
 	switch {
 	case strings.HasPrefix(ref, "keyring:"):
 		if keyring == nil {

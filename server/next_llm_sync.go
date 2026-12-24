@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -97,10 +96,11 @@ func (s *Server) syncNextLLMFromProfiles() {
 	// 保留非镜像条目。镜像 Provider 靠 profile:<id> Key 引用（或旧命名）识别，
 	// 镜像模型 ID 与其 Provider 同名（真实名称），镜像 Gateway Kind=profile。
 	// 无 Key 的出厂默认 deepseek 条目不展示：已有模型接入配置时去掉，
-	// 只显示同步过来的（用户真设了 DEEPSEEK_API_KEY 则保留）。
+	// 只显示同步过来的（用户真设了 DEEPSEEK_API_KEY 则保留；
+	// .env 里抄了示例占位符不算真 Key，照样去掉默认条目）。
 	dropDefaultSeed := false
 	for _, p := range cfg.Providers {
-		if p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY" && os.Getenv("DEEPSEEK_API_KEY") == "" {
+		if p.Name == "deepseek" && p.APIKeyEnv == "DEEPSEEK_API_KEY" && !next.EnvSecretConfigured("DEEPSEEK_API_KEY") {
 			dropDefaultSeed = true
 		}
 	}

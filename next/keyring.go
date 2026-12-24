@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -107,6 +108,58 @@ func validSecretRef(ref string) bool {
 		return secretAccountPattern.MatchString(name)
 	}
 	return envNamePattern.MatchString(name)
+}
+
+// IsPlaceholderSecretValue 判断密钥值是否为占位符/示例值（如把
+// .env.example 里的 sk-your-api-key 原样抄进 .env）。这类值不算
+// 已配置 Key：不能据此保留出厂默认 Provider，也不能拿去发请求。
+func IsPlaceholderSecretValue(v string) bool {
+	v = strings.Trim(strings.TrimSpace(v), `"'`)
+	if v == "" {
+		return true
+	}
+	lower := strings.ToLower(v)
+	// 模板形态：<...>、${...}、{{...}}。
+	if (strings.HasPrefix(lower, "<") && strings.HasSuffix(lower, ">")) ||
+		(strings.HasPrefix(lower, "${") && strings.HasSuffix(lower, "}")) ||
+		(strings.HasPrefix(lower, "{{") && strings.HasSuffix(lower, "}}")) {
+		return true
+	}
+	switch lower {
+	case "null", "none", "undefined", "placeholder", "example",
+		"change-me", "changeme", "change_me", "replace-me", "replace_me",
+		"your-api-key", "your_api_key", "your-key", "your_key",
+		"api-key", "apikey", "xxx", "xxxx", "xxxxx", "***", "sk-xxx", "sk-xxxx":
+		return true
+	}
+	for _, frag := range []string{
+		"your-api-key", "your_api_key", "your-key", "your_key",
+		"replace-with", "replace_with", "change-me", "changeme",
+		"placeholder", "example-key", "sample-key", "dummy-key",
+	} {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	// 把环境变量名本身填成了值（如 DEEPSEEK_API_KEY=DEEPSEEK_API_KEY）。
+	if regexp.MustCompile(`^[A-Z][A-Z0-9_]*_(API_KEY|KEY|TOKEN|SECRET)$`).MatchString(v) {
+		return true
+	}
+	// sk- 后面全是 x/*/. 的掩码占位。
+	if rest, ok := strings.CutPrefix(lower, "sk-"); ok && rest != "" &&
+		strings.Trim(rest, "x*.") == "" {
+		return true
+	}
+	return false
+}
+
+// EnvSecretConfigured 环境变量里是否有真实（非占位符）密钥。
+func EnvSecretConfigured(name string) bool {
+	v := os.Getenv(name)
+	if strings.TrimSpace(v) == name {
+		return false // 把变量名本身填成了值
+	}
+	return !IsPlaceholderSecretValue(v)
 }
 
 // resolveSecretRefValue 解析引用为真实密钥（只进请求头，不落日志）。
