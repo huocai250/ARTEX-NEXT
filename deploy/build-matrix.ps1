@@ -58,5 +58,9 @@ foreach ($t in $targets) {
   Write-Host "== $($t[0])/$($t[1]) (embedui)"
   go build -tags embedui -trimpath -ldflags "-s -w -buildid= -X main.version=$version" -o "$Out/artex-next-$($t[0])-$($t[1])$ext" ./cmd/artex
   if ($LASTEXITCODE -ne 0) { throw "build failed: $($t -join '/')" }
+  if ($t[0] -eq "windows" -and $t[1] -eq "amd64") {
+    Copy-Item "$Out/artex-next-windows-amd64.exe" "artex-next.exe" -Force
+    Write-Host "[ok] Windows 主程序 -> $((Get-Location).Path)\artex-next.exe"
+  }
 }
 Get-ChildItem $Out

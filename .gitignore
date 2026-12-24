@@ -62,3 +62,5 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+/artex-next.exe
+/artex.exe

@@ -6,7 +6,7 @@ param([Parameter(Position = 0)][string]$Action = "status")
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $ServiceName = "ARTEX-NEXT"
-$Bin = Join-Path $Root "artex.exe"
+$Bin = Join-Path $Root "artex-next.exe"
 if (-not (Test-Path $Bin)) { $Bin = Join-Path $Root "dist\artex-next-windows-amd64.exe" }
 $Nssm = Get-Command nssm -ErrorAction SilentlyContinue
 

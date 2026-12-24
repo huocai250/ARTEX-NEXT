@@ -13,7 +13,7 @@ $Port = if ($env:ARTEX_PORT) { [int]$env:ARTEX_PORT } else { 8787 }
 
 function Find-Bin {
   if ($env:ARTEX_BIN -and (Test-Path $env:ARTEX_BIN)) { return $env:ARTEX_BIN }
-  foreach ($c in @("artex.exe", "dist\artex-next-windows-amd64.exe", "dist\artex-next-windows-arm64.exe")) {
+  foreach ($c in @("artex-next.exe", "artex.exe", "dist\artex-next-windows-amd64.exe", "dist\artex-next-windows-arm64.exe")) {
     if (Test-Path $c) { return (Resolve-Path $c).Path }
   }
   $cmd = Get-Command artex-next -ErrorAction SilentlyContinue
@@ -40,11 +40,10 @@ function Cmd-Install {
   $bin = Find-Bin
   if (-not $bin) { & powershell -ExecutionPolicy Bypass -File deploy\build-matrix.ps1; $bin = Find-Bin }
   if (-not $bin) { throw "构建后仍无二进制" }
-  $dest = Join-Path $env:LOCALAPPDATA "ARTEX-NEXT"
-  New-Item -ItemType Directory -Force $dest | Out-Null
-  Copy-Item $bin (Join-Path $dest "artex-next.exe") -Force
+  $dest = Join-Path $Root "artex-next.exe"
+  if ((Resolve-Path $bin).Path -ne $dest) { Copy-Item $bin $dest -Force }
   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-  Write-Host "已装到 $dest\artex-next.exe"
+  Write-Host "已装到 $dest"
   Write-Host "Windows 服务（管理员 PowerShell）：powershell deploy\windows\install-service.ps1 install"
   Write-Host "启动：powershell deploy\artex-next.ps1 start -> http://localhost:$Port"
 }
@@ -100,7 +99,7 @@ function Cmd-Update {
 }
 function Cmd-Uninstall {
   Cmd-Stop
-  $dest = Join-Path $env:LOCALAPPDATA "ARTEX-NEXT\artex-next.exe"
+  $dest = Join-Path $Root "artex-next.exe"
   if (Test-Path $dest) { Remove-Item $dest -Force; Write-Host "已删 $dest" }
   Write-Host "Windows 服务如已装：管理员运行 powershell deploy\windows\install-service.ps1 uninstall"
   if ($Purge) {

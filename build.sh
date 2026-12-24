@@ -231,7 +231,7 @@ build_target() {
   esac
 
   binary_name="artex"
-  [ "$goos" = "windows" ] && binary_name="artex.exe"
+  [ "$goos" = "windows" ] && binary_name="artex-next.exe"
   if [ -n "${ARTEX_OUTPUT:-}" ] && [ "$ARTEX_RELEASE" != "1" ]; then
     output="$ARTEX_OUTPUT"
   else

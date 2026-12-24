@@ -55,5 +55,9 @@ for target in "${TARGET_LIST[@]}"; do
     -ldflags="-s -w -buildid=" -o "$OUT/artex-next-worker-$os-$arch$ext" ./cmd/artex-next-worker
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
     -ldflags="-s -w -buildid=" -o "$OUT/artex-next-migrate-$os-$arch$ext" ./next/cmd/artex-next-migrate
+  if [ "$os" = "windows" ] && [ "$arch" = "amd64" ]; then
+    cp "$OUT/artex-next-windows-amd64.exe" ./artex-next.exe
+    echo "[ok] Windows 主程序 -> $(pwd)/artex-next.exe"
+  fi
 done
 ls -lh "$OUT"
