@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/internal/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
 const (
 	backgroundArg            = "--artex-internal-background-tool"
 	backgroundExe            = "_ARTEX_BG_EXE"
@@ -28,6 +29,7 @@ const (
 	backgroundSandboxWorkDir = "_ARTEX_BG_SANDBOX_WORKDIR"
 	outputLimitNote          = "\n\n[output truncated at capture limit]"
 )
+
 // The SDK's task manager only accepts a shell command, not an exec hook. Its
 // shell execs this binary in a lightweight helper mode, keeping the manager's
 // task ID, streaming output, notifications, and cancellation semantics.

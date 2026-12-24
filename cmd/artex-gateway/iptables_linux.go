@@ -22,14 +22,14 @@ const (
 )
 
 type iptablesConfig struct {
-	Subnet     string
-	GatewayIP  string
-	TCPPort    int
-	UDPPort    int
-	DNSPort    int
-	ProxyPort  int // explicit MITM proxy port (8788) allowed direct to artex
-	AdminPort  int // admin UI/API port (8787) explicitly rejected from sandbox
-	BridgeName string
+	Subnet       string
+	GatewayIP    string
+	TCPPort      int
+	UDPPort      int
+	DNSPort      int
+	ProxyPort    int // explicit MITM proxy port (8788) allowed direct to artex
+	AdminPort    int // admin UI/API port (8787) explicitly rejected from sandbox
+	BridgeName   string
 	BlockedCIDRs []string
 }
 

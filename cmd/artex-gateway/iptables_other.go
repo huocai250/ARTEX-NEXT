@@ -8,14 +8,14 @@ import (
 )
 
 type iptablesConfig struct {
-	Subnet     string
-	GatewayIP  string
-	TCPPort    int
-	UDPPort    int
-	DNSPort    int
-	ProxyPort  int
-	AdminPort  int
-	BridgeName string
+	Subnet       string
+	GatewayIP    string
+	TCPPort      int
+	UDPPort      int
+	DNSPort      int
+	ProxyPort    int
+	AdminPort    int
+	BridgeName   string
 	BlockedCIDRs []string
 }
 
@@ -27,5 +27,5 @@ func applyIPTables(_ iptablesConfig) error {
 	return fmt.Errorf("iptables transparent interception is only supported on Linux")
 }
 
-func cleanupIPTables(_ iptablesConfig) {}
+func cleanupIPTables(_ iptablesConfig)       {}
 func ensureFwdBlockedCIDRs(_ iptablesConfig) {}

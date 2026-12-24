@@ -827,7 +827,6 @@ func ComputeAnnualPersonaAndRank(rep *AnnualReport) (personaCode string, rankTie
 	return personaCode, rankTier
 }
 
-
 // tableExists reports whether a (possibly absent) NEXT table is present.
 func (d *DB) annualTableExists(ctx context.Context, name string) bool {
 	var reg sql.NullString

@@ -18,7 +18,7 @@
 
 ```bash
 git clone https://github.com/huocai250/ARTEX-NEXT.git
-cd ARTEX-Next
+cd ARTEX-NEXT
 ```
 
 - 算对：目录里有 `docker-compose.yml`、`.env.example`、`deploy/`。

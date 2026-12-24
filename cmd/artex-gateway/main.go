@@ -207,7 +207,6 @@ func main() {
 	// Initial policy fetch (best effort; retries continuously in background).
 	syncPolicy()
 
-
 	if mode == "tun" && runtime.GOOS == "linux" {
 		tunDev, tunErr := openTUN(tunDeviceName)
 		if tunErr != nil {

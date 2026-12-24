@@ -17,4 +17,4 @@ func applyTunRouting(_ iptablesConfig) error {
 	return fmt.Errorf("TUN policy routing is only supported on Linux")
 }
 func reconcileTunRouting(_ *iptablesConfig) bool { return false }
-func cleanupTunRouting(_ iptablesConfig) {}
+func cleanupTunRouting(_ iptablesConfig)         {}

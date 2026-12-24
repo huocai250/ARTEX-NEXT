@@ -10,8 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,15 +20,15 @@ import (
 )
 
 type fakeDockerDaemon struct {
-	mu          sync.Mutex
-	socketPath  string
-	srv         *http.Server
-	ln          net.Listener
-	containers  map[string]map[string]any
-	execs       map[string]map[string]any
-	networks    map[string]map[string]any
-	lastCreate  map[string]any
-	execEchoIn  bool
+	mu         sync.Mutex
+	socketPath string
+	srv        *http.Server
+	ln         net.Listener
+	containers map[string]map[string]any
+	execs      map[string]map[string]any
+	networks   map[string]map[string]any
+	lastCreate map[string]any
+	execEchoIn bool
 }
 
 func startFakeDockerDaemon(t *testing.T) *fakeDockerDaemon {
@@ -517,12 +517,22 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 		{"NetworkMode host", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["NetworkMode"] = "host" })},
 		{"NetworkMode internal", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["NetworkMode"] = "artex-internal" })},
 		{"bind host root", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{"/:/host:rw"} })},
-		{"bind docker sock", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{"/var/run/docker.sock:/workspace:rw"} })},
+		{"bind docker sock", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{"/var/run/docker.sock:/workspace:rw"}
+		})},
 		{"bind data dir root", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{hostData + ":/workspace:rw"} })},
-		{"bind jwt.key via traversal", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{hostData + "/tasks/../jwt.key:/workspace:rw"} })},
-		{"bind propagation rshared", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Binds"] = []string{hostData + "/tasks/1:/workspace:rw,rshared"} })},
-		{"Mounts array smuggling", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Mounts"] = []map[string]any{{"Type": "bind", "Source": "/", "Target": "/host"}} })},
-		{"Devices", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Devices"] = []map[string]any{{"PathOnHost": "/dev/sda"}} })},
+		{"bind jwt.key via traversal", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/../jwt.key:/workspace:rw"}
+		})},
+		{"bind propagation rshared", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/1:/workspace:rw,rshared"}
+		})},
+		{"Mounts array smuggling", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Mounts"] = []map[string]any{{"Type": "bind", "Source": "/", "Target": "/host"}}
+		})},
+		{"Devices", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Devices"] = []map[string]any{{"PathOnHost": "/dev/sda"}}
+		})},
 		{"PortBindings", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["PortBindings"] = map[string]any{} })},
 		{"User root string", "artex-sbx-1", mutate(func(s map[string]any, _ map[string]any) { s["User"] = "root" })},
 		{"User 0:0", "artex-sbx-1", mutate(func(s map[string]any, _ map[string]any) { s["User"] = "0:0" })},
@@ -625,7 +635,9 @@ func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 
 	// Create sandbox container
 	resp = doProxyReq(t, ts.URL, tok, http.MethodPost, "/v1.43/containers/create?name=artex-sbx-inst-task-42", validCreateSpec(hostData, true))
-	var created struct{ ID string `json:"Id"` }
+	var created struct {
+		ID string `json:"Id"`
+	}
 	_ = json.NewDecoder(resp.Body).Decode(&created)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated || created.ID == "" {
@@ -688,7 +700,9 @@ func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 			"WorkingDir":   "/workspace",
 			"User":         "1000:1000",
 		})
-		var ex struct{ ID string `json:"Id"` }
+		var ex struct {
+			ID string `json:"Id"`
+		}
 		_ = json.NewDecoder(resp.Body).Decode(&ex)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated || ex.ID == "" {
