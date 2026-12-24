@@ -96,7 +96,7 @@ export default function Page() {
                 </span>
                 <span className="flex shrink-0 flex-wrap gap-2">
                   {t.risk ? <RiskBadge risk={t.risk} /> : null}
-                  <Badge variant="outline">{t.path ? ui("next.tools.installed") : ui("next.tools.notInstalled")}</Badge>
+                  <Badge variant="outline">{t.path ? ui("next.tools.installed") : t.healthy ? ui("next.tools.builtin") : ui("next.tools.notInstalled")}</Badge>
                   <Badge variant="outline">{t.healthy ? ui("next.tools.healthy") : ui("next.tools.unhealthy")}</Badge>
                   <ExecuteForm tool={t} onDone={executions.reload} />
                 </span>

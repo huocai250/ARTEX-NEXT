@@ -313,6 +313,7 @@ export const nextMessages = {
   "next.tools.empty": ["后端工具注册表为空。", "Backend tool registry is empty."],
   "next.tools.installed": ["已安装", "Installed"],
   "next.tools.notInstalled": ["未安装", "Not installed"],
+  "next.tools.builtin": ["内置适配器", "Built-in adapter"],
   "next.tools.healthy": ["健康", "Healthy"],
   "next.tools.unhealthy": ["不健康", "Unhealthy"],
   "next.tools.execute": ["执行", "Execute"],
