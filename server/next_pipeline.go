@@ -291,6 +291,30 @@ func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, e
 		hosts, cidrs, targets = s.deriveTargetsFromText(task.Description + " " + task.Name)
 	}
 	mergeScope(&scope, hosts, cidrs)
+	// 任务文本明确含子域名（目标列表在 Goal、说明在
+	// Description 时也要认）：目标主机去 www 后入域名范围，
+	// 子域名探活不再被精确主机 Scope 误拒。未声明时仍
+	// 精确主机，不擅自扩围。
+	scopeText := task.Goal + " " + task.Description + " " + task.Name
+	if strings.Contains(scopeText, "子域名") || strings.Contains(scopeText, "子域") ||
+		strings.Contains(strings.ToLower(scopeText), "subdomain") ||
+		strings.Contains(scopeText, "*.") {
+		for _, h := range hosts {
+			if net.ParseIP(h) != nil || !strings.Contains(h, ".") {
+				continue
+			}
+			d := strings.TrimPrefix(h, "www.")
+			found := false
+			for _, old := range scope.Domains {
+				if strings.EqualFold(old, d) {
+					found = true
+				}
+			}
+			if !found {
+				scope.Domains = append(scope.Domains, d)
+			}
+		}
+	}
 	env := next.ScopeFromEnv(nil)
 	mergeScope(&scope, env.Hosts, env.CIDRs)
 	for _, d := range env.Domains {

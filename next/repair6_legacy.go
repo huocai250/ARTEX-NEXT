@@ -56,8 +56,12 @@ type scriptScan struct {
 
 // scriptNetworkTraces 脚本内容网络痕迹（比命令文本更宽：含子进程
 // 执行与服务启动，脚本内出现即按网络能力处理）。
+// subprocess/os.system 本身不是网络写：本地脚本用它查工具
+// 路径（which/where）、跑本地命令不联网。是否联网只看脚本
+// 真实网络痕迹与真实目标（目标逐个查 Scope）；子进程里真正
+// 调网络工具由 scriptContentNetworkTool 的调用位判定。
 var scriptNetworkTraces = append(append([]string{}, networkTraces...),
-	"subprocess", "os.system", "popen", "system(", "exec(", "eval(",
+	"system(", "exec(", "eval(",
 	"__import__", "importlib", "http.server", "socketserver",
 	"file_get_contents", "fsockopen", "stream_socket", "net.dial",
 	"tcpclient", "udpclient", "webrequest", "httpclient",
@@ -68,6 +72,42 @@ var scriptNetworkTraces = append(append([]string{}, networkTraces...),
 
 var scriptPathInContentPat = regexp.MustCompile(
 	`[\w./\-]+\.(?:sh|bash|zsh|py|pl|rb|js|mjs|ts|php|ps1|lua|r|groovy)\b`)
+
+// scriptContentNetworkTool 脚本内容是否真正调用网络工具：
+// 工具名在行首命令位、shell 分隔后、或子进程调用首参位
+// （subprocess.run(["curl",...]) / os.system("curl ...")）
+// 才算。工具名仅出现在清单/字符串里被 which/where 查询
+// （shutil.which("curl")、["where","nmap"]）不是联网执行。
+var subprocessToolPat = regexp.MustCompile(
+	`(?i)(?:subprocess\.\w+|os\.system|popen|system|exec)\s*\(\s*\[?\s*['"]([a-z0-9_.\-]+)['"]`)
+
+func scriptContentNetworkTool(content string) bool {
+	for _, m := range subprocessToolPat.FindAllStringSubmatch(content, -1) {
+		if netTools[baseCommand(m[1])] {
+			return true
+		}
+	}
+	for _, line := range strings.Split(content, "\n") {
+		for _, seg := range strings.FieldsFunc(line, func(r rune) bool {
+			return r == ';' || r == '|' || r == '&'
+		}) {
+			words := commandWords(seg)
+			if len(words) == 0 {
+				continue
+			}
+			// 行首命令位（shell 脚本形态）；引号/赋值/括号开头
+			// 的代码行不走此路，子进程调用位已在上方判定。
+			trimmed := strings.TrimSpace(seg)
+			if trimmed == "" || strings.ContainsRune("'\"([{=", rune(trimmed[0])) {
+				continue
+			}
+			if netTools[baseCommand(words[0])] {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // scanLocalScripts 找出命令将执行的本地脚本并读内容扫描。
 // 覆盖：脚本路径直接执行、解释器带值选项后脚本/-m 模块/-r
@@ -110,7 +150,7 @@ func scanLocalScripts(detail, workDir string) scriptScan {
 			out.ConfigOnly = false
 		}
 		network := len(targets) > 0 || hasAnyTrace(lower, scriptNetworkTraces)
-		if _, isNet := hasNetworkTool(content); isNet {
+		if scriptContentNetworkTool(content) {
 			network = true
 		}
 		if network {

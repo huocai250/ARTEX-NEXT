@@ -300,6 +300,21 @@ func hasNetworkTool(detail string) (string, bool) {
 	return "", false
 }
 
+// knownDomainSuffix 裸点分词尾段是否为真实域名后缀（通用/
+// 国家/内网/保留后缀）。代码属性链尾段（returncode/text/path/
+// argv 等）不在此列，不再误提取为网络目标。
+var knownDomainSuffixes = map[string]bool{}
+
+func init() {
+	for _, t := range strings.Fields("com net org edu gov mil int info biz name pro aero asia cat coop jobs mobi museum travel tel post top xyz site online tech dev app cloud ai io co me tv cc ws bz zone world today life live network digital company agency solutions services systems technology software computer internet web website host hosting domain email group team center centre international global media news blog store shop market finance bank legal health care school university college academy education science research engineering design studio art gallery photo video music games game club social community forum chat vip guru expert tips guide " +
+		"cn hk tw jp kr uk us de fr ru in au ca br it nl es se no fi dk pl tr ir id vn th my sg ph pk bd ng eg za mx ar cl pe ve ua cz sk hu ro bg hr rs gr pt be ch at ie nz il ae sa qa kw iq af np lk mm kh la bn mn kz uz ge am az by md al mk ba me lu mt cy ee lv lt si is ag am fm gg gl gs im lc li md ms nu sh st tc to vc vg vu " +
+		"local internal corp lan home intranet onion test example invalid localhost localdomain arpa") {
+		knownDomainSuffixes[t] = true
+	}
+}
+
+func knownDomainSuffix(tld string) bool { return knownDomainSuffixes[tld] }
+
 // ExtractTargets 从命令/代码文本提取全部网络目标（归一为主机名/IP/CIDR）。
 // 宁可多提取（误拒可申诉）不可漏提取（越界执行）。
 func ExtractTargets(detail string) []string {
@@ -384,6 +399,13 @@ func ExtractTargets(detail string) []string {
 	for _, m := range hostPattern.FindAllString(detail, -1) {
 		tld := strings.ToLower(m[strings.LastIndex(m, ".")+1:])
 		if fileExtDenylist[tld] {
+			continue
+		}
+		// 代码标识符/属性链不是域名：r.returncode、resp.text、
+		// os.path、sys.argv 的尾段不是真实 TLD。裸域名只认
+		// 真实 TLD/内网后缀；URL、host:port、user@host 形态
+		// 上方已提取，不受此限（未知后缀仍 fail-closed）。
+		if !knownDomainSuffix(tld) {
 			continue
 		}
 		add(m)
