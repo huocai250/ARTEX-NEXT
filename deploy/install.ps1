@@ -218,12 +218,12 @@ function Install-Local {
     Copy-Item "web\out" "server\webui\dist" -Recurse
     Write-Host "编译内嵌单二进制..."
     $env:CGO_ENABLED = "0"
-    go build -tags embedui -trimpath -o artex-next.exe ./cmd/artex
+    go build -tags embedui -trimpath -ldflags "-s -w -X main.version=next-local" -o artex-next.exe ./cmd/artex
     Assert-LastExit "Go 编译"
   } else {
     Write-Host "[--] 未检测到 npm：将编译不内嵌前端的后端（前端需另跑 npm run dev）"
     $env:CGO_ENABLED = "0"
-    go build -o artex-next.exe ./cmd/artex
+    go build -ldflags "-s -w -X main.version=next-local" -o artex-next.exe ./cmd/artex
     Assert-LastExit "Go 编译"
   }
   Write-Host "[ok] 编译完成 -> $Root\artex-next.exe"

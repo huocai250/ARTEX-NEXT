@@ -138,6 +138,10 @@ func DefaultLLMConfig(getenv func(string) string) LLMConfig {
 			Name: "deepseek", Kind: kind, BaseURL: base, APIKeyEnv: keyEnv,
 			TimeoutSec: 120, MaxRetries: 2, MaxConcurrent: 4,
 			Gateway: "deepseek-official", Enabled: true,
+			SourceType: "official", Protocol: "openai-compatible",
+		}},
+		Gateways: []GatewayEntry{{
+			Name: "deepseek-official", Kind: "official", BaseURL: base, Enabled: true,
 		}},
 		Models: []ModelEntry{{
 			ID: "deepseek-v4.1-flash", Provider: "deepseek", UpstreamModel: model,
