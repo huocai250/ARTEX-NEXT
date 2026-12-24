@@ -186,6 +186,16 @@ function Install-Local {
   $config = @{ database = @{ host = $dbHost; port = $dbPort; user = $dbUser; password = $dbPass; dbname = $dbName; sslmode = $dbSsl } }
   [IO.File]::WriteAllText((Join-Path $Root "config.json"), ($config | ConvertTo-Json -Depth 3), (New-Object Text.UTF8Encoding($false)))
   Write-Host "[ok] 已生成 config.json"
+  # exe 双击启动优先读 .env 拼 DSN（ARTEX_PG_APP_* / POSTGRES_*），
+  # 必须与 config.json 同步用户刚输入的账号密码，否则读到旧密码认证失败。
+  Env-Set "POSTGRES_HOST" $dbHost
+  Env-Set "POSTGRES_PORT" "$dbPort"
+  Env-Set "POSTGRES_USER" $dbUser
+  Env-Set "POSTGRES_PASSWORD" $dbPass
+  Env-Set "POSTGRES_DB" $dbName
+  Env-Set "POSTGRES_SSLMODE" $dbSsl
+  Env-Set "ARTEX_PG_APP_USER" $dbUser
+  Env-Set "ARTEX_PG_APP_PASSWORD" $dbPass
   Ask-LlmKeys
   $port = Ask-Port
   Env-Set "ARTEX_PORT" "$port"

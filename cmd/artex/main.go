@@ -274,8 +274,12 @@ func dsnFromDotEnv() string {
 	if port == "" {
 		port = "5432"
 	}
+	ssl := os.Getenv("POSTGRES_SSLMODE")
+	if ssl == "" {
+		ssl = "disable"
+	}
 	u := &url.URL{Scheme: "postgres", User: url.UserPassword(user, pass),
-		Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=disable"}
+		Host: net.JoinHostPort(host, port), Path: "/" + db, RawQuery: "sslmode=" + url.QueryEscape(ssl)}
 	return u.String()
 }
 
