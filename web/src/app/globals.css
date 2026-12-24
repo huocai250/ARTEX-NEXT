@@ -63,42 +63,42 @@ These serve as the fallback; there is no separate default.css file. */
   --severity-high: #dc2626;
   --severity-medium: #d97706;
   --severity-low: #475569;
-  --radius: 0.625rem;
+  --radius: 0.75rem;
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: oklch(0.21 0.02 260);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.21 0.02 260);
+  --primary: oklch(0.51 0.19 272);
+  --primary-foreground: oklch(0.99 0.005 272);
+  --secondary: oklch(0.955 0.008 260);
+  --secondary-foreground: oklch(0.28 0.03 260);
+  --muted: oklch(0.955 0.008 260);
+  --muted-foreground: oklch(0.52 0.025 260);
+  --accent: oklch(0.94 0.025 272);
+  --accent-foreground: oklch(0.38 0.15 272);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --border: oklch(0.912 0.01 260);
+  --input: oklch(0.89 0.012 260);
+  --ring: oklch(0.62 0.16 272);
+  --chart-1: oklch(0.55 0.19 272);
+  --chart-2: oklch(0.65 0.13 200);
+  --chart-3: oklch(0.72 0.15 75);
+  --chart-4: oklch(0.62 0.19 15);
+  --chart-5: oklch(0.62 0.14 155);
+  --sidebar: oklch(0.972 0.007 260);
+  --sidebar-foreground: oklch(0.25 0.025 260);
+  --sidebar-primary: oklch(0.51 0.19 272);
+  --sidebar-primary-foreground: oklch(0.99 0.005 272);
+  --sidebar-accent: oklch(0.925 0.03 272);
+  --sidebar-accent-foreground: oklch(0.36 0.16 272);
+  --sidebar-border: oklch(0.905 0.01 260);
+  --sidebar-ring: oklch(0.62 0.16 272);
 
   /* fonts */
   --font-sans: var(--font-geist);
   --font-mono: var(--font-geist-mono);
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: oklch(0.98 0.005 260);
+  --foreground: oklch(0.21 0.02 260);
 }
 
 .dark {
@@ -106,37 +106,37 @@ These serve as the fallback; there is no separate default.css file. */
   --severity-high: #f87171;
   --severity-medium: #fbbf24;
   --severity-low: #94a3b8;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+  --background: oklch(0.155 0.016 260);
+  --foreground: oklch(0.96 0.008 260);
+  --card: oklch(0.205 0.02 260);
+  --card-foreground: oklch(0.96 0.008 260);
+  --popover: oklch(0.22 0.02 260);
+  --popover-foreground: oklch(0.96 0.008 260);
+  --primary: oklch(0.68 0.16 272);
+  --primary-foreground: oklch(0.16 0.03 272);
+  --secondary: oklch(0.27 0.022 260);
+  --secondary-foreground: oklch(0.96 0.008 260);
+  --muted: oklch(0.25 0.02 260);
+  --muted-foreground: oklch(0.72 0.02 260);
+  --accent: oklch(0.3 0.045 272);
+  --accent-foreground: oklch(0.9 0.04 272);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.68 0.16 272);
+  --chart-1: oklch(0.7 0.16 272);
+  --chart-2: oklch(0.72 0.12 200);
+  --chart-3: oklch(0.78 0.14 75);
+  --chart-4: oklch(0.7 0.17 15);
+  --chart-5: oklch(0.7 0.13 155);
+  --sidebar: oklch(0.18 0.018 260);
+  --sidebar-foreground: oklch(0.92 0.01 260);
+  --sidebar-primary: oklch(0.68 0.16 272);
+  --sidebar-primary-foreground: oklch(0.16 0.03 272);
+  --sidebar-accent: oklch(0.3 0.05 272);
+  --sidebar-accent-foreground: oklch(0.92 0.04 272);
+  --sidebar-border: oklch(1 0 0 / 8%);
+  --sidebar-ring: oklch(0.68 0.16 272);
 }
 
 @layer base {
@@ -145,8 +145,30 @@ These serve as the fallback; there is no separate default.css file. */
   }
 
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans), system-ui, sans-serif;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3 {
+    letter-spacing: -0.01em;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 25%, transparent);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--muted-foreground) 35%, transparent);
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
   }
   html {
     @apply font-sans;
