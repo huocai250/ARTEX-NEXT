@@ -94,8 +94,16 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	approvals.Logger = logger
 	hub := next.NewContextHub(sharedStore)
 
+	// 执行模式：审批模式（默认）/ 范围内自动执行（HIGH 范围内自动批准，
+	// CRITICAL 始终人工）。后端统一实例，三大 AI/内网/工具/旧路径共用。
+	execMode := next.ExecutionModeFromEnv(os.Getenv)
+	execMode.Logger = logger
+	if execMode.Mode() == next.ModeScopedAuto {
+		log.Printf("[next] 执行模式=范围内自动执行（HIGH 范围内自动批准，CRITICAL 仍人工审批）")
+	}
 	reg := next.NewToolRegistry()
 	reg.Approver = approvals.Approver()
+	reg.Mode = execMode
 	// CRITICAL 共享开关：工具/session/legacy 同源，API 切换一处全生效。
 	criticalSwitch := next.NewCriticalSwitch(envOn(os.Getenv("ARTEX_NEXT_ENABLE_CRITICAL")))
 	reg.Critical = criticalSwitch
@@ -214,7 +222,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	llmAdmin := &next.LLMAdminAPI{
 		Stack: stack, Store: configStore, Usage: usage, Logger: logger,
 		Fallback: fallback, OnChange: applyStack,
-		OnSave: s.syncProfilesFromNext, // 管理中心→模型接入回写
+		OnSave: s.syncProfilesFromNext,    // 管理中心→模型接入回写
 		OnGet:  s.syncNextLLMFromProfiles, // 读配置前先镜像激活状态，默认模型不显示旧值
 	}
 	s.nextLLMAdmin = llmAdmin
@@ -235,6 +243,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	coord.Hub = hub
 	coord.Approvals = approvals
 	coord.Logger = logger
+	coord.Mode = execMode
 	coord.Tools = tools // RunPipeline LOW/MEDIUM 计划自动真执行（H2）
 	writeback := &legacyWriteback{s: s, unified: unified}
 	if store != nil {
@@ -315,7 +324,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	var egressProxy *next.EgressProxy
 	legacyGate := &next.LegacyGate{
 		Scope: next.ScopeFromEnv(os.Getenv), Critical: criticalSwitch,
-		Approvals: approvals, Logger: logger,
+		Approvals: approvals, Mode: execMode, Logger: logger,
 		Strict:    envOn(os.Getenv("ARTEX_NEXT_LEGACY_GATE_STRICT")),
 		Contained: s.legacyContained,
 		// 任务目标即授权范围：执行 ctx 带 TaskID 时自动解析该任务
@@ -452,6 +461,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	inner.Handle("/api/next/followup/", (&next.FollowupAPI{Followup: followup, Tasks: tasks, Coord: coord}).Handler())
 	inner.Handle("/api/next/intranet", (&next.IntranetAPI{Intranet: intranet, Tasks: tasks, Coord: coord, Hub: hub}).Handler())
 	inner.Handle("/api/next/intranet/", (&next.IntranetAPI{Intranet: intranet, Tasks: tasks, Coord: coord, Hub: hub}).Handler())
+	inner.Handle("/api/next/execution-mode", (&next.ExecutionModeAPI{Manager: execMode}).Handler())
 	inner.Handle("/api/next/tools", (&next.ToolAPI{Tools: tools, Tasks: tasks, Logger: logger}).Handler())
 	inner.Handle("/api/next/tools/", (&next.ToolAPI{Tools: tools, Tasks: tasks, Logger: logger}).Handler())
 	inner.Handle("/api/next/sessions", (&next.SessionAPI{Manager: sessions}).Handler())

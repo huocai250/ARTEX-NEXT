@@ -34,6 +34,49 @@ const STAT_KEYS = [
   "agent_events",
 ] as const;
 
+function ExecutionModeCard() {
+  const q = useNextQuery(() => nextApi.executionMode(), []);
+  const action = useAction();
+  const current = q.data?.mode ?? "approval";
+  async function switchTo(mode: "approval" | "scoped_auto") {
+    if (mode === current) return;
+    const warn =
+      mode === "scoped_auto"
+        ? "切换到范围内自动执行模式？\n\n目标全部在授权范围内时，HIGH 操作将自动批准并审计，不再逐项确认。CRITICAL 始终人工审批，范围外一律拒绝。\n\n请确保授权范围准确。"
+        : "切换回审批模式？HIGH/CRITICAL 操作将逐项人工审批。";
+    if (!window.confirm(warn)) return;
+    const ok = await action.run(async () => {
+      const r = await nextApi.setExecutionMode(mode);
+      return r.mode === "scoped_auto" ? "已切换：范围内自动执行模式" : "已切换：审批模式";
+    }, true);
+    if (ok) q.reload();
+  }
+  return (
+    <div className="space-y-3 rounded-lg border p-4">
+      <p className="font-medium text-sm">执行模式</p>
+      {(q.data?.modes ?? []).map((m) => (
+        <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <div className="min-w-0">
+            <span className="font-medium">{m.name}</span>
+            {current === m.id ? <span className="ml-2 text-xs">当前模式</span> : null}
+            <p className="text-muted-foreground text-xs">{m.description}</p>
+            <p className="text-muted-foreground text-xs">风险：{m.risk}</p>
+          </div>
+          <Button
+            size="sm"
+            variant={current === m.id ? "secondary" : "default"}
+            disabled={current === m.id}
+            onClick={() => switchTo(m.id as "approval" | "scoped_auto")}
+          >
+            {current === m.id ? "使用中" : "切换"}
+          </Button>
+        </div>
+      ))}
+      {q.error && !q.data ? <p className="text-destructive text-xs">{q.error}</p> : null}
+    </div>
+  );
+}
+
 function SystemToggle({
   id,
   defaultOn,
@@ -308,6 +351,7 @@ export default function Page() {
         </div>
         <DiscoveryMaxHostsRow current={systems.data?.discovery_max_hosts} onDone={() => systems.reload()} />
       </div>
+      <ExecutionModeCard />
       <div className="grid gap-4 md:grid-cols-2">
         {llm.error && !llm.data ? (
           <p className="rounded-lg border border-destructive/50 p-4 text-destructive text-sm">

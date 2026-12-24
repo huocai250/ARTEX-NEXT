@@ -59,6 +59,13 @@ paths:
     post:
       summary: Report Agent 生成报告（结构化+Markdown）
       responses: {'200': {description: 报告}}
+  /api/next/execution-mode:
+    get:
+      summary: 查询执行模式（approval/scoped_auto）
+      responses: { '200': { description: OK } }
+    post:
+      summary: 切换执行模式（须 confirm:true；CRITICAL 始终人工审批）
+      responses: { '200': { description: OK }, '400': { description: 未确认或模式无效 } }
   /api/next/tools:
     get:
       summary: 工具清单与健康状态

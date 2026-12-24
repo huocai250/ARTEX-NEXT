@@ -610,7 +610,8 @@ func (s *ToolSystem) gate(ctx context.Context, task *Task, d ToolDef, args map[s
 		return fmt.Errorf("%w: %s", err, d.Name)
 	}
 	approveFrom := scope.EffectiveApproveFrom(s.Registry.ApproveFrom)
-	if d.Risk >= approveFrom {
+	// 范围内自动执行：目标已全量校验在 Scope 内，HIGH 自动批准；CRITICAL 永不自动。
+	if d.Risk >= approveFrom && !s.Registry.Mode.AutoApproveHIGH(d.Risk, !scope.Empty()) {
 		if s.Registry.Approver == nil {
 			return fmt.Errorf("%w: %s（未配置审批器）", ErrNotApproved, d.Name)
 		}

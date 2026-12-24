@@ -670,6 +670,7 @@ type LegacyGate struct {
 	// Critical CRITICAL 共享开关（与工具/session 同源，优先于 EnableCritical）。
 	Critical  *CriticalSwitch
 	Approvals *ApprovalManager
+	Mode      *ExecutionModeManager // scoped_auto 时范围内 HIGH 自动批准
 	Logger    *Logger
 	// Strict Scope 为空时全部拒绝（含纯本地命令）。
 	Strict bool
@@ -936,6 +937,10 @@ func (g *LegacyGate) Check(ctx context.Context, kind, detail string) error {
 	needsHighApproval := ((codeNet || redirectFollow || scriptWrite ||
 		listening || unknownCode) && !readonly ||
 		indirectNeedsApproval) && !contained && !criticalApproved
+	// 范围内自动执行：目标在下方逐个校验 Scope 后才放行（校验失败仍拒绝），
+	// 此处仅免逐项 HIGH 审批；CRITICAL 上方已单独门控，永不自动。
+	scopedAutoHigh := needsHighApproval && g.Mode != nil &&
+		g.Mode.Mode() == ModeScopedAuto && len(targets) > 0
 	// 第十一轮 H2：监听模式经绑定 HIGH/CRITICAL 审批或
 	// Contained 放行并审计（见下方审批消费与审计日志）。
 	if !networkRelevant {
@@ -966,7 +971,7 @@ func (g *LegacyGate) Check(ctx context.Context, kind, detail string) error {
 	}
 	// 第五轮放宽：目标已全部在 Scope 内（上方校验），绑定 HIGH 审批
 	// 一次性消费后放行网络解释器/跟随重定向，不强制 Contained。
-	if needsHighApproval {
+	if needsHighApproval && !scopedAutoHigh {
 		if listening && g.Logger != nil {
 			g.Logger.WithCategory(LogAudit).Warn(ctx, "legacy gate listener approval required",
 				"kind", kind, "listen_tool", listenTool, "listen_port", listenPort)

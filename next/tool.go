@@ -345,9 +345,10 @@ type ToolRegistry struct {
 	mu             sync.RWMutex
 	tools          map[string]ToolSpec
 	Approver       Approver
-	EnableCritical bool            // 默认 false（兼容字段，共享开关优先）
-	Critical       *CriticalSwitch // CRITICAL 共享开关（与 session/legacy 同源）
-	ApproveFrom    RiskLevel       // >= 此等级需审批，默认 HIGH
+	EnableCritical bool                  // 默认 false（兼容字段，共享开关优先）
+	Critical       *CriticalSwitch       // CRITICAL 共享开关（与 session/legacy 同源）
+	ApproveFrom    RiskLevel             // >= 此等级需审批，默认 HIGH
+	Mode           *ExecutionModeManager // 执行模式（scoped_auto 时范围内 HIGH 自动批准）
 }
 
 func NewToolRegistry() *ToolRegistry {
@@ -397,7 +398,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, scope Scope, name string, ar
 		}
 	}
 	approveFrom := scope.EffectiveApproveFrom(r.ApproveFrom)
-	if t.Risk >= approveFrom {
+	// 范围内自动执行：目标已全量校验在 Scope 内（上方），HIGH 自动批准；
+	// CRITICAL 永不自动（Decide 保证）。
+	if t.Risk >= approveFrom && !r.Mode.AutoApproveHIGH(t.Risk, !scope.Empty()) {
 		if r.Approver == nil {
 			return nil, fmt.Errorf("%w: %s（未配置审批器）", ErrNotApproved, name)
 		}

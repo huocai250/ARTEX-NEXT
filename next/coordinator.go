@@ -56,6 +56,7 @@ type Coordinator struct {
 	Tools *ToolSystem
 	// DisableAutoExecute 关闭闭环自动执行（只生成计划/审批）。
 	DisableAutoExecute bool
+	Mode               *ExecutionModeManager // 执行模式（scoped_auto 时范围内 HIGH 自动执行）
 }
 
 func NewCoordinator(tasks *TaskManager) *Coordinator {
@@ -75,6 +76,20 @@ func (c *Coordinator) Register(kind AgentKind, h AgentHandler) error {
 // submitPlanRaised 提交审批前把计划风险抬到工具注册风险下限
 // （第六轮 H2）：批准记录风险不得低于实际执行风险，LLM 自报
 // 低风险不能满足 HIGH/CRITICAL 工具的审批门。
+// autoEligible 范围内自动执行模式下该计划可自动执行（HIGH 且目标在任务 Scope 内）。
+func (c *Coordinator) autoEligible(task *Task, plan PlanTask) bool {
+	if c.Mode == nil || task == nil || plan.Tool == "" {
+		return false
+	}
+	risk := parseRiskLevel(plan.RiskLevel)
+	if c.Tools != nil {
+		if d, ok := c.Tools.def(plan.Tool); ok && risk < d.Risk {
+			risk = d.Risk
+		}
+	}
+	return c.Mode.AutoApproveHIGH(risk, plan.Target != "" && task.Scope.Allows(plan.Target))
+}
+
 func (c *Coordinator) submitPlanRaised(ctx context.Context, taskID string, plan PlanTask, requestedBy string) {
 	if c.Tools != nil {
 		if d, ok := c.Tools.def(plan.Tool); ok && parseRiskLevel(plan.RiskLevel) < d.Risk {
@@ -183,15 +198,15 @@ func (c *Coordinator) Dispatch(ctx context.Context, taskID string, kind AgentKin
 	if c.Approvals != nil {
 		for _, ev := range out {
 			if rec, ok := ev.Payload["recommendation"].(Recommendation); ok &&
-				rec.Plan != nil && rec.Plan.Status == PlanWaitingApproval {
+				rec.Plan != nil && rec.Plan.Status == PlanWaitingApproval && !c.autoEligible(task, *rec.Plan) {
 				c.submitPlanRaised(ctx, taskID, *rec.Plan, string(kind))
 			}
 			if ft, ok := ev.Payload["task"].(FollowupTask); ok &&
-				ft.Plan.Status == PlanWaitingApproval {
+				ft.Plan.Status == PlanWaitingApproval && !c.autoEligible(task, ft.Plan) {
 				c.submitPlanRaised(ctx, taskID, ft.Plan, string(kind))
 			}
 			if plan, ok := ev.Payload["plan"].(PlanTask); ok &&
-				plan.Status == PlanWaitingApproval {
+				plan.Status == PlanWaitingApproval && !c.autoEligible(task, plan) {
 				c.submitPlanRaised(ctx, taskID, plan, string(kind))
 			}
 		}
@@ -265,15 +280,15 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 				plans = append(plans, plan)
 			}
 			for _, plan := range plans {
-				if plan.Status == PlanWaitingApproval {
+				if plan.Status == PlanWaitingApproval && !c.autoEligible(task, plan) {
 					res.PendingApprovals++
 					continue
 				}
 				if c.Tools == nil || c.DisableAutoExecute || plan.Tool == "" {
 					continue
 				}
-				if parseRiskLevel(plan.RiskLevel) >= RiskHigh {
-					continue // 高风险绝不自动执行
+				if parseRiskLevel(plan.RiskLevel) >= RiskHigh && !c.autoEligible(task, plan) {
+					continue // 审批模式高风险不自动执行；scoped_auto 仅范围内 HIGH
 				}
 				// 第十二轮：去重键含参数哈希——同工具同目标
 				// 不同参数是不同计划不得误去重；跨阶段

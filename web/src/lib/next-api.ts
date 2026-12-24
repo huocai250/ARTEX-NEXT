@@ -622,6 +622,13 @@ export const nextApi = {
     ),
   toggleSession: (enabled: boolean) =>
     postJSON<{ ok: boolean; enabled: boolean }>("/api/next/sessions/enabled", { enabled }),
+  executionMode: () =>
+    getJSON<{
+      mode: "approval" | "scoped_auto";
+      modes: { id: string; name: string; description: string; risk: string }[];
+    }>("/api/next/execution-mode"),
+  setExecutionMode: (mode: "approval" | "scoped_auto") =>
+    postJSON<{ mode: string }>("/api/next/execution-mode", { mode, confirm: true }),
   toggleCritical: (enabled: boolean) =>
     postJSON<{ ok: boolean; critical_enabled: boolean }>("/api/next/tools/critical", { enabled }),
   emergencyStop: (stop: boolean) =>
