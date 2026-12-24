@@ -29,7 +29,7 @@ COPY . .
 COPY --from=web-builder /src/web/out ./server/webui/dist
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG ARTEX_BUILD_VERSION=dev
+ARG ARTEX_BUILD_VERSION=next-local
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
       -tags embedui -trimpath \

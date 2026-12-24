@@ -34,7 +34,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-next-local}
     entrypoint: ["/app/artex"]
     command: ["docker-proxy"]
     environment:
@@ -120,7 +120,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-next-local}
     user: "0:0"
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -153,7 +153,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-next-local}
     # 控制面不以 root 运行（必须与 ARTEX_SANDBOX_USER 一致，才能读写沙箱产生的工作区文件）。
     user: ${ARTEX_RUN_AS:-1000:1000}
     depends_on:
@@ -337,7 +337,7 @@ services:
       context: .
       dockerfile: Dockerfile.worker
       args:
-        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-dev}
+        ARTEX_BUILD_VERSION: ${ARTEX_BUILD_VERSION:-next-local}
     user: ${ARTEX_RUN_AS:-1000:1000}
     depends_on:
       postgres:

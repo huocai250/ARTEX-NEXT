@@ -291,7 +291,7 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if !comparable {
 		// 开发构建（dev / git describe 带后缀）没有可比较的版本号。放行只会
 		// 用正式版覆盖掉本地正在调试的二进制，所以直接不给更新。
-		out["reason"] = fmt.Sprintf("当前版本 %q 不是正式发布版本，已禁用一键更新", current)
+		out["reason"] = fmt.Sprintf("当前版本 %q 是本地构建（非 %s 正式 Release），已禁用一键更新；请 git pull 后重跑安装脚本，或发布正式 Release 后再用一键更新", current, selfupdate.Repo)
 	}
 	writeJSON(w, 200, out)
 }
@@ -317,7 +317,7 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	cmp, comparable := selfupdate.CompareVersions(current, rel.TagName)
 	if !comparable {
-		writeErr(w, 400, fmt.Sprintf("当前版本 %q 不是正式发布版本，已禁用一键更新", current))
+		writeErr(w, 400, fmt.Sprintf("当前版本 %q 是本地构建（非 %s 正式 Release），已禁用一键更新；请 git pull 后重跑安装脚本", current, selfupdate.Repo))
 		return
 	}
 	if cmp >= 0 {

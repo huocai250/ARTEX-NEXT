@@ -38,7 +38,7 @@ else
   bash deploy/build-frontend.sh
 fi
 
-VERSION="${ARTEX_BUILD_VERSION:-dev}"
+VERSION="${ARTEX_BUILD_VERSION:-next-local}"
 TARGETS="${ARTEX_TARGETS:-linux/amd64,linux/arm64,windows/amd64,windows/arm64,darwin/amd64,darwin/arm64}"
 OLD_IFS="$IFS"; IFS=','
 # shellcheck disable=SC2206

@@ -36,8 +36,8 @@ import (
 
 // BuildVersion is the backend application version, injected from cmd/artex at
 // startup (which in turn gets it from -ldflags "-X main.version=<tag>").
-// Defaults to "dev" for local builds. Exposed via the authenticated GET /api/version.
-var BuildVersion = "dev"
+// Defaults to "next-local" for local builds. Exposed via the authenticated GET /api/version.
+var BuildVersion = "next-local"
 
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.

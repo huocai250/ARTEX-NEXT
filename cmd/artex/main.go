@@ -30,8 +30,8 @@ import (
 )
 
 // version is the build version, injected at release time via
-// -ldflags "-X main.version=<tag>". Defaults to "dev" for local builds.
-var version = "dev"
+// -ldflags "-X main.version=<tag>". Defaults to "next-local" for local builds.
+var version = "next-local"
 
 const banner = `
     _    ____ _____ _______  __

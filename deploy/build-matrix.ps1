@@ -50,7 +50,7 @@ if ($SkipFrontend) {
   Copy-Item -Recurse "web/out" "server/webui/dist"
 }
 
-$version = if ($env:ARTEX_BUILD_VERSION) { $env:ARTEX_BUILD_VERSION } else { "dev" }
+$version = if ($env:ARTEX_BUILD_VERSION) { $env:ARTEX_BUILD_VERSION } else { "next-local" }
 $targets = @(@("windows","amd64"),@("windows","arm64"),@("linux","amd64"),@("linux","arm64"),@("darwin","amd64"),@("darwin","arm64"))
 foreach ($t in $targets) {
   $env:CGO_ENABLED = "0"; $env:GOOS = $t[0]; $env:GOARCH = $t[1]
