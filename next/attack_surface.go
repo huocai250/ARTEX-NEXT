@@ -277,7 +277,7 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 	ctxJSON, _ := json.Marshal(assets)
 	system := renderPrompt(a.Prompts, "attack_surface", PromptData{
 		Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(ctxJSON),
-	}, "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。每个输入资产至少输出一条，证据薄的资产输出 confidence=insufficient 并在 rationale 写清缺什么信息，不得省略。")
+	}, "你是攻击面分析师，逐资产产出条目指导 Worker。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale,priority。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。每个资产至少一条，不许省略、不许「待深入分析」占位；rationale 写清判定依据（具体端口/服务/响应）、下一步测试面、成功信号、失败换什么方向；禁止保守话术（先复核证据再决定/建议进一步确认/不做漏洞判定），证据够就判定，证据不够标 insufficient 写清缺什么（端口/指纹/HTTP 响应）并给补证据方向；priority 按可利用性和暴露程度排，远程管理面、数据库端口、未认证入口优先。只输出 JSON 数组本体，不要前言或代码围栏。")
 	resp, err := a.LLM.Complete(ctx, Request{
 		Capability: "json", Model: a.Model, MaxTokens: 8192,
 		Purpose: string(AgentAttackSurface),

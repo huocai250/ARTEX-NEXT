@@ -374,7 +374,7 @@ func (a *Advisor) llmAdvise(ctx context.Context, task *Task, in AdvisorInput) ([
 	resp, err := a.LLM.Complete(ctx, Request{
 		Capability: "json", Model: a.Model, MaxTokens: 8192, Purpose: string(AgentAdvisor), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动参谋，只建议不执行。输出 JSON 对象 recommendations，每条锚定输入证据，风险等级如实标注，禁止编造。")},
+			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是渗透参谋，只建议不执行。输出 JSON 对象 recommendations，按优先级排序指导 Worker：每条含目标资产、测试面、判定标准（成功信号）、失败下一步、priority，锚定输入证据，风险等级如实标注，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复已完成测试。只输出 JSON 本体，不要前言或代码围栏。")},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})

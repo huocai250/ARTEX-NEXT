@@ -344,7 +344,7 @@ func (f *Followup) llmFollowup(ctx context.Context, task *Task, in FollowupInput
 	resp, err := f.LLM.Complete(ctx, Request{
 		Capability: "json", Model: f.Model, MaxTokens: 8192, Purpose: string(AgentFollowup), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动续跳。根据结果生成后续任务，输出 JSON 对象 tasks，锚定输入证据，禁止编造。")},
+			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是自动续跳。根据结果生成按优先级排序的后续任务，输出 JSON 对象 tasks：每条 reason 写清目标资产、测试面、判定标准（成功信号）、失败下一步，锚定输入证据，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复历史方向。只输出 JSON 本体，不要前言或代码围栏。")},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
