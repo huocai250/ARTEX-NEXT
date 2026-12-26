@@ -386,9 +386,8 @@ test("notification fields and filters translate without changing API values or t
 });
 
 test("task summaries, archive eligibility and category scope labels switch without altering user content", async () => {
-  const filename = path.resolve(__dirname, "../app/(main)/function/tasks/page.tsx");
-  const source = fs.readFileSync(filename, "utf8");
-  const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // These helpers live in the tasks page's _components modules since the
+  // page split; collect their declarations across the three files.
   const names = [
     "deleteDetails",
     "deleteSummary",
@@ -398,16 +397,30 @@ test("task summaries, archive eligibility and category scope labels switch witho
     "archiveCompressionLabel",
     "companyScopeSummary",
   ];
-  const declarations = tree.statements.filter(
-    (node) =>
-      (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) ||
-      (ts.isVariableStatement(node) &&
-        node.declarationList.declarations.some((declaration) =>
-          ["ARCHIVABLE_STATUSES", "COMPANY_SCOPE_LABELS"].includes(declaration.name.getText(tree)),
-        )),
-  );
+  const declarationTexts = [];
+  let tree; // task-shared.ts tree, reused for the appendUploads check below
+  for (const relative of [
+    "../app/(main)/function/tasks/_components/task-shared.ts",
+    "../app/(main)/function/tasks/_components/task-archives.tsx",
+    "../app/(main)/function/tasks/_components/task-pickers.tsx",
+  ]) {
+    const filename = path.resolve(__dirname, relative);
+    const source = fs.readFileSync(filename, "utf8");
+    const fileTree = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    if (!tree) tree = fileTree;
+    for (const node of fileTree.statements) {
+      if (
+        (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) ||
+        (ts.isVariableStatement(node) &&
+          node.declarationList.declarations.some((declaration) =>
+            ["ARCHIVABLE_STATUSES", "COMPANY_SCOPE_LABELS"].includes(declaration.name.getText(fileTree)),
+          ))
+      )
+        declarationTexts.push(node.getText(fileTree).replace(/^export /, ""));
+    }
+  }
   const helpers = vm.runInNewContext(
-    ts.transpileModule(declarations.map((node) => node.getText(tree)).join("\n") + `\n;({${names.join(",")}})`, {
+    ts.transpileModule(declarationTexts.join("\n") + `\n;({${names.join(",")}})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText,
   );

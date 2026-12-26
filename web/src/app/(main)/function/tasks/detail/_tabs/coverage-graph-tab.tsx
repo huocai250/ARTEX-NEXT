@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { usePolling } from "@/hooks/use-polling";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { CoverageAssetRef, CoverageAssetRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
@@ -782,13 +783,12 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     }
   }, [taskId]);
 
-  React.useEffect(() => {
-    if (!mappingConversationId) return;
-    let cancelled = false;
-    const poll = async () => {
+  const pollMapping = React.useCallback(
+    async (signal: AbortSignal) => {
+      if (!mappingConversationId) return;
       try {
         const state = await api.conversationMessages(mappingConversationId, 0);
-        if (cancelled) return;
+        if (signal.aborted) return;
         if (!state.running) {
           setMapping(false);
           setMappingConversationId(null);
@@ -799,14 +799,14 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       } catch {
         // Keep the spinner while the conversation endpoint is temporarily unavailable.
       }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [mappingConversationId]);
+    },
+    [mappingConversationId],
+  );
+  usePolling((signal) => void pollMapping(signal), 2000, {
+    enabled: !!mappingConversationId,
+    immediate: true,
+    deps: [mappingConversationId],
+  });
 
   React.useEffect(() => {
     fetchGraph();

@@ -14,8 +14,8 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { ContainerProxyControlSection } from "@/components/proxy-route-selector";
 
+import { ContainerProxyControlSection } from "@/components/proxy-route-selector";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,6 +38,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import { fmtBytes } from "@/lib/format-bytes";
@@ -118,17 +119,15 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
   // Poll while the task is running (every 2s until the container reports running,
   // then every 5s) or while the popover is open so live status stays in sync.
   const infoState = info?.state;
-  React.useEffect(() => {
-    if (infoState === "local") return;
-    if (!taskRunning && !open) return;
-    const intervalMs = taskRunning && infoState !== "running" ? 2000 : 5000;
-    const timer = window.setInterval(() => {
+  usePolling(
+    () => {
       if (document.visibilityState === "visible") {
         void fetchInfo(open, true);
       }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [taskRunning, open, infoState, fetchInfo]);
+    },
+    taskRunning && infoState !== "running" ? 2000 : 5000,
+    { enabled: infoState !== "local" && (taskRunning || open) },
+  );
 
   React.useEffect(() => {
     if (infoState === "local") return;

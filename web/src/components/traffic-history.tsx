@@ -48,6 +48,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
@@ -341,10 +342,8 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
   ]);
   // Load the current page. Auto-refresh only on page 0 (newest) so paging back
   // through history isn't yanked out from under the user.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
-  React.useEffect(() => {
-    let alive = true;
-    const load = () => {
+  const loadTraffic = React.useCallback(
+    (signal: AbortSignal) => {
       api
         .traffic(page, size, hostQ, method, queryQ, {
           taskId,
@@ -360,7 +359,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
           order: sort.direction,
         })
         .then((r) => {
-          if (alive) setTraffic(r);
+          if (!signal.aborted) setTraffic(r);
         })
         .catch(() => {
           // Keep the last successful snapshot during transient refresh failures.
@@ -369,43 +368,43 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
         api
           .trafficHosts()
           .then((r) => {
-            if (alive) setHosts(r.hosts ?? []);
+            if (!signal.aborted) setHosts(r.hosts ?? []);
           })
           .catch(() => {
             // Keep the last successful host list during transient refresh failures.
           });
-      } else if (alive) {
+      } else if (!signal.aborted) {
         setHosts([]);
       }
-    };
-    load();
-    const t = setInterval(() => {
-      if (page !== 0) return; // only auto-refresh the newest page
-      load();
-    }, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [
-    page,
-    size,
-    hostQ,
-    method,
-    queryQ,
-    bodyQ,
-    pathQ,
-    statusFilter,
-    respMinQ,
-    respMaxQ,
-    scopeFilter,
-    ownerQ,
-    containerQ,
-    sort,
-    reloadTick,
-    taskId,
-    taskScoped,
-  ]);
+    },
+    [
+      page,
+      size,
+      hostQ,
+      method,
+      queryQ,
+      bodyQ,
+      pathQ,
+      statusFilter,
+      respMinQ,
+      respMaxQ,
+      scopeFilter,
+      ownerQ,
+      containerQ,
+      sort,
+      taskId,
+      taskScoped,
+    ],
+  );
+  // reloadTick 是显式手动重拉触发,故进 deps;tick 只刷第 0 页(最新页)。
+  usePolling(
+    (signal, immediate) => {
+      if (!immediate && page !== 0) return; // only auto-refresh the newest page
+      loadTraffic(signal);
+    },
+    5000,
+    { immediate: true, deps: [loadTraffic, reloadTick] },
+  );
   // Delete traffic for the current host filter (substring) or the checked
   // hosts (exact batch), then refetch.
   const allSelected = hosts.length > 0 && hosts.every((h) => selectedHosts.includes(h.host));
@@ -1018,7 +1017,9 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len, "traffic")}</TableCell>
+                        <TableCell className="text-right text-xs tabular-nums">
+                          {fmtBytes(e.resp_len, "traffic")}
+                        </TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (

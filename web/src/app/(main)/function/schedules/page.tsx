@@ -2,372 +2,30 @@
 
 import * as React from "react";
 
-import {
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  Pause,
-  Play,
-  Plus,
-  Search,
-  Trash2,
-  Zap,
-} from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronRight, Loader2, Pause, Play, Search, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
 
-import { DateSelect } from "@/components/date-select";
+import { formatProxyRouteSummary } from "@/components/proxy-route-selector";
 import { RemarkEditor, ScheduleNameEditor } from "@/components/remark-editor";
-import {
-  formatProxyRouteSummary,
-  normalizeProxyMode,
-  ProxyRouteFields,
-} from "@/components/proxy-route-selector";
-import { TimeSelect } from "@/components/time-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type ScheduleInput } from "@/lib/api";
-import { scheduleDisplay } from "@/lib/schedule-display";
 import { formatMinutesAsClock, weekdayOfDateKey } from "@/lib/schedule-calendar";
+import { scheduleDisplay } from "@/lib/schedule-display";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
+
 import { ScheduleCalendarWorkspace } from "./_components/schedule-calendar-workspace";
-
-const blank: ScheduleInput = {
-  name: "",
-  schedule_type: "weekly",
-  weekdays: [6, 7],
-  start_time: "18:00",
-  end_time: "",
-  task_ids: [],
-  timezone_mode: "beijing",
-  start_immediately: false,
-  proxy_mode: "inherit",
-  proxy_pool_id: "",
-  proxy_url: "",
-};
-
-type ScheduleHistoryEntry = NonNullable<TaskSchedule["history"]>[number];
-
-function historyEventClass(event: ScheduleHistoryEntry) {
-  if (!event.success)
-    return "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300";
-  if (event.action === "running" || event.action === "resume") {
-    return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300";
-  }
-  if (event.action === "outside" || event.action === "pause" || event.action === "paused") {
-    return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300";
-  }
-  return "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300";
-}
-
-function historyDotClass(event: ScheduleHistoryEntry) {
-  if (!event.success) return "bg-red-500";
-  if (event.action === "running" || event.action === "resume") return "bg-emerald-500";
-  if (event.action === "outside" || event.action === "pause" || event.action === "paused") return "bg-amber-500";
-  return "bg-slate-400";
-}
-
-function ScheduleTimeline({ schedule, loading }: { schedule?: TaskSchedule; loading: boolean }) {
-  const { t: translate, i18n } = useLiveTranslation();
-  const { formatTime, historyActionText, scheduleErrorText } = scheduleDisplay(
-    translate,
-    i18n.resolvedLanguage ?? "zh-CN",
-  );
-  if (loading) {
-    return (
-      <div className="flex items-center gap-2 py-4 text-muted-foreground text-sm">
-        <Loader2 className="size-4 animate-spin" />
-        {translate("schedule.loadingTimeline")}
-      </div>
-    );
-  }
-  // The API returns newest first. Keep that order so the latest transition is
-  // visible immediately when a row is expanded.
-  const events = schedule?.history ?? [];
-  if (!events.length) {
-    return <div className="py-4 text-muted-foreground text-sm">{translate("schedule.emptyTimeline")}</div>;
-  }
-  return (
-    <div className="grid gap-3 rounded-lg border bg-muted/20 p-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="font-medium text-sm">{translate("schedule.timeline")}</div>
-        <span className="text-muted-foreground text-xs">
-          {translate("schedule.recentRecords", { count: Math.min(events.length, 20) })}
-        </span>
-      </div>
-      <div className="grid gap-0">
-        {events.slice(0, 20).map((event, index) => (
-          <div key={event.id} className="relative flex gap-3 pb-3 last:pb-0">
-            {index < Math.min(events.length, 20) - 1 ? (
-              <span className="absolute top-4 bottom-0 left-[5px] w-px bg-border" aria-hidden="true" />
-            ) : null}
-            <span
-              className={`relative mt-1.5 size-3 shrink-0 rounded-full border-2 border-background shadow-sm ${historyDotClass(event)}`}
-              title={historyActionText(event.action)}
-            />
-            <div className="min-w-0 flex-1 rounded-md border bg-background px-3 py-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge variant="outline" className={historyEventClass(event)}>
-                  {historyActionText(event.action)}
-                </Badge>
-                <span className="text-muted-foreground">{formatTime(event.created_at)}</span>
-                <span className="text-muted-foreground">
-                  {event.task_id ? translate("schedule.taskId", { id: event.task_id }) : translate("schedule.title")}
-                </span>
-              </div>
-              {event.message ? (
-                <div className={`mt-1 text-xs ${event.success ? "text-muted-foreground" : "text-destructive"}`}>
-                  {scheduleErrorText(event.message)}
-                </div>
-              ) : null}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function statusClass(status: TaskSchedule["status"]) {
-  return (
-    {
-      waiting: "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300",
-      running:
-        "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300",
-      outside:
-        "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300",
-      completed: "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300",
-      error: "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300",
-      paused:
-        "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300",
-    } as Record<TaskSchedule["status"], string>
-  )[status];
-}
-
-function ScheduleForm({
-  value,
-  tasks,
-  proxyPool,
-  onSave,
-  onCancel,
-  saving,
-}: {
-  value: ScheduleInput;
-  tasks: Task[];
-  proxyPool: ProxyPoolEntry[];
-  onSave: (v: ScheduleInput) => void;
-  onCancel?: () => void;
-  saving: boolean;
-}) {
-  const { t: translate, i18n, isEn } = useLiveTranslation();
-  const { weekdays } = scheduleDisplay(translate, i18n.resolvedLanguage ?? "zh-CN");
-  const [draft, setDraft] = React.useState(value);
-  const [taskQuery, setTaskQuery] = React.useState("");
-  const set = (patch: Partial<ScheduleInput>) => setDraft((v) => ({ ...v, ...patch }));
-  const toggleTask = (id: number, checked: boolean) =>
-    set({ task_ids: checked ? [...(draft.task_ids ?? []), id] : (draft.task_ids ?? []).filter((x) => x !== id) });
-  const toggleDay = (day: number) =>
-    set({
-      weekdays: (draft.weekdays ?? []).includes(day)
-        ? (draft.weekdays ?? []).filter((x) => x !== day)
-        : [...(draft.weekdays ?? []), day].sort(),
-    });
-  const filteredTasks = React.useMemo(() => {
-    const query = taskQuery.trim().toLowerCase();
-    if (!query) return tasks;
-    return tasks.filter((task) =>
-      [String(task.id), task.name ?? "", task.description, task.goal].some((value) =>
-        value.toLowerCase().includes(query),
-      ),
-    );
-  }, [taskQuery, tasks]);
-  let taskListContent: React.ReactNode;
-  if (tasks.length === 0) {
-    taskListContent = <span className="text-muted-foreground text-sm">{translate("schedule.noTasks")}</span>;
-  } else if (filteredTasks.length === 0) {
-    taskListContent = <span className="text-muted-foreground text-sm">{translate("schedule.noMatchingTasks")}</span>;
-  } else {
-    taskListContent = filteredTasks.map((task) => (
-      <div key={task.id} className="flex items-center gap-2 py-1 text-sm">
-        <Checkbox
-          id={`schedule-task-${task.id}`}
-          checked={(draft.task_ids ?? []).includes(Number(task.numeric_id ?? task.id))}
-          onCheckedChange={(v) => toggleTask(Number(task.numeric_id ?? task.id), !!v)}
-        />
-        <Label htmlFor={`schedule-task-${task.id}`} className="truncate">
-          #{task.id} {task.name || task.description}
-        </Label>
-      </div>
-    ));
-  }
-  return (
-    <div className="grid gap-4">
-      <div className="grid gap-2">
-        <Label>{translate("schedule.name")}</Label>
-        <Input
-          value={draft.name}
-          onChange={(e) => set({ name: e.target.value })}
-          placeholder={translate("schedule.nameExample")}
-        />
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="grid gap-2">
-          <Label>{translate("schedule.rule")}</Label>
-          <Select
-            value={draft.schedule_type}
-            onValueChange={(value) => set({ schedule_type: value as ScheduleInput["schedule_type"] })}
-          >
-            <SelectTrigger className="h-10 w-full bg-background">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="weekly">{translate("schedule.weekly")}</SelectItem>
-              <SelectItem value="once">{translate("schedule.once")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid gap-2">
-          <Label>{translate("schedule.timezone")}</Label>
-          <Select
-            value={draft.timezone_mode}
-            onValueChange={(value) => set({ timezone_mode: value as ScheduleInput["timezone_mode"] })}
-          >
-            <SelectTrigger className="h-10 w-full bg-background">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="beijing">{translate("schedule.beijing")}</SelectItem>
-              <SelectItem value="system">{translate("schedule.systemTimezone")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      {draft.schedule_type === "once" ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="grid gap-2">
-            <Label>{translate("schedule.startDate")}</Label>
-            <DateSelect
-              value={draft.run_date ?? ""}
-              onValueChange={(value) => set({ run_date: value })}
-              aria-label={translate("schedule.startDate")}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label>{translate("schedule.endDateOptional")}</Label>
-            <DateSelect
-              value={draft.end_date ?? ""}
-              onValueChange={(value) => set({ end_date: value })}
-              optional
-              placeholder={translate("schedule.noEndDate")}
-              aria-label={translate("schedule.endDateAccessible")}
-            />
-          </div>
-        </div>
-      ) : (
-        <div className="grid gap-2">
-          <Label>{translate("schedule.weekdays")}</Label>
-          <div className="flex flex-wrap gap-3">
-            {weekdays.map((label, index) => (
-              <div key={label} className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  id={`schedule-weekday-${index + 1}`}
-                  checked={(draft.weekdays ?? []).includes(index + 1)}
-                  onCheckedChange={() => toggleDay(index + 1)}
-                />
-                <Label htmlFor={`schedule-weekday-${index + 1}`}>{label}</Label>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="grid gap-2">
-          <Label>{translate("schedule.startTime")}</Label>
-          <TimeSelect
-            value={draft.start_time}
-            onValueChange={(value) => set({ start_time: value })}
-            aria-label={translate("schedule.startTime")}
-          />
-        </div>
-        <div className="grid gap-2">
-          <Label>{translate("schedule.endTimeOptional")}</Label>
-          <TimeSelect
-            value={draft.end_time ?? ""}
-            onValueChange={(value) => set({ end_time: value })}
-            optional
-            aria-label={translate("schedule.endTimeAccessible")}
-          />
-        </div>
-      </div>
-      <p className="text-muted-foreground text-xs">{translate("schedule.windowHelp")}</p>
-      <div className="flex items-center gap-2 text-sm">
-        <Checkbox
-          id="schedule-start-immediately"
-          checked={draft.start_immediately}
-          onCheckedChange={(v) => set({ start_immediately: !!v })}
-        />
-        <Label htmlFor="schedule-start-immediately">{translate("schedule.startImmediately")}</Label>
-      </div>
-      <div className="grid gap-2">
-        <Label>{translate("schedule.proxy")}</Label>
-        <ProxyRouteFields
-          value={{
-            mode: normalizeProxyMode(draft.proxy_mode),
-            proxy_pool_id: draft.proxy_pool_id ?? "",
-            proxy_url: draft.proxy_url ?? "",
-          }}
-          onChange={(next) =>
-            set({
-              proxy_mode: next.mode,
-              proxy_pool_id: next.proxy_pool_id,
-              proxy_url: next.proxy_url,
-            })
-          }
-          proxyPool={proxyPool}
-          inheritLabel={translate("schedule.proxyInherit")}
-          idPrefix="schedule-proxy"
-        />
-        <p className="text-muted-foreground text-xs">{translate("schedule.proxyHelp")}</p>
-      </div>
-      <div className="grid gap-2">
-        <div className="flex items-center justify-between gap-3">
-          <Label>{translate("schedule.boundTasks")}</Label>
-          <span className="text-muted-foreground text-xs">
-            {translate("schedule.selectedTasks", { count: (draft.task_ids ?? []).length })}
-          </span>
-        </div>
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={taskQuery}
-            onChange={(event) => setTaskQuery(event.target.value)}
-            placeholder={translate("schedule.searchTasks")}
-            className="h-9 pl-8"
-          />
-        </div>
-        <div className="max-h-40 overflow-auto rounded border p-2">{taskListContent}</div>
-      </div>
-      <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          {translate("schedule.cancel")}
-        </Button>
-        <Button disabled={saving} onClick={() => onSave(draft)}>
-          {saving && <Loader2 className="animate-spin" data-icon="inline-start" />}
-          {translate("schedule.save")}
-        </Button>
-      </div>
-    </div>
-  );
-}
+import { ScheduleForm } from "./_components/schedule-form";
+import { blankSchedule, statusClass } from "./_components/schedule-shared";
+import { ScheduleTimeline } from "./_components/schedule-timeline";
 
 export default function SchedulesPage() {
   const { t: translate, liveT, i18n, isEn } = useLiveTranslation();
@@ -508,7 +166,7 @@ export default function SchedulesPage() {
   const openCreateAtSlot = (dateKey: string, startMin: number, endMin: number) => {
     setEditing({
       value: {
-        ...blank,
+        ...blankSchedule,
         schedule_type: "once",
         run_date: dateKey,
         end_date: "",
@@ -990,7 +648,7 @@ export default function SchedulesPage() {
         serverUtcOffsetMinutes={serverUtcOffsetMinutes}
         query={query}
         onQueryChange={updateQuery}
-        onCreateNew={() => setEditing({ value: { ...blank, task_ids: [] } })}
+        onCreateNew={() => setEditing({ value: { ...blankSchedule, task_ids: [] } })}
         onCreateAtSlot={openCreateAtSlot}
         onEdit={openEdit}
         onDuplicate={openDuplicate}

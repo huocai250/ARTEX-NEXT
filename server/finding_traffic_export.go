@@ -35,11 +35,45 @@ func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage str
 	return zw.Close()
 }
 
+// findingsZipStreamer writes findings into a zip one at a time, carrying
+// the cross-finding state (filename de-duplication, evidence-path
+// de-duplication) that a per-finding call would otherwise lose. Streaming
+// exports feed it from StreamFindingsForExport so the whole set is never
+// held in memory; the batch helpers below are thin loops over it.
+type findingsZipStreamer struct {
+	zw            *zip.Writer
+	store         *evidence.Store
+	stage         string
+	now           time.Time
+	workspaceDir  string
+	used          map[string]int
+	evidencePaths map[string]bool
+}
+
+func newFindingsZipStreamer(zw *zip.Writer, stage string, now time.Time, workspaceDir string) *findingsZipStreamer {
+	return &findingsZipStreamer{
+		zw: zw, store: evidence.New(nil, nil, stage), // private export copy; not subject to GC
+		stage: stage, now: now, workspaceDir: workspaceDir,
+		used: map[string]int{}, evidencePaths: map[string]bool{},
+	}
+}
+
 func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
-	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
-	used := map[string]int{}
-	evidencePaths := map[string]bool{}
+	streamer := newFindingsZipStreamer(zw, stage, now, workspaceDir)
 	for _, f := range findings {
+		if err := streamer.Write(f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Write adds one finding (report md + screenshots + traffic evidence) to
+// the zip. The finding may be released by the caller afterwards.
+func (s *findingsZipStreamer) Write(f *db.DBFinding) error {
+	zw, store, now, workspaceDir := s.zw, s.store, s.now, s.workspaceDir
+	used, evidencePaths := s.used, s.evidencePaths
+	{
 		base := report.FindingFilename(f)
 		name := base
 		if n := used[base]; n > 0 {
@@ -135,8 +169,13 @@ func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage strin
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	// Re-read every compressed entry to validate the finished ZIP, including CRCs,
-	// before the caller starts an HTTP download response.
+	return validateFindingsZip(path)
+}
+
+// validateFindingsZip re-reads every compressed entry to validate the
+// finished ZIP, including CRCs, before the caller starts an HTTP download
+// response — a corrupt export must fail as an error, not as an attachment.
+func validateFindingsZip(path string) error {
 	archive, err := zip.OpenReader(path)
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -140,10 +141,18 @@ type DailyTokenBucket struct {
 // past `days` days across all explorations. Only kind='result' rows carry token
 // counts (the terminal per-run summary), so there is no double-counting.
 func (d *DB) TokenDailyAll(days int) ([]DailyTokenBucket, error) {
+	return d.TokenDailyAllContext(context.Background(), days)
+}
+
+// TokenDailyAllContext is TokenDailyAll with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (d *DB) TokenDailyAllContext(ctx context.Context, days int) ([]DailyTokenBucket, error) {
+	ctx = ctxOrBackground(ctx)
 	if days <= 0 {
 		days = 30
 	}
-	rows, err := d.Query(`
+	rows, err := d.QueryContext(ctx, `
 		SELECT TO_CHAR(DATE_TRUNC('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
 		       COALESCE(SUM(input_tokens), 0),
 		       COALESCE(SUM(output_tokens), 0),
@@ -822,13 +831,21 @@ WHERE exploration_id=$1 AND kind='intent' AND state='open'`, s.expID).Scan(&n)
 // restricted to one state (empty state = all states). For dashboard tallies
 // that only need a number, so callers don't load every node into memory.
 func (s *ExplorationStore) CountByKindState(kind, state string) (int, error) {
+	return s.CountByKindStateContext(context.Background(), kind, state)
+}
+
+// CountByKindStateContext is CountByKindState with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) CountByKindStateContext(ctx context.Context, kind, state string) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	var n int
 	var err error
 	if state == "" {
-		err = s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exploration_nodes
 WHERE exploration_id=$1 AND kind=$2`, s.expID, kind).Scan(&n)
 	} else {
-		err = s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM exploration_nodes
 WHERE exploration_id=$1 AND kind=$2 AND state=$3`, s.expID, kind, state).Scan(&n)
 	}
 	return n, err
@@ -836,7 +853,15 @@ WHERE exploration_id=$1 AND kind=$2 AND state=$3`, s.expID, kind, state).Scan(&n
 
 // GetNode returns one node of this exploration by id (nil, nil if not found).
 func (s *ExplorationStore) GetNode(id int64) (*Node, error) {
-	n, err := scanNode(s.db.QueryRow(`SELECT `+nodeCols+` FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID))
+	return s.GetNodeContext(context.Background(), id)
+}
+
+// GetNodeContext is GetNode with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node, error) {
+	ctx = ctxOrBackground(ctx)
+	n, err := scanNode(s.db.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, id, s.expID))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -1198,7 +1223,15 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id
 
 // Stats returns node counts grouped by kind (for dashboard).
 func (s *ExplorationStore) Stats() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT kind, count(*) FROM exploration_nodes WHERE exploration_id=$1 GROUP BY kind`, s.expID)
+	return s.StatsContext(context.Background())
+}
+
+// StatsContext is Stats with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) StatsContext(ctx context.Context) (map[string]int, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, count(*) FROM exploration_nodes WHERE exploration_id=$1 GROUP BY kind`, s.expID)
 	if err != nil {
 		return nil, err
 	}
@@ -1252,8 +1285,16 @@ func (d *DB) ExplorationDiag(expID int64) (expExists bool, taskRefs int, maxExpI
 // TokenTotal sums token usage across ALL workers for this exploration (whole-task
 // total). Same source as TokenStatsByWorker (kind='result' rows), just ungrouped.
 func (s *ExplorationStore) TokenTotal() (TokenUsage, error) {
+	return s.TokenTotalContext(context.Background())
+}
+
+// TokenTotalContext is TokenTotal with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) TokenTotalContext(ctx context.Context) (TokenUsage, error) {
+	ctx = ctxOrBackground(ctx)
 	var u TokenUsage
-	err := s.db.QueryRow(`SELECT
+	err := s.db.QueryRowContext(ctx, `SELECT
 		COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
 	FROM activity WHERE exploration_id=$1 AND kind='result'`, s.expID).
@@ -1521,7 +1562,15 @@ func (d *DB) GoalCountsAll() (map[int64]GoalCounts, error) {
 // TokenStatsByWorker sums token usage per worker for this exploration (from the
 // kind='result' records that carry usage). Used by the per-agent token display.
 func (s *ExplorationStore) TokenStatsByWorker() ([]TokenUsage, error) {
-	rows, err := s.db.Query(`SELECT COALESCE(worker,''),
+	return s.TokenStatsByWorkerContext(context.Background())
+}
+
+// TokenStatsByWorkerContext is TokenStatsByWorker with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) TokenStatsByWorkerContext(ctx context.Context) ([]TokenUsage, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(worker,''),
 		COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
 	FROM activity WHERE exploration_id=$1 AND kind='result'
@@ -1545,7 +1594,15 @@ func (s *ExplorationStore) TokenStatsByWorker() ([]TokenUsage, error) {
 // activity-history pagination. Main/planner use fixed keys; Worker executions use
 // their intent node id, even when a different work#N process handled a retry.
 func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
-	rows, err := s.db.Query(`SELECT
+	return s.TokenStatsBySessionContext(context.Background())
+}
+
+// TokenStatsBySessionContext is TokenStatsBySession with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) TokenStatsBySessionContext(ctx context.Context) ([]SessionTokenUsage, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT
 		CASE
 			WHEN COALESCE(a.worker,'')='mainagent' THEN 'main:' || COALESCE(a.main_seg,0)::text
 			WHEN COALESCE(a.worker,'')='planner' THEN 'plan'
@@ -1579,6 +1636,14 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
 // Returns items and the new cursor (max id seen).
 func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
+	return s.ActivityListContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListContext is ActivityList with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityListContext(ctx context.Context, nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 300
 	}
@@ -1586,10 +1651,10 @@ func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int)
 	var err error
 	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
 	if nodeID != nil {
-		rows, err = s.db.Query(`SELECT `+cols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, s.expID, *nodeID, sinceID, limit)
 	} else {
-		rows, err = s.db.Query(`SELECT `+cols+`
+		rows, err = s.db.QueryContext(ctx, `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, sinceID, limit)
 	}
 	if err != nil {
@@ -1617,10 +1682,18 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, 
 // intent reopened between API-level checks cannot expose its new in-flight trace.
 // Model reasoning and accounting rows are never inherited.
 func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, limit int) ([]Activity, int64, error) {
+	return s.ActivityListForTerminalIntentContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListForTerminalIntentContext is ActivityListForTerminalIntent with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityListForTerminalIntentContext(ctx context.Context, nodeID, sinceID int64, limit int) ([]Activity, int64, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 300
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
@@ -1691,6 +1764,14 @@ func (f ActivitySessionFilter) cond(argStart int) (string, []any) {
 // still-older steps exist before the returned window (so the client can stop loading
 // on scroll-up). Summary-only columns — detail is lazy-loaded via ActivityDetail.
 func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, limit int) ([]Activity, bool, error) {
+	return s.ActivityPageContext(context.Background(), f, before, limit)
+}
+
+// ActivityPageContext is ActivityPage with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityPageContext(ctx context.Context, f ActivitySessionFilter, before int64, limit int) ([]Activity, bool, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 200
 	}
@@ -1705,7 +1786,7 @@ func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, l
 	q := fmt.Sprintf(`SELECT `+cols+`
 FROM activity WHERE exploration_id=$1%s AND ($%d <= 0 OR id < $%d)
 ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1738,10 +1819,18 @@ ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
 // combines ownership, terminal-state and row-kind checks in one query, closing
 // the race where a previously completed source intent is reopened before paging.
 func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, limit int) ([]Activity, bool, error) {
+	return s.ActivityPageForTerminalIntentContext(context.Background(), nodeID, before, limit)
+}
+
+// ActivityPageForTerminalIntentContext is ActivityPageForTerminalIntent with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityPageForTerminalIntentContext(ctx context.Context, nodeID, before int64, limit int) ([]Activity, bool, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
@@ -1783,8 +1872,16 @@ func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, l
 // the live tail (id>cursor) meet with no gap — deliberately task-level, not per
 // session, since one SSE covers the whole task.
 func (s *ExplorationStore) ActivityMaxID() (int64, error) {
+	return s.ActivityMaxIDContext(context.Background())
+}
+
+// ActivityMaxIDContext is ActivityMaxID with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityMaxIDContext(ctx context.Context) (int64, error) {
+	ctx = ctxOrBackground(ctx)
 	var max sql.NullInt64
-	err := s.db.QueryRow(`SELECT MAX(id) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&max)
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM activity WHERE exploration_id=$1`, s.expID).Scan(&max)
 	if err != nil {
 		return 0, err
 	}
@@ -1802,8 +1899,16 @@ type MainSession struct {
 
 // CurrentMainSeg returns the highest main-session segment (0 when none created yet).
 func (s *ExplorationStore) CurrentMainSeg() (int, error) {
+	return s.CurrentMainSegContext(context.Background())
+}
+
+// CurrentMainSegContext is CurrentMainSeg with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) CurrentMainSegContext(ctx context.Context) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	var seg int
-	err := s.db.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&seg)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM main_sessions WHERE exploration_id=$1`, s.expID).Scan(&seg)
 	return seg, err
 }
 
@@ -1844,8 +1949,16 @@ RETURNING seq, created_at`, s.expID).Scan(&m.Seq, &m.CreatedAt)
 
 // ActivityDetail lazily returns the full detail blob for one step.
 func (s *ExplorationStore) ActivityDetail(id int64) (string, error) {
+	return s.ActivityDetailContext(context.Background(), id)
+}
+
+// ActivityDetailContext is ActivityDetail with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityDetailContext(ctx context.Context, id int64) (string, error) {
+	ctx = ctxOrBackground(ctx)
 	var d sql.NullString
-	err := s.db.QueryRow(`SELECT detail FROM activity WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&d)
+	err := s.db.QueryRowContext(ctx, `SELECT detail FROM activity WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&d)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -2052,6 +2165,14 @@ AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, exclud
 // scoped to this exploration. thinking rows are skipped (never returned, even if
 // their id is asked for). Order is ascending id, not the input order.
 func (s *ExplorationStore) ActivityByIDs(ids []int64) ([]Activity, error) {
+	return s.ActivityByIDsContext(context.Background(), ids)
+}
+
+// ActivityByIDsContext is ActivityByIDs with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityByIDsContext(ctx context.Context, ids []int64) ([]Activity, error) {
+	ctx = ctxOrBackground(ctx)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -2062,7 +2183,7 @@ func (s *ExplorationStore) ActivityByIDs(ids []int64) ([]Activity, error) {
 		ph[i] = fmt.Sprintf("$%d", i+2)
 		args[i+1] = id
 	}
-	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
+	rows, err := s.db.QueryContext(ctx, `SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
 FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+strings.Join(ph, ",")+`) ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -2084,6 +2205,14 @@ FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+strings.
 // source work, and thinking. Local callers that need legacy behavior use
 // ActivityByIDs instead.
 func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activity, error) {
+	return s.ActivityByIDsForTerminalIntentsContext(context.Background(), ids)
+}
+
+// ActivityByIDsForTerminalIntentsContext is ActivityByIDsForTerminalIntents with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityByIDsForTerminalIntentsContext(ctx context.Context, ids []int64) ([]Activity, error) {
+	ctx = ctxOrBackground(ctx)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -2094,7 +2223,7 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 		ph[i] = fmt.Sprintf("$%d", i+2)
 		args[i+1] = id
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 		WHERE a.exploration_id=$1 AND a.kind NOT IN ('thinking','usage') AND n.kind='intent'

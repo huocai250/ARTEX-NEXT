@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { usePolling } from "@/hooks/use-polling";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import {
   type LlmConfig,
@@ -194,17 +195,14 @@ export default function Page() {
     [liveUI],
   );
 
+  // 定时+聚焦刷新：模型接入页切换激活后，本页默认模型自动跟随，
+  // 不用手动刷新，也不会拿旧状态整表保存覆盖后端同步结果。
+  // 首拉 load(true) 带刷新态,后续 tick load(false) 静默跟随。
+  usePolling((_signal, immediate) => void load(immediate), 15000, { immediate: true, deps: [load] });
   useEffect(() => {
-    void load(true);
-    // 定时+聚焦刷新：模型接入页切换激活后，本页默认模型自动跟随，
-    // 不用手动刷新，也不会拿旧状态整表保存覆盖后端同步结果。
-    const timer = setInterval(() => void load(false), 15000);
     const onFocus = () => void load(false);
     window.addEventListener("focus", onFocus);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
+    return () => window.removeEventListener("focus", onFocus);
   }, [load]);
 
   // 保存到后端。quick（设默认/设备用/启停/Agent 下拉/故障转移）：乐观更新、

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 	"strings"
@@ -22,7 +23,15 @@ type ConvTokenSummary struct {
 // ConversationTokenSummaries returns one row per conversation with its summed
 // result-row token usage (0 for conversations with no completed run yet).
 func (d *DB) ConversationTokenSummaries() ([]ConvTokenSummary, error) {
-	rows, err := d.Query(`
+	return d.ConversationTokenSummariesContext(context.Background())
+}
+
+// ConversationTokenSummariesContext is ConversationTokenSummaries with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (d *DB) ConversationTokenSummariesContext(ctx context.Context) ([]ConvTokenSummary, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := d.QueryContext(ctx, `
 SELECT c.llm_profile_id, c.created_at::text,
        COALESCE(sum(ca.input_tokens),0), COALESCE(sum(ca.output_tokens),0),
        COALESCE(sum(ca.cache_read_tokens),0), COALESCE(sum(ca.cache_write_tokens),0)

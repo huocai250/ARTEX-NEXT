@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1084,13 +1085,21 @@ RETURNING id`,
 
 // QueryByType returns assets rows of a given type, newest first.
 func (s *AssetStore) QueryByType(typ string, limit, offset int) ([]*Asset, error) {
+	return s.QueryByTypeContext(context.Background(), typ, limit, offset)
+}
+
+// QueryByTypeContext is QueryByType with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) QueryByTypeContext(ctx context.Context, typ string, limit, offset int) ([]*Asset, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 50
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, type, company_id, array_to_json(task_ids)::text,
        COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
        COALESCE(c_segment::text,''), port,
@@ -1114,14 +1123,30 @@ LIMIT $2 OFFSET $3`, typ, limit, offset)
 
 // CountByType returns the total number of assets of a type (for server-side pagination).
 func (s *AssetStore) CountByType(typ string) (int, error) {
+	return s.CountByTypeContext(context.Background(), typ)
+}
+
+// CountByTypeContext is CountByType with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountByTypeContext(ctx context.Context, typ string) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM assets WHERE type = $1`, typ).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM assets WHERE type = $1`, typ).Scan(&n)
 	return n, err
 }
 
 // QueryByCompany returns assets for a company, optionally filtered by type.
 // limit <= 0 means no limit.
 func (s *AssetStore) QueryByCompany(companyID int64, typ string, limit, offset int) ([]*Asset, error) {
+	return s.QueryByCompanyContext(context.Background(), companyID, typ, limit, offset)
+}
+
+// QueryByCompanyContext is QueryByCompany with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) QueryByCompanyContext(ctx context.Context, companyID int64, typ string, limit, offset int) ([]*Asset, error) {
+	ctx = ctxOrBackground(ctx)
 	q := `SELECT id, type, company_id, array_to_json(task_ids)::text,
        COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
        COALESCE(c_segment::text,''), port,
@@ -1139,7 +1164,7 @@ FROM assets WHERE company_id = $1`
 		q += fmt.Sprintf(` AND type = $%d`, len(args))
 	}
 	q += pageClause(&args, limit, offset)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1148,6 +1173,14 @@ FROM assets WHERE company_id = $1`
 }
 
 func (s *AssetStore) CountByCompany(companyID int64, typ string) (int, error) {
+	return s.CountByCompanyContext(context.Background(), companyID, typ)
+}
+
+// CountByCompanyContext is CountByCompany with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountByCompanyContext(ctx context.Context, companyID int64, typ string) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	q := `SELECT count(*) FROM assets WHERE company_id = $1`
 	args := []any{companyID}
 	if typ != "" {
@@ -1155,7 +1188,7 @@ func (s *AssetStore) CountByCompany(companyID int64, typ string) (int, error) {
 		q += fmt.Sprintf(` AND type = $%d`, len(args))
 	}
 	var n int
-	err := s.db.QueryRow(q, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
 }
 
@@ -1174,6 +1207,14 @@ func pageClause(args *[]any, limit, offset int) string {
 
 // QueryByTask returns assets rows that have a given task_id in task_ids.
 func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([]*Asset, error) {
+	return s.QueryByTaskContext(context.Background(), taskID, typ, limit, offset)
+}
+
+// QueryByTaskContext is QueryByTask with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) QueryByTaskContext(ctx context.Context, taskID int64, typ string, limit, offset int) ([]*Asset, error) {
+	ctx = ctxOrBackground(ctx)
 	q := `SELECT id, type, company_id, array_to_json(task_ids)::text,
        COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''),
        COALESCE(c_segment::text,''), port,
@@ -1191,7 +1232,7 @@ FROM assets WHERE $1 = ANY(task_ids)`
 		q += fmt.Sprintf(` AND type = $%d`, len(args))
 	}
 	q += pageClause(&args, limit, offset)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1200,13 +1241,21 @@ FROM assets WHERE $1 = ANY(task_ids)`
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+	if err := s.hydrateTaskAssetSourcesContext(ctx, taskID, assets); err != nil {
 		return nil, err
 	}
 	return assets, nil
 }
 
 func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
+	return s.CountByTaskContext(context.Background(), taskID, typ)
+}
+
+// CountByTaskContext is CountByTask with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountByTaskContext(ctx context.Context, taskID int64, typ string) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	q := `SELECT count(*) FROM assets WHERE $1 = ANY(task_ids)`
 	args := []any{taskID}
 	if typ != "" {
@@ -1214,12 +1263,20 @@ func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
 		q += fmt.Sprintf(` AND type = $%d`, len(args))
 	}
 	var n int
-	err := s.db.QueryRow(q, args...).Scan(&n)
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
 }
 
 func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
+	return s.CountsByTypeForTaskContext(context.Background(), taskID)
+}
+
+// CountsByTypeForTaskContext is CountsByTypeForTask with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountsByTypeForTaskContext(ctx context.Context, taskID int64) (map[string]int, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := s.db.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -1465,10 +1522,18 @@ func (s *AssetStore) DeleteByIDs(ids []int64) (int64, error) {
 
 // CountsByType coalesces dashboard scans for five seconds.
 func (s *AssetStore) CountsByType() (map[string]int, error) {
+	return s.CountsByTypeContext(context.Background())
+}
+
+// CountsByTypeContext is CountsByType with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountsByTypeContext(ctx context.Context) (map[string]int, error) {
+	ctx = ctxOrBackground(ctx)
 	s.db.typeCountsMu.Lock()
 	defer s.db.typeCountsMu.Unlock()
 	if !time.Now().Before(s.db.typeCountsUntil) {
-		rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets GROUP BY type`)
+		rows, err := s.db.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets GROUP BY type`)
 		if err != nil {
 			return nil, err
 		}

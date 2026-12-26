@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { usePolling } from "@/hooks/use-polling";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
@@ -1013,9 +1014,12 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const latestLoad = React.useRef(load);
   latestLoad.current = load;
 
+  usePolling((_signal, immediate) => load(immediate ? "full" : "poll"), 5000, {
+    immediate: true,
+    deps: [load],
+  });
+
   React.useEffect(() => {
-    void load("full");
-    const timer = setInterval(() => void load("poll"), 5000);
     const onVisible = () => {
       if (!document.hidden) void load("poll");
     };
@@ -1023,7 +1027,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     return () => {
       request.current++;
       inFlight.current = null;
-      clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [load]);

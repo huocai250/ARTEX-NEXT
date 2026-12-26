@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { usePolling } from "@/hooks/use-polling";
 import { localizedError } from "@/i18n/errors";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
@@ -115,38 +116,39 @@ export function IntelligencePanel({
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh explicitly reloads this resource after a user action.
-  React.useEffect(() => {
-    let alive = true;
-    let busy = false;
-    const load = async () => {
-      if (busy) return;
-      busy = true;
+  // busy 按查询条件记:筛选变化时旧请求未回也不挡新查询首拉。
+  const intelligenceBusyForRef = React.useRef<string | null>(null);
+  const loadIntelligence = React.useCallback(
+    async (signal: AbortSignal) => {
+      const busyKey = `${scope}|${scopeId}|${kind}|${status}|${query}|${page}`;
+      if (intelligenceBusyForRef.current === busyKey) return;
+      intelligenceBusyForRef.current = busyKey;
       try {
         const params = new URLSearchParams({ limit: "25", offset: String(page * 25) });
         if (kind !== "all") params.set("kind", kind);
         if (status !== "all") params.set("status", status);
         if (query) params.set("q", query);
         const result = await api.intelligence(scope, scopeId, params);
-        if (alive) {
+        if (!signal.aborted) {
           setData(result);
           setError(null);
         }
       } catch (e) {
-        if (alive) setError(e as Error);
+        if (!signal.aborted) setError(e as Error);
       } finally {
-        busy = false;
+        if (intelligenceBusyForRef.current === busyKey) intelligenceBusyForRef.current = null;
       }
-    };
-    void load();
-    const timer = setInterval(() => {
-      if (!document.hidden) void load();
-    }, 8000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [scope, scopeId, kind, status, query, page, refresh]);
+    },
+    [scope, scopeId, kind, status, query, page],
+  );
+  // refresh 显式触发用户操作后的重拉,故进 deps;tick 时页面隐藏则跳过。
+  usePolling(
+    (signal, immediate) => {
+      if (immediate || !document.hidden) void loadIntelligence(signal);
+    },
+    8000,
+    { immediate: true, deps: [scope, scopeId, kind, status, query, page, refresh] },
+  );
   const open = (item: TaskIntelligence) => setSelected(item);
   const close = () => setSelected(null);
   const navigate = () => {

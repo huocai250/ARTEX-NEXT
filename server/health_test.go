@@ -1,10 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestHealthGateAndResponse(t *testing.T) {
@@ -149,5 +153,62 @@ func TestVersionRequiresAuthentication(t *testing.T) {
 				t.Fatal("version response must not be cached")
 			}
 		})
+	}
+}
+
+// TestHealthReallyChecksDB: health must fail (503, ok=false, no leaked detail)
+// when the DB ping fails, when no DB is configured at all, and must respect
+// request-context cancellation instead of hanging on a stuck ping.
+func TestHealthReallyChecksDB(t *testing.T) {
+	// Ping failure -> 503.
+	s, _ := basicAuthTestServer(t)
+	s.healthPing = func(context.Context) error { return errors.New("dial postgres: connection refused (secret-dsn)") }
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ping failure status=%d, want 503: %s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 1 || body["ok"] != false {
+		t.Fatalf("unhealthy body=%s, want exactly {\"ok\":false}", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "secret-dsn") {
+		t.Fatal("health leaked DB error detail")
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("unhealthy response must not be cached")
+	}
+
+	// No DB configured (no ping override, no manager) -> 503, not static ok.
+	s2, _ := basicAuthTestServer(t)
+	s2.healthPing = nil
+	w = httptest.NewRecorder()
+	s2.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("no-DB status=%d, want 503: %s", w.Code, w.Body.String())
+	}
+
+	// Stuck ping + cancelled request context -> returns promptly with 503.
+	s3, _ := basicAuthTestServer(t)
+	s3.healthPing = func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodGet, "/api/health", nil).WithContext(ctx)
+	w = httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { s3.Handler().ServeHTTP(w, r); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("health hung on stuck ping despite cancelled context")
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cancelled status=%d, want 503", w.Code)
 	}
 }

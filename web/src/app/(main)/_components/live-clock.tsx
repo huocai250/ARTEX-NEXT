@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { useTranslation } from "react-i18next";
 
+import { usePolling } from "@/hooks/use-polling";
 import { cn } from "@/lib/utils";
 
 function formatClock(value: Date) {
@@ -15,12 +16,7 @@ export function LiveClock({ className }: { className?: string }) {
   const { t } = useTranslation();
   const [now, setNow] = React.useState<Date | null>(null);
 
-  React.useEffect(() => {
-    const update = () => setNow(new Date());
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  usePolling(() => setNow(new Date()), 1000, { immediate: true });
 
   return (
     <time

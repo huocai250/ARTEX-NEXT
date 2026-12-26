@@ -2,13 +2,14 @@
 // ARTEX NEXT 共享 UI。作者：火柴(huocai250)。参考 ARTEX / ARTEX-Pro，AGPL-3.0。
 // 数据一律来自 /api/next/* 真实查询/写操作；失败显示明确错误，空数据显示空状态，不编造、不假成功。
 // 文案走 i18n（next.*），查询默认轮询实时刷新（页面隐藏时暂停）。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { usePolling } from "@/hooks/use-polling";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { type NextTask, nextApi } from "@/lib/next-api";
 
@@ -37,14 +38,13 @@ export function HealthBadge({ name }: { name: string }) {
   const { ui } = useUITranslation();
   const [s, setS] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
+  const loadHealth = useCallback(
+    (signal: AbortSignal) => {
       if (document.hidden) return;
       nextApi
         .health(name)
         .then((h) => {
-          if (!alive) return;
+          if (signal.aborted) return;
           setRunning(h.ok && h.enabled !== false);
           setS(
             h.ok
@@ -55,19 +55,15 @@ export function HealthBadge({ name }: { name: string }) {
           );
         })
         .catch((e: unknown) => {
-          if (alive) {
+          if (!signal.aborted) {
             setRunning(false);
             setS(ui("next.health.failed", { error: e instanceof Error ? e.message : String(e) }));
           }
         });
-    };
-    load();
-    const t = setInterval(load, NEXT_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [name, ui]);
+    },
+    [name, ui],
+  );
+  usePolling(loadHealth, NEXT_POLL_MS, { immediate: true, deps: [name, ui] });
   return (
     <Badge
       variant="outline"
@@ -77,7 +73,9 @@ export function HealthBadge({ name }: { name: string }) {
           : "border-border bg-muted/60 text-muted-foreground"
       }
     >
-      <span className={`size-1.5 rounded-full ${running ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/50"}`} />
+      <span
+        className={`size-1.5 rounded-full ${running ? "animate-pulse bg-emerald-500" : "bg-muted-foreground/50"}`}
+      />
       {s ?? ui("next.health.checking")}
     </Badge>
   );
@@ -185,14 +183,14 @@ export function useNextQuery<T>(
       .finally(() => setLoading(false));
     // biome-ignore lint/correctness/useExhaustiveDependencies: deps 由调用方传入，fn 经 ref 读取
   }, deps);
-  useEffect(() => {
-    reload();
-    if (!pollMs) return;
-    const t = setInterval(() => {
-      if (!document.hidden) reload();
-    }, pollMs);
-    return () => clearInterval(t);
-  }, [reload, pollMs]);
+  // pollMs=0 时只首拉不轮询(immediateWhenDisabled);tick 时页面隐藏暂停。
+  usePolling(
+    (_signal, immediate) => {
+      if (immediate || !document.hidden) reload();
+    },
+    pollMs || null,
+    { immediate: true, immediateWhenDisabled: true, deps: [reload] },
+  );
   return { data, error, loading, updatedAt, reload };
 }
 
@@ -392,7 +390,10 @@ export function ApprovalQueue({ taskId = "" }: { taskId?: string }) {
         {(d) => (
           <div className="space-y-2">
             {d.approvals.map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 p-3.5 text-sm transition-colors hover:bg-muted/50">
+              <div
+                key={a.id}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 p-3.5 text-sm transition-colors hover:bg-muted/50"
+              >
                 <span className="font-medium">{a.tool || a.id}</span>
                 {a.target ? <Badge variant="outline">{a.target}</Badge> : null}
                 {a.risk ? <RiskBadge risk={a.risk} /> : null}

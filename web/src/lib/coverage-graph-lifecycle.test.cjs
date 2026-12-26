@@ -114,6 +114,9 @@ function mount() {
   const exports = {};
   vm.runInNewContext(compiled + "\nexports.GraphInnerForTest = GraphInner;", {
     exports,
+    AbortController,
+    setInterval,
+    clearInterval,
     console: { error: (...args) => errors.push(args) },
     URL,
     Map,
@@ -132,6 +135,27 @@ function mount() {
           },
         };
       if (id === "@/lib/utils") return { cn: () => "" };
+      if (id === "@/hooks/use-polling")
+        return {
+          // Faithful-enough stand-in for the shared polling hook, driven by
+          // this harness's manual effect runner.
+          usePolling: (callback, intervalMs, options = {}) => {
+            react.useEffect(() => {
+              const controller = new AbortController();
+              const active = options.enabled !== false && intervalMs !== null && intervalMs > 0;
+              if (!active) {
+                if (options.immediate && options.immediateWhenDisabled) void callback(controller.signal, true);
+                return () => controller.abort();
+              }
+              if (options.immediate) void callback(controller.signal, true);
+              const timer = setInterval(() => void callback(controller.signal, false), intervalMs);
+              return () => {
+                controller.abort();
+                clearInterval(timer);
+              };
+            });
+          },
+        };
       return {};
     },
   });

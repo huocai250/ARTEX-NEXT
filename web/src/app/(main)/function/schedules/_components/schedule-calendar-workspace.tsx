@@ -35,6 +35,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import type { ScheduleInput } from "@/lib/api";
 import {
@@ -656,10 +657,7 @@ export function ScheduleCalendarWorkspace({
       setTickNowMs(Date.now());
     }
   }, [serverTimeISO]);
-  React.useEffect(() => {
-    const timer = setInterval(() => setTickNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  usePolling(() => setTickNowMs(Date.now()), 30_000);
 
   const serverOffset = serverUtcOffsetMinutes ?? -new Date().getTimezoneOffset();
   const [clockMode, setClockMode] = React.useState<CalendarClockMode>("server");

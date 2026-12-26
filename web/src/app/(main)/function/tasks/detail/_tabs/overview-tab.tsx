@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { usePolling } from "@/hooks/use-polling";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type {
@@ -350,13 +351,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
-  React.useEffect(() => {
-    let cancelled = false;
-    let loading = false;
-
-    const load = async () => {
-      if (loading) return;
-      loading = true;
+  // loading 按任务 id 记:切任务时旧请求未回也不挡新任务首拉。
+  const overviewLoadingFor = React.useRef<string | null>(null);
+  const loadOverview = React.useCallback(
+    async (signal: AbortSignal) => {
+      if (overviewLoadingFor.current === taskId) return;
+      overviewLoadingFor.current = taskId;
       try {
         const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
           api.task(taskId),
@@ -364,7 +364,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           api.intents(taskId),
           api.findings(taskId),
         ]);
-        if (cancelled) return;
+        if (signal.aborted) return;
         const activeTask = statsResp.active_task;
         setTask(
           activeTask
@@ -386,7 +386,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         api
           .taskCoverage(taskId)
           .then((c) => {
-            if (!cancelled) setCoverage(c);
+            if (!signal.aborted) setCoverage(c);
           })
           .catch(() => {
             // A transient coverage failure is retried by the next poll.
@@ -394,26 +394,23 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       } catch {
         // transient errors are ignored; the next poll will retry
       } finally {
-        loading = false;
+        if (overviewLoadingFor.current === taskId) overviewLoadingFor.current = null;
       }
-    };
-
-    void load();
-    void loadScope();
-    void loadTokens();
-    void loadGoals();
-    void loadConstraints();
-    const timer = setInterval(() => {
-      void load();
+    },
+    [taskId],
+  );
+  // scope 只首拉,其余首拉+轮询(同原 effect)。
+  usePolling(
+    (signal, immediate) => {
+      void loadOverview(signal);
+      if (immediate) void loadScope();
       void loadTokens();
       void loadGoals();
       void loadConstraints();
-    }, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
+    },
+    3000,
+    { immediate: true, deps: [taskId, loadScope, loadTokens, loadGoals, loadConstraints] },
+  );
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");

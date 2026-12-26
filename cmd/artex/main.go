@@ -125,7 +125,13 @@ func run() int {
 	}
 
 	// 页面「恢复备份」暂存的数据必须在任何组件打开数据目录与数据库之前装好。
-	skillDir := config.SkillDir()
+	skillDir, err := config.SkillDirE()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\n[启动失败] %v\n", err)
+		fmt.Fprintln(os.Stderr, "请修正配置文件后重试（或删除该文件，改用环境变量 ARTEX_PG_DSN）。")
+		pauseOnExit()
+		return 1
+	}
 	if abs, err := filepath.Abs(skillDir); err == nil {
 		skillDir = abs
 	}

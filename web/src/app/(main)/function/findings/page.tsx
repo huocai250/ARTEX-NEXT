@@ -43,6 +43,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { usePolling } from "@/hooks/use-polling";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -626,28 +627,36 @@ export default function FindingsPage() {
   // 只轮询当前视图:平铺视图刷当前页,分组视图刷组头与每个已展开的组(其分页彼此独立)。
   // 资产视图只查一次(见下面的 return),它的左树是导航结构,没必要每 5 秒重算。
   // 等偏好水合后再发首个请求,否则会先按默认视图/筛选白拉一次。
-  React.useEffect(() => {
-    if (!preferencesHydrated) return;
-    void activeRetestFingerprint; // 包括不定时轮询的资产视图，也在复测结束后刷新处置状态。
-    const refresh = () => {
-      if (view === "flat" || view === "asset") {
-        if (!flatStateRef.current.loading) void loadFlat();
+  const refreshFindingsView = React.useCallback(() => {
+    if (view === "flat" || view === "asset") {
+      if (!flatStateRef.current.loading) void loadFlat();
+      return;
+    }
+    void refreshGroups();
+    for (const key of expandedGroupsRef.current) {
+      if (!visibleGroupKeysRef.current.has(key)) continue;
+      const state = groupFindingsRef.current[key];
+      if (state?.loaded && !state.loading) void loadGroup(key, state.page, state.pageSize);
+    }
+  }, [loadFlat, loadGroup, refreshGroups, view]);
+  // deps 含 activeRetestFingerprint:包括不定时轮询的资产视图，也在复测结束后刷新处置状态。
+  // 统计只在 tick 时刷,首拉不刷(同原 effect)。
+  usePolling(
+    (_signal, immediate) => {
+      if (immediate) {
+        refreshFindingsView();
         return;
       }
-      void refreshGroups();
-      for (const key of expandedGroupsRef.current) {
-        if (!visibleGroupKeysRef.current.has(key)) continue;
-        const state = groupFindingsRef.current[key];
-        if (state?.loaded && !state.loading) void loadGroup(key, state.page, state.pageSize);
-      }
-    };
-    refresh();
-    const timer = setInterval(() => {
-      if (view !== "asset") refresh();
+      if (view !== "asset") refreshFindingsView();
       void refreshStatsRef.current();
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [activeRetestFingerprint, loadFlat, loadGroup, preferencesHydrated, refreshGroups, view]);
+    },
+    5000,
+    {
+      enabled: preferencesHydrated,
+      immediate: true,
+      deps: [activeRetestFingerprint, loadFlat, loadGroup, refreshGroups, view],
+    },
+  );
 
   React.useEffect(() => {
     const lastPage = Math.max(1, Math.ceil(groupTotal / pageSize));

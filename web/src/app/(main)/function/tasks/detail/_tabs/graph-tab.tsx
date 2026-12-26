@@ -2,13 +2,15 @@
 
 import * as React from "react";
 
-import { Card, CardContent } from "@/components/ui/card";
 import dynamic from "next/dynamic";
 
-const ExplorationGraph = dynamic(
-  () => import("@/components/exploration-graph").then((m) => m.ExplorationGraph),
-  { ssr: false },
-);
+import { Card, CardContent } from "@/components/ui/card";
+import { usePolling } from "@/hooks/use-polling";
+
+const ExplorationGraph = dynamic(() => import("@/components/exploration-graph").then((m) => m.ExplorationGraph), {
+  ssr: false,
+});
+
 import { api } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";
 
@@ -19,14 +21,12 @@ export function GraphTab({ taskId }: { taskId: string }) {
   // 才不会被 20s 轮询打断而顿挫)。只取影响渲染的字段。
   const sigRef = React.useRef("");
 
-  React.useEffect(() => {
-    let cancelled = false;
-    sigRef.current = ""; // 换任务:强制下一次刷新
-    const load = () => {
+  const loadGraph = React.useCallback(
+    (signal: AbortSignal) => {
       api
         .explorationGraph(taskId)
         .then((g) => {
-          if (cancelled) return;
+          if (signal.aborted) return;
           const ns = g.nodes ?? [];
           const es = g.edges ?? [];
           const sig = JSON.stringify([
@@ -41,14 +41,17 @@ export function GraphTab({ taskId }: { taskId: string }) {
         .catch(() => {
           /* keep last good data */
         });
-    };
-    load();
-    const timer = setInterval(load, 20000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+    },
+    [taskId],
+  );
+  usePolling(
+    (signal, immediate) => {
+      if (immediate) sigRef.current = ""; // 换任务:强制下一次刷新
+      loadGraph(signal);
+    },
+    20000,
+    { immediate: true, deps: [taskId] },
+  );
 
   return (
     <Card>

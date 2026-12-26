@@ -126,6 +126,9 @@ type Server struct {
 	proxyProbe  func(context.Context, string, string, []string, time.Duration) egressProbeResult
 	proxyRoutes *proxyRouteRuntime
 	side        *sideQuestionState
+	// healthPing overrides the DB ping behind /api/health in tests; nil in
+	// production, where health pings m.pg for real.
+	healthPing  func(context.Context) error
 	annualMu    sync.Mutex
 	annualCache map[int]annualReportCacheEntry
 	nextSys     *nextSystem // ARTEX NEXT Phase 9 子系统（作者：火柴(huocai250)）

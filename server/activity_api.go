@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/Autumn-27/artex/db"
@@ -32,9 +33,9 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		err    error
 	)
 	if intentPtr != nil {
-		items, cursor, err = t.Store.ActivityListWithSources(*intentPtr, since, limit)
+		items, cursor, err = t.Store.ActivityListWithSourcesContext(r.Context(), *intentPtr, since, limit)
 	} else {
-		items, cursor, err = t.Store.ActivityList(nil, since, limit)
+		items, cursor, err = t.Store.ActivityListContext(r.Context(), nil, since, limit)
 	}
 	if err != nil {
 		log.Printf("[activity] task=%s since=%d limit=%d intent=%v: %v", t.ID, since, limit, intentPtr, err)
@@ -73,11 +74,11 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 // activitySessionStore resolves a worker session against the current task and
 // its direct sources. Planner/main always stay local; inherited intent sessions
 // are immutable history and use the source exploration only for reads.
-func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, int64, error) {
+func activitySessionStore(ctx context.Context, t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, int64, error) {
 	if filter.NodeID == nil {
 		return t.Store, 0, nil
 	}
-	node, err := t.Store.GetNodeWithSources(*filter.NodeID)
+	node, err := t.Store.GetNodeWithSourcesContext(ctx, *filter.NodeID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -90,7 +91,7 @@ func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.Explora
 	if !inheritedIntentResult(node.State) {
 		return nil, 0, nil
 	}
-	sources, err := t.Store.DirectSourceStores()
+	sources, err := t.Store.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -121,7 +122,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if filter.Main && filter.MainSeg == nil { // bare "main" → the current segment
-		seg, err := t.Store.CurrentMainSeg()
+		seg, err := t.Store.CurrentMainSegContext(r.Context())
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -130,7 +131,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	before := int64(atoiDefault(q.Get("before"), 0))
 	limit := min(atoiDefault(q.Get("limit"), 200), 500) // cap so one request can't pull an unbounded slice
-	store, sourceTaskID, err := activitySessionStore(t, filter)
+	store, sourceTaskID, err := activitySessionStore(r.Context(), t, filter)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -141,7 +142,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	// The browser tails only this task's broadcaster. Keep the SSE join cursor
 	// local even when the opened worker transcript comes from a related task.
-	snapshot, err := t.Store.ActivityMaxID()
+	snapshot, err := t.Store.ActivityMaxIDContext(r.Context())
 	if err != nil {
 		log.Printf("[activity/history] task=%s session=%s snapshot: %v", t.ID, sess, err)
 		writeErr(w, 500, err.Error())
@@ -152,9 +153,9 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	if sourceTaskID > 0 {
 		// Source sessions are readable only while the intent remains terminal. The
 		// DB query also removes model reasoning/accounting rows from inherited data.
-		items, hasMore, err = store.ActivityPageForTerminalIntent(*filter.NodeID, before, limit)
+		items, hasMore, err = store.ActivityPageForTerminalIntentContext(r.Context(), *filter.NodeID, before, limit)
 	} else {
-		items, hasMore, err = store.ActivityPage(filter, before, limit)
+		items, hasMore, err = store.ActivityPageContext(r.Context(), filter, before, limit)
 	}
 	if err != nil {
 		log.Printf("[activity/history] task=%s session=%s before=%d limit=%d: %v", t.ID, sess, before, limit, err)
@@ -191,17 +192,17 @@ func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	stats, err := t.Store.TokenStatsByWorker()
+	stats, err := t.Store.TokenStatsByWorkerContext(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	sessions, err := t.Store.TokenStatsBySession()
+	sessions, err := t.Store.TokenStatsBySessionContext(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	total, err := t.Store.TokenTotal() // whole-task total (all agents)
+	total, err := t.Store.TokenTotalContext(r.Context()) // whole-task total (all agents)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -217,7 +218,7 @@ func (s *Server) tokenDailyStats(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, []any{})
 		return
 	}
-	buckets, err := s.m.pg.TokenDailyAll(days)
+	buckets, err := s.m.pg.TokenDailyAllContext(r.Context(), days)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -236,7 +237,7 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, []any{})
 		return
 	}
-	rows, err := s.m.pg.ConversationTokenSummaries()
+	rows, err := s.m.pg.ConversationTokenSummariesContext(r.Context())
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -253,7 +254,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
 	lines, cursor, total, truncated := logSink.recentWithMeta(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor, "total": total, "truncated": truncated})
+	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor, "total": total, "truncated": truncated, "dropped": logSink.droppedCount(), "db_dropped": logSink.dbDroppedCount()})
 }
 
 // getLogsHistory returns older log lines from the DB (before a given db_id).
@@ -275,9 +276,9 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 		err  error
 	)
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit)
+		rows, err = s.m.pg.RecentLogsContext(r.Context(), limit)
 	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit)
+		rows, err = s.m.pg.ListLogsBeforeContext(r.Context(), before, limit)
 	}
 	if err != nil {
 		writeErr(w, 500, "db: "+err.Error())
@@ -406,7 +407,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
 	for {
-		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
+		items, cursor, err := t.Store.ActivityListContext(r.Context(), intentPtr, since, replayBatch)
 		if err != nil {
 			log.Printf("[activity/stream] task=%s replay since=%d: %v", t.ID, since, err)
 			return
@@ -457,7 +458,7 @@ func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seq, _ := strconv.ParseInt(r.PathValue("seq"), 10, 64)
-	d, err := taskActivityDetail(t, seq)
+	d, err := taskActivityDetail(r.Context(), t, seq)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -469,6 +470,6 @@ func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 // rows), while inherited details are restricted to terminal worker intents.
 // This prevents a guessed global activity id from exposing source planner/main
 // or in-flight transcripts.
-func taskActivityDetail(t *Task, seq int64) (string, error) {
-	return t.Store.ActivityDetailWithSources(seq)
+func taskActivityDetail(ctx context.Context, t *Task, seq int64) (string, error) {
+	return t.Store.ActivityDetailWithSourcesContext(ctx, seq)
 }

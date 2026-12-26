@@ -110,6 +110,26 @@ type DB struct {
 	commandCounts   map[commandCountKey]*commandCountEntry
 }
 
+// ctxOrBackground guards the *Context query variants against a nil ctx
+// (database/sql panics on one). Callers with a request/run context pass it
+// through so cancellation aborts the query and frees the pooled connection;
+// legacy callers without one go through the Background wrappers.
+func ctxOrBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// HealthCheck 真查一次 DB：带 ctx 的 Ping，连接池里取不到连接、PG 不可达或
+// ctx 取消都会如实报错。供 /api/health 用，禁止只回静态 ok。
+func (d *DB) HealthCheck(ctx context.Context) error {
+	if d == nil || d.DB == nil {
+		return errors.New("database not configured")
+	}
+	return d.PingContext(ctxOrBackground(ctx))
+}
+
 // ensureDatabase connects to the postgres system database and creates the target
 // database if it does not exist. dsn must be a postgres:// URL.
 func ensureDatabase(dsn string) error {

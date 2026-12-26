@@ -371,31 +371,31 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		// task_id scopes the DSL search to a task's assets (the task detail
 		// "测试资产" search); 0 means the global asset view.
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
-		total, err = as.CountDSL(dsl, typ, taskID)
+		total, err = as.CountDSLContext(r.Context(), dsl, typ, taskID)
 		if err == nil && offset < total {
-			assets, err = as.QueryDSL(dsl, typ, taskID, limit, offset)
+			assets, err = as.QueryDSLContext(r.Context(), dsl, typ, taskID, limit, offset)
 		}
 	} else {
 		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
 		switch {
 		case companyID > 0:
-			total, err = as.CountByCompany(companyID, typ)
+			total, err = as.CountByCompanyContext(r.Context(), companyID, typ)
 			if err == nil && offset < total {
-				assets, err = as.QueryByCompany(companyID, typ, limit, offset)
+				assets, err = as.QueryByCompanyContext(r.Context(), companyID, typ, limit, offset)
 			}
 		case taskID > 0:
-			total, err = as.CountByTask(taskID, typ)
+			total, err = as.CountByTaskContext(r.Context(), taskID, typ)
 			if err == nil && offset < total {
-				assets, err = as.QueryByTask(taskID, typ, limit, offset)
+				assets, err = as.QueryByTaskContext(r.Context(), taskID, typ, limit, offset)
 			}
 		default:
 			if typ == "" {
 				typ = "root_domain"
 			}
-			total, err = as.CountByType(typ)
+			total, err = as.CountByTypeContext(r.Context(), typ)
 			if err == nil && offset < total {
-				assets, err = as.QueryByType(typ, limit, offset)
+				assets, err = as.QueryByTypeContext(r.Context(), typ, limit, offset)
 			}
 		}
 	}
@@ -424,9 +424,9 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	var counts map[string]int
 	var err error
 	if taskID, _ := strconv.ParseInt(r.URL.Query().Get("task_id"), 10, 64); taskID > 0 {
-		counts, err = as.CountsByTypeForTask(taskID)
+		counts, err = as.CountsByTypeForTaskContext(r.Context(), taskID)
 	} else {
-		counts, err = as.CountsByType()
+		counts, err = as.CountsByTypeContext(r.Context())
 	}
 	if err != nil {
 		writeErr(w, 500, err.Error())

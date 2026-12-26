@@ -39,6 +39,15 @@ export const messages = {
   "common.previous": ["上一页", "Previous page"],
   "common.next": ["下一页", "Next page"],
   "common.version": ["版本", "Version"],
+  "common.pageErrorTitle": ["页面出错了", "Something went wrong"],
+  "common.pageErrorBody": [
+    "这个页面加载失败。重试通常即可恢复，其他页面和数据不受影响。",
+    "This page failed to load. Retrying usually recovers it; your other pages and data are unaffected.",
+  ],
+  "common.shellErrorBody": [
+    "应用外壳加载失败，重试通常即可恢复。",
+    "The app shell failed to load; retrying usually recovers it.",
+  ],
   "meta.title": ["ARTEX-NEXT — 自主渗透测试控制台", "ARTEX-NEXT — Autonomous Pentesting Console"],
   "meta.description": ["LLM 驱动的自主渗透测试系统控制台", "An LLM-powered autonomous penetration testing console"],
   "language.label": ["语言", "Language"],

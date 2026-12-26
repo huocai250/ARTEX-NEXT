@@ -21,6 +21,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { usePolling } from "@/hooks/use-polling";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { Task, TaskFileEntry, TaskFileListing, WorkspaceFile } from "@/lib/types";
@@ -89,13 +90,13 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
     };
   }, [active, refresh]);
 
-  React.useEffect(() => {
-    if (!active || task.status !== "running" || task.paused) return;
-    const timer = setInterval(() => {
+  usePolling(
+    () => {
       if (document.visibilityState === "visible") void refresh();
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [active, task.status, task.paused, refresh]);
+    },
+    5000,
+    { enabled: active && task.status === "running" && !task.paused },
+  );
 
   const openPreview = React.useCallback(
     async (path: string) => {

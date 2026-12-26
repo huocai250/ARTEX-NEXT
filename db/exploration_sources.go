@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"sort"
 )
@@ -18,7 +19,15 @@ type DirectSourceStore struct {
 // a source task is deleted, and inherited context must not retain stale rows.
 // Sources of a source are never expanded.
 func (s *ExplorationStore) DirectSourceStores() ([]DirectSourceStore, error) {
-	rows, err := s.db.Query(`
+	return s.DirectSourceStoresContext(context.Background())
+}
+
+// DirectSourceStoresContext is DirectSourceStores with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) DirectSourceStoresContext(ctx context.Context) ([]DirectSourceStore, error) {
+	ctx = ctxOrBackground(ctx)
+	rows, err := s.db.QueryContext(ctx, `
 SELECT source.id, source.exploration_id, source.description, source.goal, source.status
 FROM tasks owner
 JOIN task_relations relation ON relation.task_id=owner.id
@@ -159,16 +168,24 @@ func (s *ExplorationStore) ListByKindPageWithSources(kind string, before int64, 
 // one of its direct sources. Inherited nodes are tagged so tool callers can keep
 // them read-only and show their provenance.
 func (s *ExplorationStore) GetNodeWithSources(id int64) (*Node, error) {
-	node, err := s.GetNode(id)
+	return s.GetNodeWithSourcesContext(context.Background(), id)
+}
+
+// GetNodeWithSourcesContext is GetNodeWithSources with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) GetNodeWithSourcesContext(ctx context.Context, id int64) (*Node, error) {
+	ctx = ctxOrBackground(ctx)
+	node, err := s.GetNodeContext(ctx, id)
 	if err != nil || node != nil {
 		return node, err
 	}
-	sources, err := s.DirectSourceStores()
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		node, err = source.Store.GetNode(id)
+		node, err = source.Store.GetNodeContext(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -239,26 +256,34 @@ func (s *ExplorationStore) ActivityTraceWithSources(nodeID int64, limit int) ([]
 // get_worker_output. Node ids are global, so the first owning exploration is
 // unambiguous even when the work has not emitted any activity yet.
 func (s *ExplorationStore) ActivityListWithSources(nodeID, sinceID int64, limit int) ([]Activity, int64, error) {
-	node, err := s.GetNode(nodeID)
+	return s.ActivityListWithSourcesContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListWithSourcesContext is ActivityListWithSources with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityListWithSourcesContext(ctx context.Context, nodeID, sinceID int64, limit int) ([]Activity, int64, error) {
+	ctx = ctxOrBackground(ctx)
+	node, err := s.GetNodeContext(ctx, nodeID)
 	if err != nil {
 		return nil, sinceID, err
 	}
 	if node != nil {
-		return s.ActivityList(&nodeID, sinceID, limit)
+		return s.ActivityListContext(ctx, &nodeID, sinceID, limit)
 	}
-	sources, err := s.DirectSourceStores()
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, sinceID, err
 	}
 	for _, source := range sources {
-		node, err = source.Store.GetNode(nodeID)
+		node, err = source.Store.GetNodeContext(ctx, nodeID)
 		if err != nil {
 			return nil, sinceID, err
 		}
 		if node == nil || node.Kind != KindIntent {
 			continue
 		}
-		acts, cursor, err := source.Store.ActivityListForTerminalIntent(nodeID, sinceID, limit)
+		acts, cursor, err := source.Store.ActivityListForTerminalIntentContext(ctx, nodeID, sinceID, limit)
 		if err != nil {
 			return nil, sinceID, err
 		}
@@ -272,11 +297,19 @@ func (s *ExplorationStore) ActivityListWithSources(nodeID, sinceID int64, limit 
 // intents. Source planner/main rows have no node id and must never become part of
 // inherited context.
 func (s *ExplorationStore) ActivityDetailWithSources(id int64) (string, error) {
-	detail, err := s.ActivityDetail(id)
+	return s.ActivityDetailWithSourcesContext(context.Background(), id)
+}
+
+// ActivityDetailWithSourcesContext is ActivityDetailWithSources with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityDetailWithSourcesContext(ctx context.Context, id int64) (string, error) {
+	ctx = ctxOrBackground(ctx)
+	detail, err := s.ActivityDetailContext(ctx, id)
 	if err != nil || detail != "" {
 		return detail, err
 	}
-	acts, err := s.ActivityByIDsWithSources([]int64{id})
+	acts, err := s.ActivityByIDsWithSourcesContext(ctx, []int64{id})
 	if err != nil || len(acts) == 0 {
 		return "", err
 	}
@@ -347,16 +380,24 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64
 // direct sources it only returns rows attached to terminal intents, preventing an
 // arbitrary global activity id from exposing source planner/main transcripts.
 func (s *ExplorationStore) ActivityByIDsWithSources(ids []int64) ([]Activity, error) {
-	out, err := s.ActivityByIDs(ids)
+	return s.ActivityByIDsWithSourcesContext(context.Background(), ids)
+}
+
+// ActivityByIDsWithSourcesContext is ActivityByIDsWithSources with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *ExplorationStore) ActivityByIDsWithSourcesContext(ctx context.Context, ids []int64) ([]Activity, error) {
+	ctx = ctxOrBackground(ctx)
+	out, err := s.ActivityByIDsContext(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.DirectSourceStores()
+	sources, err := s.DirectSourceStoresContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityByIDsForTerminalIntents(ids)
+		acts, err := source.Store.ActivityByIDsForTerminalIntentsContext(ctx, ids)
 		if err != nil {
 			return nil, err
 		}

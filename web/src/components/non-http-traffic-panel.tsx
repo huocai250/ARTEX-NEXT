@@ -23,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import { fmtBytes } from "@/lib/format-bytes";
@@ -175,13 +176,7 @@ export function NonHTTPTrafficPanel({
     }
   }, [mode, protoFilter, actionFilter, qtypeFilter, taskId, queryDebounced, page, size, onStoreErrorTrafficSync]);
 
-  React.useEffect(() => {
-    void load();
-    const interval = setInterval(() => {
-      void load();
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [load]);
+  usePolling(() => void load(), 5000, { immediate: true, deps: [load] });
 
   const openFlowDetail = async (row: TrafficNetFlow) => {
     setSelectedFlow(row);

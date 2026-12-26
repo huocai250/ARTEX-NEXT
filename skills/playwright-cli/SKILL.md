@@ -351,7 +351,8 @@ npx --no-install playwright --version
 When local version is available, use `npx playwright cli` in all commands. Otherwise, install `playwright-cli` as a global command:
 
 ```bash
-npm install -g @playwright/cli@latest
+# 与 Dockerfile.sandbox 的 PLAYWRIGHT_CLI_VERSION 保持一致，勿用 @latest
+npm install -g @playwright/cli@0.1.27
 ```
 
 ## Example: Form submission

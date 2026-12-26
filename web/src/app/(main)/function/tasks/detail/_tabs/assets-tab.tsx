@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePolling } from "@/hooks/use-polling";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
@@ -379,12 +380,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: these controls intentionally reset server pagination.
   React.useEffect(() => setPage(0), [tab, size, query]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
-  React.useEffect(() => {
-    let active = true;
-    const dsl = query.trim();
-    const request = ++assetsRequestRef.current;
-    const load = async () => {
+  const loadAssets = React.useCallback(
+    async (signal?: AbortSignal) => {
+      const dsl = query.trim();
+      const request = ++assetsRequestRef.current;
       setLoading(true);
       try {
         // The search always stays within this task's assets: taskAssets and
@@ -395,13 +394,13 @@ export function AssetsTab({ taskId }: { taskId: string }) {
             : api.taskAssets(taskId, tab, size, page * size),
           api.assetCounts(taskId),
         ]);
-        if (!active || assetsRequestRef.current !== request) return;
+        if (signal?.aborted || assetsRequestRef.current !== request) return;
         setRows(current.assets);
         setTotal(current.total);
         setCounts(nextCounts ?? {});
         setDslError("");
       } catch (reason) {
-        if (!active || assetsRequestRef.current !== request) return;
+        if (signal?.aborted || assetsRequestRef.current !== request) return;
         const message = String((reason as Error)?.message ?? reason);
         if (dsl) {
           setDslError(message);
@@ -411,21 +410,26 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           toast.error(liveUI("screen.b4289647e26c27", { v0: message }));
         }
       } finally {
-        if (active && assetsRequestRef.current === request) {
+        if (!signal?.aborted && assetsRequestRef.current === request) {
           setLoading(false);
           setLoaded(true);
         }
       }
-    };
-    // Debounce DSL keystrokes; plain (re)loads and polling run immediately.
-    const debounce = setTimeout(() => void load(), dsl ? 400 : 0);
-    const timer = setInterval(() => void load(), 10_000);
+    },
+    [page, query, size, tab, taskId, liveUI],
+  );
+  // Debounce DSL keystrokes; plain (re)loads run immediately. refreshKey is an
+  // explicit manual-reload trigger, hence its presence in both dep lists.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
+  React.useEffect(() => {
+    const controller = new AbortController();
+    const debounce = setTimeout(() => void loadAssets(controller.signal), query.trim() ? 400 : 0);
     return () => {
-      active = false;
+      controller.abort();
       clearTimeout(debounce);
-      clearInterval(timer);
     };
-  }, [page, query, refreshKey, size, tab, taskId, liveUI]);
+  }, [loadAssets, refreshKey]);
+  usePolling((signal) => void loadAssets(signal), 10_000, { deps: [loadAssets, refreshKey] });
 
   React.useEffect(() => {
     const maxPage = Math.max(0, Math.ceil(total / size) - 1);

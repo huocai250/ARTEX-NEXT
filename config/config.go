@@ -97,16 +97,31 @@ func Path() string {
 	return candidates[0]
 }
 
-// Load reads and parses the config file. A missing/unreadable file yields a zero
-// Config (so callers fall back to defaults) rather than an error.
-func Load() Config {
+// Load reads and parses the config file.
+//
+// A missing file is not an error: it yields a zero Config so callers fall
+// back to defaults / environment variables. An empty (or whitespace-only)
+// file is treated the same way. Any other failure — an unreadable file or
+// malformed JSON — is returned as an error naming the path, instead of being
+// silently swallowed and surfacing later as a misleading "no database
+// config" (or, worse, a silently ignored database/skill_dir setting).
+func Load() (Config, error) {
 	var c Config
-	b, err := os.ReadFile(Path())
+	path := Path()
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return c
+		if errors.Is(err, os.ErrNotExist) {
+			return c, nil
+		}
+		return c, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
 	}
-	_ = json.Unmarshal(b, &c)
-	return c
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return c, nil
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, fmt.Errorf("解析配置文件 %s 失败（JSON 格式错误）: %w", path, err)
+	}
+	return c, nil
 }
 
 // SkillDir returns the skill root directory with precedence:
@@ -114,17 +129,31 @@ func Load() Config {
 //	env ARTEX_SKILL_DIR  >  config file (skill_dir)  >  BaseDir()/skills
 //
 // The directory is created if it does not exist.
+//
+// SkillDir is the no-error convenience form kept for existing callers: on a
+// malformed config file it returns "" rather than a guessed default. Startup
+// code must use SkillDirE so a broken config fails loudly instead.
 func SkillDir() string {
+	d, _ := SkillDirE()
+	return d
+}
+
+// SkillDirE is SkillDir with the config-load error surfaced: a present but
+// malformed config file returns an error instead of silently falling back to
+// the default skill directory.
+func SkillDirE() (string, error) {
 	var d string
 	if v := strings.TrimSpace(os.Getenv("ARTEX_SKILL_DIR")); v != "" {
 		d = v
-	} else if v := strings.TrimSpace(Load().SkillDir); v != "" {
+	} else if cfg, err := Load(); err != nil {
+		return "", err
+	} else if v := strings.TrimSpace(cfg.SkillDir); v != "" {
 		d = v
 	} else {
 		d = filepath.Join(BaseDir(), "skills")
 	}
 	_ = os.MkdirAll(d, 0o755)
-	return d
+	return d, nil
 }
 
 // ErrNoDatabaseConfig is returned by PostgresDSN when neither the
@@ -146,7 +175,11 @@ func PostgresDSN() (dsn, source string, err error) {
 	if v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")); v != "" {
 		return v, "环境变量 ARTEX_PG_DSN", nil
 	}
-	db := Load().Database
+	cfg, err := Load()
+	if err != nil {
+		return "", "", err
+	}
+	db := cfg.Database
 	if d := strings.TrimSpace(db.DSN); d != "" {
 		return d, "配置文件 " + Path() + " (database.dsn)", nil
 	}

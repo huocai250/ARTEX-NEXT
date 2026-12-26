@@ -48,6 +48,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePolling } from "@/hooks/use-polling";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api, openSSE } from "@/lib/api";
@@ -717,11 +718,11 @@ export function SessionsTab({
 
       if (key.startsWith("conv-")) {
         // A triggered agent conversation reads through the chat messages API.
-        const cid = Number(key.slice("conv-".length))
+        const cid = Number(key.slice("conv-".length));
         void api
           .conversationMessages(cid, 0)
           .then((page) => {
-            if (reqTokenRef.current[key] !== token) return
+            if (reqTokenRef.current[key] !== token) return;
             patchStore(key, (st) => ({
               ...st,
               items: mergeBySeq(page.items, st.items),
@@ -729,10 +730,10 @@ export function SessionsTab({
               loading: false,
               hasMore: false,
               earliestSeq: page.items[0]?.seq ?? 0,
-            }))
+            }));
           })
-          .catch(() => patchStore(key, (st) => ({ ...st, loading: false, loaded: true })))
-        return
+          .catch(() => patchStore(key, (st) => ({ ...st, loading: false, loaded: true })));
+        return;
       }
 
       if (key === "system") {
@@ -845,75 +846,63 @@ export function SessionsTab({
   );
 
   // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
+  const loadTaskTokens = React.useCallback(
+    (signal: AbortSignal) =>
       api
         .tokenStats(taskId)
         .then((r) => {
-          if (!alive) return;
+          if (signal.aborted) return;
           setTaskTokens(r.total);
           setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [taskId]);
+        }),
+    [taskId],
+  );
+  usePolling((signal) => void loadTaskTokens(signal), 5000, { immediate: true, deps: [taskId] });
 
-  React.useEffect(() => {
-    let alive = true;
-    setMainChatRunning(null);
-    const load = () => {
+  const loadChatStatus = React.useCallback(
+    (signal: AbortSignal) => {
       const request = ++chatStatusRequestRef.current;
       return api
         .chatStatus(taskId)
         .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request) setMainChatRunning(running);
+          if (!signal.aborted && chatStatusRequestRef.current === request) setMainChatRunning(running);
         })
         .catch(() => {
           // Keep the last authoritative value. Before the first success, recent
           // activity remains a conservative fallback.
         });
-    };
-    void load();
-    const timer = setInterval(load, 2000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+    },
+    [taskId],
+  );
+  usePolling(
+    (signal, immediate) => {
+      if (immediate) setMainChatRunning(null);
+      void loadChatStatus(signal);
+    },
+    2000,
+    { immediate: true, deps: [taskId] },
+  );
 
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
+  const loadLLMResolutions = React.useCallback(
+    (signal: AbortSignal) =>
       api
         .taskLLMResolution(taskId)
         .then((value) => {
-          if (alive) setLLMResolutions(value);
+          if (!signal.aborted) setLLMResolutions(value);
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const timer = setInterval(load, 10_000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+        }),
+    [taskId],
+  );
+  usePolling((signal) => void loadLLMResolutions(signal), 10_000, { immediate: true, deps: [taskId] });
 
   // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
   const [, setTick] = React.useState(0);
-  React.useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1500);
-    return () => clearInterval(id);
-  }, []);
+  usePolling(() => setTick((t) => t + 1), 1500);
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
@@ -1097,38 +1086,27 @@ export function SessionsTab({
     };
   }, [taskId, patchStore, liveUI]);
 
-  React.useEffect(() => {
-    let active = true;
-    const load = () =>
+  const loadIntentAssets = React.useCallback(
+    (signal: AbortSignal) =>
       api
         .taskIntentAssets(taskId)
         .then((assets) => {
-          if (active) setIntentAssets(assets);
+          if (!signal.aborted) setIntentAssets(assets);
         })
         .catch(() => {
           // The next poll retries; Worker controls and transcripts remain available.
-        });
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+        }),
+    [taskId],
+  );
+  usePolling((signal) => void loadIntentAssets(signal), 5000, { immediate: true, deps: [taskId] });
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
-  React.useEffect(() => {
-    let active = true;
-    firstIntentsRef.current = [];
-    setIntents([]);
-    setOlderIntents([]);
-    setFirstIntentsHasMore(false);
-    setOlderIntentsHasMore(false);
-    const load = () =>
+  const loadFirstIntents = React.useCallback(
+    (signal: AbortSignal) =>
       api
         .intentsPage(taskId, 0, 300)
         .then((r) => {
-          if (!active) return;
+          if (signal.aborted) return;
           const freshIds = new Set(r.items.map((item) => item.id));
           const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
           const displaced = r.hasMore
@@ -1147,14 +1125,23 @@ export function SessionsTab({
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [taskId]);
+        }),
+    [taskId],
+  );
+  usePolling(
+    (signal, immediate) => {
+      if (immediate) {
+        firstIntentsRef.current = [];
+        setIntents([]);
+        setOlderIntents([]);
+        setFirstIntentsHasMore(false);
+        setOlderIntentsHasMore(false);
+      }
+      void loadFirstIntents(signal);
+    },
+    5000,
+    { immediate: true, deps: [taskId] },
+  );
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;
@@ -1297,32 +1284,34 @@ export function SessionsTab({
   // Triggered agent runs (supervisor, verifier, reporter, ...) live in their own
   // conversations, now bound to this task by the backend, so they can be shown as
   // sessions of the task instead of only in the global chat list.
-  const [triggerConvs, setTriggerConvs] = React.useState<{ id: number; title: string; agent_key: string }[]>([])
+  const [triggerConvs, setTriggerConvs] = React.useState<{ id: number; title: string; agent_key: string }[]>([]);
   React.useEffect(() => {
-    let alive = true
+    let alive = true;
     void api
       .taskConversations(Number(taskId))
       .then((list) => {
-        if (alive) setTriggerConvs(list.map((c) => ({ id: c.id, title: c.title, agent_key: c.agent_key })))
+        if (alive) setTriggerConvs(list.map((c) => ({ id: c.id, title: c.title, agent_key: c.agent_key })));
       })
-      .catch(() => {})
+      .catch(() => {});
     return () => {
-      alive = false
-    }
-  }, [taskId])
+      alive = false;
+    };
+  }, [taskId]);
   const sessions = React.useMemo(() => {
     const items = [
       ...mainSessions,
       { ...PLANNER_SESSION(ui), live: plannerLive },
       ...workerSessions,
-      ...triggerConvs.map((c): Session => ({
-        id: `conv-${c.id}`,
-        role: "trigger",
-        title: c.agent_key + " · " + c.title,
-        status: "done",
-        live: false,
-        last_activity: "",
-      })),
+      ...triggerConvs.map(
+        (c): Session => ({
+          id: `conv-${c.id}`,
+          role: "trigger",
+          title: c.agent_key + " · " + c.title,
+          status: "done",
+          live: false,
+          last_activity: "",
+        }),
+      ),
       SYSTEM_SESSION(ui),
     ];
     const located = focusSession ?? retainedSession ?? linkedSession;

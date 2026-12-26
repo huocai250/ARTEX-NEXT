@@ -9,9 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -281,19 +279,29 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, _, ok := findingsExportContentType(format); !ok {
+		writeErr(w, 400, "bad format: "+format)
+		return
+	}
+
+	// 普通导出流式处理:逐条从 DB 读取、冻结证据、渲染并落临时文件,
+	// 不把全部 finding 载入内存(见 findings_export_stream.go)。
+	if q.Get("mode") != "consolidated" {
+		s.findingsExportStreaming(w, r, format, filter, ids)
+		return
+	}
+
+	// 归并导出需要整批分组(case 成员展开/合成),保留全量载入;渲染仍走
+	// spool 流式写出,不再拼整串/整片 DTO。
 	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-
-	var casePlan *findingCaseExportPlan
-	if q.Get("mode") == "consolidated" {
-		fs, casePlan, err = s.prepareFindingCaseExport(fs)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+	fs, casePlan, err := s.prepareFindingCaseExport(fs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
 	stage, err := os.MkdirTemp("", "artex-finding-export-")
 	if err != nil {
@@ -305,61 +313,31 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
-	if casePlan != nil {
-		fs, err = s.consolidateFindingCaseExport(fs, casePlan, q.Get("include_originals") == "true")
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+	fs, err = s.consolidateFindingCaseExport(fs, casePlan, q.Get("include_originals") == "true")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
 	now := time.Now()
-	stamp := now.Format("20060102-150405")
-	setDownload := func(contentType, filename string) {
-		w.Header().Set("Content-Type", contentType)
-		// Keep an ASCII fallback for older clients and provide the real UTF-8
-		// name through RFC 5987. Browsers otherwise commonly decode Chinese
-		// names using the platform legacy code page.
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, sanitizeFilename(filename), url.PathEscape(filename)))
+	report.SortFindingsForExport(fs)
+	spool, err := newFindingsExportSpool(format, stage, now, s.m.dir, s.resolveAssetIDs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
-
-	switch format {
-	case "md-single":
-		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
-	case "md-zip":
-		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.m.dir); err != nil {
+	for _, f := range fs {
+		if err := spool.Write(f); err != nil {
+			spool.Abort()
 			writeErr(w, 500, err.Error())
 			return
 		}
-		file, err := os.Open(path)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		defer file.Close()
-		setDownload("application/zip", "findings-"+stamp+".zip")
-		http.ServeContent(w, r, "findings.zip", now, file)
-	case "csv":
-		setDownload("text/csv; charset=utf-8", "findings-"+stamp+".csv")
-		_, _ = w.Write(report.FindingsCSV(fs))
-	case "json":
-		assets := s.resolveFindingAssets(fs)
-		out := make([]FindingDTO, 0, len(fs))
-		for _, f := range fs {
-			for i := range f.TrafficBindings {
-				f.TrafficBindings[i].Snapshot.ReqHead = ""
-				f.TrafficBindings[i].Snapshot.RespHead = ""
-			}
-			out = append(out, findingFromDB(f, assets))
-		}
-		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
-	default:
-		writeErr(w, 400, "bad format: "+format)
 	}
+	path, err := spool.Finish()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	serveFindingsExportSpool(w, r, format, path, now)
 }
 
 func findingProvenanceInTask(contextTask *Task, findingTaskID *int64) (sourceTaskID string, inherited, allowed bool) {

@@ -37,7 +37,12 @@ func (m *basicAuthMemoryStore) SetSettingContext(ctx context.Context, _ string, 
 func basicAuthTestServer(t *testing.T) (*Server, *basicAuthMemoryStore) {
 	t.Helper()
 	store := &basicAuthMemoryStore{}
-	s := &Server{jwtKey: []byte("test-only-signing-key-32-characters")}
+	// health 真查 DB；测试服没有 PG，注入一个成功的 ping（失败路径在
+	// health_test.go 单独覆盖）。
+	s := &Server{
+		jwtKey:     []byte("test-only-signing-key-32-characters"),
+		healthPing: func(context.Context) error { return nil },
+	}
 	if err := s.basicAuth.load(store); err != nil {
 		t.Fatal(err)
 	}

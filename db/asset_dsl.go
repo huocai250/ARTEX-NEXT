@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -482,6 +483,14 @@ func ValidateDSL(dsl string) error {
 // type), for server-side pagination — same WHERE as QueryDSL, without LIMIT/OFFSET.
 // taskID > 0 scopes the count to assets attached to that task.
 func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
+	return s.CountDSLContext(context.Background(), dsl, typ, taskID)
+}
+
+// CountDSLContext is CountDSL with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) CountDSLContext(ctx context.Context, dsl, typ string, taskID int64) (int, error) {
+	ctx = ctxOrBackground(ctx)
 	node, err := ParseDSL(dsl)
 	if err != nil {
 		return 0, err
@@ -500,7 +509,7 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
 	}
 	var n int
-	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
+	err = s.db.QueryRowContext(ctx, "SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
 	return n, err
 }
 
@@ -509,6 +518,14 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 // taskID > 0 scopes results to assets attached to that task and hydrates each
 // row's per-task source metadata (as QueryByTask does).
 func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
+	return s.QueryDSLContext(context.Background(), dsl, typ, taskID, limit, offset)
+}
+
+// QueryDSLContext is QueryDSL with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) QueryDSLContext(ctx context.Context, dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
+	ctx = ctxOrBackground(ctx)
 	if limit <= 0 {
 		limit = 50
 	}
@@ -535,7 +552,7 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 	args = append(args, limit, offset)
 	q := assetSelectCols + " WHERE " + where +
 		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +562,7 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 		return nil, err
 	}
 	if taskID > 0 {
-		if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+		if err := s.hydrateTaskAssetSourcesContext(ctx, taskID, assets); err != nil {
 			return nil, err
 		}
 	}
@@ -556,8 +573,16 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 // owned and directly related assets are visible; sharing enables global reads.
 // Non-task contexts (taskID<=0) retain global reads.
 func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
+	return s.QueryDSLInScopeContext(context.Background(), dsl, typ, taskID, limit, offset)
+}
+
+// QueryDSLInScopeContext is QueryDSLInScope with caller cancellation: ctx is propagated to every
+// underlying query, so a disconnected client / expired deadline aborts the DB work
+// instead of letting it run to completion on a pooled connection.
+func (s *AssetStore) QueryDSLInScopeContext(ctx context.Context, dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
+	ctx = ctxOrBackground(ctx)
 	if taskID <= 0 {
-		return s.QueryDSL(dsl, typ, 0, limit, offset)
+		return s.QueryDSLContext(ctx, dsl, typ, 0, limit, offset)
 	}
 	if limit <= 0 {
 		limit = 50
@@ -585,7 +610,7 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	args = append(args, limit, offset)
 	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols + " WHERE " + where +
 		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +619,7 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+	if err := s.hydrateTaskAssetSourcesContext(ctx, taskID, assets); err != nil {
 		return nil, err
 	}
 	return assets, nil

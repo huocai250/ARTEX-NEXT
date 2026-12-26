@@ -1,4 +1,6 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# 基础镜像按 digest 钉版（2026-12-26 核对 Docker Hub 多架构 index digest，tag 仅作可读标注）；
+# 升级时用 `docker buildx imagetools inspect <镜像:tag>` 取新 digest 后同步改全部 Dockerfile，勿只改 tag。
 # 四镜像分工（主服务；其余见 deploy/DEPLOY.md「镜像与 Compose 文件」），不是四选一。
 #
 # ARTEX NEXT 主服务镜像（作者：火柴(huocai250)，参考 ARTEX，AGPL-3.0）。
@@ -11,7 +13,7 @@
 # arm64 目标不走 QEMU 模拟编译。
 
 # ---- 1) 前端静态导出（web/out）----
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web-builder
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -22,7 +24,7 @@ RUN npm run build:static || NEXT_BUILD_WEBPACK=1 npm run build:static
 RUN test -f out/index.html
 
 # ---- 2) Go 编译（内嵌前端）----
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -42,7 +44,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
       -ldflags="-s -w -buildid=" -o /out/artex-next-migrate ./next/cmd/artex-next-migrate
 
 # ---- 3) 运行镜像（最小依赖；工具链在沙箱/Worker 镜像里）----
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*

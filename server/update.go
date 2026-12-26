@@ -132,6 +132,7 @@ type updateHub struct {
 	running bool
 	cur     updateProgress
 	subs    map[chan updateProgress]struct{}
+	dropped sseDropCounter // SSE slow-consumer drops (progress is lossy, but counted)
 }
 
 var updHub = &updateHub{
@@ -179,9 +180,15 @@ func (h *updateHub) fanout(p updateProgress) {
 		select {
 		case ch <- p:
 		default:
+			if total, sinceLast, alert := h.dropped.record(); alert {
+				log.Printf("[sse] 更新进度流慢消费者丢弃 本次告警间隔内丢弃=%d 累计丢弃=%d（刷新页面可补当前状态）", sinceLast, total)
+			}
 		}
 	}
 }
+
+// droppedCount returns SSE slow-consumer drops for the update stream.
+func (h *updateHub) droppedCount() uint64 { return h.dropped.count() }
 
 func (h *updateHub) snapshot() (updateProgress, bool) {
 	h.mu.Lock()

@@ -39,6 +39,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePolling } from "@/hooks/use-polling";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
@@ -377,17 +378,19 @@ function TaskDetailInner() {
   }, []);
 
   React.useEffect(() => {
-    let alive = true;
-    let inFlight = false;
     setInterceptPendingCount(0);
     setPendingAgentNames([]);
-    const loadSummary = () => {
-      if (inFlight || document.hidden) return;
-      inFlight = true;
+  }, [id]);
+  // inFlight 按任务 id 记:切任务时旧请求未回也不挡新任务的首次拉取。
+  const summaryInFlightFor = React.useRef<string | null>(null);
+  const loadSummary = React.useCallback(
+    (signal?: AbortSignal) => {
+      if (summaryInFlightFor.current === id || document.hidden) return;
+      summaryInFlightFor.current = id;
       api
         .interceptPendingSummary(id)
         .then((summary) => {
-          if (!alive) return;
+          if (signal?.aborted) return;
           setInterceptPendingCount(summary.count);
           setPendingAgentNames(summary.agent_names);
         })
@@ -395,21 +398,28 @@ function TaskDetailInner() {
           // Polling is best-effort; the next interval retries automatically.
         })
         .finally(() => {
-          inFlight = false;
+          if (summaryInFlightFor.current === id) summaryInFlightFor.current = null;
         });
-    };
-    loadSummary();
-    const t = setInterval(loadSummary, 5000);
+    },
+    [id],
+  );
+  // 保存当前轮询代际的 signal,visibility 触发的拉取共用同一失效语义。
+  const summarySignalRef = React.useRef<AbortSignal | null>(null);
+  usePolling(
+    (signal) => {
+      summarySignalRef.current = signal;
+      loadSummary(signal);
+    },
+    5000,
+    { immediate: true, deps: [id] },
+  );
+  React.useEffect(() => {
     const onVisible = () => {
-      if (!document.hidden) loadSummary();
+      if (!document.hidden) loadSummary(summarySignalRef.current ?? undefined);
     };
     document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      alive = false;
-      clearInterval(t);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [id]);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [loadSummary]);
 
   const taskLoadInFlight = React.useRef<string | null>(null);
   const load = React.useCallback(() => {
@@ -440,11 +450,7 @@ function TaskDetailInner() {
         }
       });
   }, [id]);
-  React.useEffect(() => {
-    load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+  usePolling(load, 5000, { immediate: true, deps: [load] });
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;

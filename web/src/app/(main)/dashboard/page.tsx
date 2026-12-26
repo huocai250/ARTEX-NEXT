@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 
 import type { TFunction } from "i18next";
@@ -24,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ChartConfig } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
@@ -48,17 +50,14 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import dynamic from "next/dynamic";
-
 const EnvironmentLifecycleRow = dynamic(
   () => import("./_components/environment-lifecycle-row").then((m) => m.EnvironmentLifecycleRow),
   { ssr: false },
 );
 
-const DailyTokenChart = dynamic(
-  () => import("./_components/daily-token-chart").then((m) => m.DailyTokenChart),
-  { ssr: false },
-);
+const DailyTokenChart = dynamic(() => import("./_components/daily-token-chart").then((m) => m.DailyTokenChart), {
+  ssr: false,
+});
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -212,95 +211,82 @@ export default function DashboardPage() {
   const [sandboxStatus, setSandboxStatus] = React.useState<SandboxGlobalStatus | null>(null);
   const [activeRetests, setActiveRetests] = React.useState<ActiveFindingRetest[]>([]);
 
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async (progressive: boolean) => {
-      if (loading) return;
-      loading = true;
-      try {
-        const fast = await api.sandboxStatus(!progressive);
-        if (!alive) return;
-        setSandboxStatus(fast);
-        if (
-          progressive &&
-          fast.enabled &&
-          Array.isArray(fast.containers) &&
-          fast.containers.some((c) => c.state === "running")
-        ) {
-          void api
-            .sandboxStatus(true)
-            .then((fresh) => {
-              if (alive) setSandboxStatus(fresh);
-            })
-            .catch(() => {
-              /* ignore transient live stats errors */
-            });
-        }
-      } catch {
-        /* retry on the next interval */
-      } finally {
-        loading = false;
+  const sandboxLoadingRef = React.useRef(false);
+  const loadSandbox = React.useCallback(async (progressive: boolean, signal: AbortSignal) => {
+    if (sandboxLoadingRef.current) return;
+    sandboxLoadingRef.current = true;
+    try {
+      const fast = await api.sandboxStatus(!progressive);
+      if (signal.aborted) return;
+      setSandboxStatus(fast);
+      if (
+        progressive &&
+        fast.enabled &&
+        Array.isArray(fast.containers) &&
+        fast.containers.some((c) => c.state === "running")
+      ) {
+        void api
+          .sandboxStatus(true)
+          .then((fresh) => {
+            if (!signal.aborted) setSandboxStatus(fresh);
+          })
+          .catch(() => {
+            /* ignore transient live stats errors */
+          });
       }
-    };
-    void load(true);
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void load(false);
-      }
-    }, 10000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+    } catch {
+      /* retry on the next interval */
+    } finally {
+      sandboxLoadingRef.current = false;
+    }
   }, []);
+  // 首拉 progressive(先快照后补实时统计),后续 tick 只在可见时静默刷新。
+  usePolling(
+    (signal, immediate) => {
+      if (immediate) void loadSandbox(true, signal);
+      else if (document.visibilityState === "visible") void loadSandbox(false, signal);
+    },
+    10000,
+    { immediate: true },
+  );
 
   // The task list is the most expensive dashboard source. Poll it independently
   // so a large history cannot hold back every other dashboard panel.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    let signature = "";
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const tr = await api.tasksPage({ page: 1, limit: 50, sort: "activity", direction: "desc" });
-        if (!alive) return;
-        const nextSignature = JSON.stringify({
-          tasks: tr.tasks,
-          all_total: tr.all_total,
-          status_counts: tr.status_counts ?? null,
-        });
-        if (nextSignature !== signature) {
-          signature = nextSignature;
-          setTasks(tr.tasks);
-          setTaskTotal(tr.all_total);
-          setTaskStatusCounts(tr.status_counts ?? null);
-        }
-      } catch {
-        /* transient errors — next poll retries */
-      } finally {
-        loading = false;
+  const tasksLoadingRef = React.useRef(false);
+  const tasksSignatureRef = React.useRef("");
+  const loadDashboardTasks = React.useCallback(async (signal: AbortSignal) => {
+    if (tasksLoadingRef.current) return;
+    tasksLoadingRef.current = true;
+    try {
+      const tr = await api.tasksPage({ page: 1, limit: 50, sort: "activity", direction: "desc" });
+      if (signal.aborted) return;
+      const nextSignature = JSON.stringify({
+        tasks: tr.tasks,
+        all_total: tr.all_total,
+        status_counts: tr.status_counts ?? null,
+      });
+      if (nextSignature !== tasksSignatureRef.current) {
+        tasksSignatureRef.current = nextSignature;
+        setTasks(tr.tasks);
+        setTaskTotal(tr.all_total);
+        setTaskStatusCounts(tr.status_counts ?? null);
       }
-    };
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
+    } catch {
+      /* transient errors — next poll retries */
+    } finally {
+      tasksLoadingRef.current = false;
+    }
   }, []);
+  usePolling((signal) => void loadDashboardTasks(signal), 5000, { immediate: true });
 
   // The remaining fast sources stay batched so one poll causes a single render.
-  React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests, metrics] = await Promise.all([
+  const fastLoadingRef = React.useRef(false);
+  const loadFastSources = React.useCallback(async (signal: AbortSignal) => {
+    if (fastLoadingRef.current) return;
+    fastLoadingRef.current = true;
+    try {
+      const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests, metrics] =
+        await Promise.all([
           api.findings(),
           api.stats(),
           api.settings(),
@@ -311,65 +297,51 @@ export default function DashboardPage() {
           api.activeFindingRetests().catch(() => [] as ActiveFindingRetest[]),
           api.systemMetrics().catch(() => null),
         ]);
-        if (!alive) return;
-        setFindings(findings);
-        setStats(stats);
-        setSettings(settings);
-        setPending(pending);
-        setActivity(activity.items);
-        setTokens(tokens.total ?? null);
-        setConvTokens(conversationTokens);
-        setActiveRetests(retests);
-        if (metrics) setSystemMetrics(metrics);
-      } catch {
-        // Preserve stale data and retry on the next interval.
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+      if (signal.aborted) return;
+      setFindings(findings);
+      setStats(stats);
+      setSettings(settings);
+      setPending(pending);
+      setActivity(activity.items);
+      setTokens(tokens.total ?? null);
+      setConvTokens(conversationTokens);
+      setActiveRetests(retests);
+      if (metrics) setSystemMetrics(metrics);
+    } catch {
+      // Preserve stale data and retry on the next interval.
+    } finally {
+      fastLoadingRef.current = false;
+    }
   }, []);
+  usePolling((signal) => void loadFastSources(signal), 5000, { immediate: true });
 
   // slow poll: traffic, assets, system-static (every 15s)
-  React.useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
-        if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-        setUsageStats(usage);
-      } catch {
-        /* transient errors */
-      }
-    };
-    void load();
-    const t = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
+  const loadSlowSources = React.useCallback(async (signal: AbortSignal) => {
+    try {
+      const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+        api.traffic(0, 50),
+        api.assetCounts(),
+        api.agents(),
+        api.mcpServers(),
+        api.skills(),
+        api.tools(),
+        api.llmProfiles(),
+        api.usageStats(365),
+      ]);
+      if (signal.aborted) return;
+      setTraffic(traf.exchanges ?? []);
+      setAssetCounts(counts ?? {});
+      setAgents(agentList);
+      setMcpServers(mcpList);
+      setSkills(skillList);
+      setTools(toolList);
+      setLLMProfiles(profileList);
+      setUsageStats(usage);
+    } catch {
+      /* transient errors */
+    }
   }, []);
+  usePolling((signal) => void loadSlowSources(signal), 15000, { immediate: true });
 
   // ── derived ───────────────────────────────────────────────────────────────
 

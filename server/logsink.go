@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -41,6 +42,12 @@ type logSinkT struct {
 
 	dbOnce sync.Once
 	dbCh   chan dbWriteReq // buffered async channel; nil until SetDB is called
+
+	// Slow-consumer accounting: SSE subscriber drops and async DB-write drops
+	// used to vanish silently. Counted here, alerted throttled (see add), and
+	// surfaced via /api/logs (dropped) and /api/stats (sse_dropped.logs).
+	dropped   sseDropCounter
+	dbDropped sseDropCounter
 }
 
 var logSink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: os.Stderr}
@@ -64,7 +71,7 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		s.mu.Unlock()
 
 		// Restore last 100 rows from DB → prepend to ring as history context.
-		if logs, err := pg.RecentLogs(100); err == nil && len(logs) > 0 {
+		if logs, err := pg.RecentLogsContext(ctx, 100); err == nil && len(logs) > 0 {
 			s.mu.Lock()
 			restored := make([]LogLine, 0, len(logs))
 			for _, l := range logs {
@@ -95,7 +102,9 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 					if !ok {
 						return
 					}
-					id, err := pg.InsertLog(req.ll.Level, req.ll.Tag, req.ll.Text)
+					ictx, icancel := context.WithTimeout(ctx, 5*time.Second)
+					id, err := pg.InsertLogContext(ictx, req.ll.Level, req.ll.Tag, req.ll.Text)
+					icancel()
 					if err != nil {
 						_, _ = os.Stderr.Write([]byte("[logsink] db write: " + err.Error() + "\n"))
 						continue
@@ -143,10 +152,15 @@ func (s *logSinkT) add(l LogLine) {
 	s.mu.Unlock()
 
 	// Async DB write (non-blocking; drops if channel is full under extreme load).
+	// Alerts go straight to s.out (stderr), never log.Printf: the standard
+	// logger feeds back into this sink, so alerting through it would recurse.
 	if ch != nil {
 		select {
 		case ch <- dbWriteReq{seq: l.Seq, ll: l}:
 		default:
+			if total, sinceLast, alert := s.dbDropped.record(); alert {
+				fmt.Fprintf(s.out, "[logsink] 日志落库队列满丢弃 本次告警间隔内丢弃=%d 累计丢弃=%d\n", sinceLast, total)
+			}
 		}
 	}
 
@@ -154,9 +168,18 @@ func (s *logSinkT) add(l LogLine) {
 		select {
 		case sub <- l:
 		default:
+			if total, sinceLast, alert := s.dropped.record(); alert {
+				fmt.Fprintf(s.out, "[sse] 日志流慢消费者丢弃 本次告警间隔内丢弃=%d 累计丢弃=%d（环形缓冲仍可回放）\n", sinceLast, total)
+			}
 		}
 	}
 }
+
+// droppedCount returns SSE slow-consumer drops for the log stream.
+func (s *logSinkT) droppedCount() uint64 { return s.dropped.count() }
+
+// dbDroppedCount returns async log-persistence drops (queue full).
+func (s *logSinkT) dbDroppedCount() uint64 { return s.dbDropped.count() }
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
 func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {

@@ -15,7 +15,8 @@ export function AppI18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const updateDocument = () => {
       document.documentElement.lang = resolveLocale(instance.resolvedLanguage);
-      document.title = instance.t("meta.title");
+      // document.title is owned by PageTitle (per-route, language-aware).
+      // Setting the generic meta title here would overwrite the page title.
       document.querySelector('meta[name="description"]')?.setAttribute("content", instance.t("meta.description"));
     };
     instance.on("languageChanged", updateDocument);

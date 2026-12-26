@@ -74,16 +74,24 @@ if ($code -in 200,401,403) { Ok "集群接口 /api/next/cluster/nodes 已挂载 
 elseif ($code -eq 404) { Bad "集群接口 404：cluster 路由未接线（见 deploy/HYBRID-DISTRIBUTED.md）" }
 else { Bad "集群接口异常 (HTTP $code)" }
 
-# ---- 五项开关明示（与 UI 开关同口径）----
-Write-Host "-- 五项开关（.env 当前值。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
+# ---- 五项开关明示（默认开、=off 关，与 selfcheck.sh / UI 开关同口径）----
+# 注意口径：未写/空/无法识别的值一律是「开·默认」，只有显式 off/false/0/no
+# 才关。旧版把未写显示成「关·默认」，与实际默认开相反，会误导排查。
+Write-Host "-- 五项开关（.env 当前值；未写=开。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
 $envText = if (Test-Path .env) { Get-Content .env -Raw } else { "" }
 foreach ($kv in @(@("ARTEX_NEXT_TOOL_EXEC","真实工具执行"),@("ARTEX_NEXT_SESSION","session/隧道"),
                   @("ARTEX_NEXT_PROBE","资产探测"),@("ARTEX_NEXT_DISCOVERY","内网发现"),
                   @("ARTEX_NEXT_EGRESS","egress出口代理"))) {
+  # 同名变量多行时最后一行生效（与 shell/compose 一致），故取最后一个匹配，
+  # 不能用 -match（只取第一个）。
   $val = ""
-  if ($envText -match "(?m)^$($kv[0])=(.*)$") { $val = $Matches[1].Trim() }
-  if ($val.ToLower() -in @("on","true","1","yes")) { Write-Host "    [开] $($kv[1]) ($($kv[0])=$val)" }
-  else { Write-Host "    [关·默认] $($kv[1]) ($($kv[0])=$(if ($val) { $val } else { '未写' }))" }
+  $found = [regex]::Matches($envText, "(?m)^\s*$($kv[0])\s*=\s*(.*?)\s*$")
+  if ($found.Count -gt 0) { $val = $found[$found.Count - 1].Groups[1].Value.Trim().Trim('"').Trim("'") }
+  switch ($val.ToLower()) {
+    { $_ -in @("on","true","1","yes") }  { Write-Host "    [开] $($kv[1]) ($($kv[0])=$val)" }
+    { $_ -in @("off","false","0","no") } { Write-Host "    [关] $($kv[1]) ($($kv[0])=$val)" }
+    default { Write-Host "    [开·默认] $($kv[1]) ($($kv[0])=$(if ($val) { $val } else { '未写' }))" }
+  }
 }
 $code = HttpCode "$Base/api/next/systems"
 if ($code -in 200,401,403) { Ok "五项开关状态接口 /api/next/systems 已挂载 (HTTP $code，default_off 明示五项)" }

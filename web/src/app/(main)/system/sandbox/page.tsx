@@ -17,8 +17,8 @@ import {
   RotateCcwIcon,
   SearchIcon,
   Settings2Icon,
-  ShieldCheckIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   SquareIcon,
   TerminalIcon,
   Trash2Icon,
@@ -46,6 +46,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { usePolling } from "@/hooks/use-polling";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import { fmtBytes } from "@/lib/format-bytes";
@@ -196,15 +197,15 @@ export default function SandboxPage() {
     }
   };
 
-  React.useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
+  usePolling(
+    () => {
       if (document.visibilityState === "visible") {
         void load(true, false, false);
       }
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, load]);
+    },
+    8000,
+    { enabled: autoRefresh },
+  );
 
   const containers = status?.containers ?? [];
   const runningContainers = containers.filter((c) => c.state === "running");
@@ -512,7 +513,10 @@ export default function SandboxPage() {
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base text-amber-700 dark:text-amber-400">
               <ShieldAlertIcon className="size-4" />
-              {L("需在宿主机完成安全升级（Docker 代理加固）", "Host Security Upgrade Required (Docker Proxy Hardening)")}
+              {L(
+                "需在宿主机完成安全升级（Docker 代理加固）",
+                "Host Security Upgrade Required (Docker Proxy Hardening)",
+              )}
             </CardTitle>
             <CardDescription>
               {L(
