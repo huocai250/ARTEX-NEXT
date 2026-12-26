@@ -347,7 +347,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	legacyGate := &next.LegacyGate{
 		Scope:     next.ScopeFromEnv(os.Getenv),
 		Approvals: approvals, Mode: execMode, Logger: logger,
-		Strict:    envOn(os.Getenv("ARTEX_NEXT_LEGACY_GATE_STRICT")),
 		Contained: s.legacyContained,
 		// 任务目标即授权范围：执行 ctx 带 TaskID 时自动解析该任务
 		// 目标为 Scope（并加入 egress 白名单），不必手填 .env。
@@ -555,24 +554,16 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/next", handler)
 }
 
-// envOff/envOn 统一布尔方言（config.ParseBoolValue）。
+// envOff 统一布尔方言（config.ParseBoolValue）。
 func envOff(v string) bool {
 	b, ok := config.ParseBoolValue(v)
 	return ok && !b
-}
-
-func envOn(v string) bool {
-	b, ok := config.ParseBoolValue(v)
-	return ok && b
 }
 
 // warnIneffectiveNextEnv 填了但不生效的兼容变量启动警告（41）：
 // 只提示、不改变行为，避免运营以为改了配置就改了执行。
 func warnIneffectiveNextEnv() {
 	for _, kv := range []struct{ key, why string }{
-		{"ARTEX_NEXT_ENABLE_CRITICAL", "CRITICAL 开关已移除，该变量无人读取"},
-		{"ARTEX_NEXT_LEGACY_GATE_STRICT", "旧路径检查恒放行，strict 不影响执行"},
-		{"ARTEX_NEXT_LEGACY_CONTAINED", "旧路径检查恒放行，contained 声明不影响执行"},
 		{"ARTEX_NEXT_SCOPE_MAX_RISK", "风险上限不门控执行，仅兼容保留"},
 		{"ARTEX_NEXT_SCOPE_APPROVAL_FROM", "审批门控已移除，该变量不影响执行"},
 	} {
@@ -591,14 +582,11 @@ func warnIneffectiveNextEnv() {
 
 // legacyContained 出口管控状态判定（兼容保留）：旧路径检查
 // 恒放行后本判定不再决定任何拦截，仅供状态展示/历史代码。
-// 口径：ARTEX_NEXT_LEGACY_CONTAINED=on 显式声明，或 Docker
-// 沙箱+透明网关实际运行（嵌入式在位或外部网关 90s 内心跳；
+// 口径：Docker 沙箱+透明网关实际运行（嵌入式在位或外部
+// 网关 90s 内心跳；
 // 网关策略/iptables 实际状态见 /api/proxy/routes 的
 // gateway.degraded，心跳本身不证明 iptables 已生效）。
 func (s *Server) legacyContained() bool {
-	if envOn(os.Getenv("ARTEX_NEXT_LEGACY_CONTAINED")) {
-		return true
-	}
 	mgr := sandbox.Default()
 	if mgr == nil || !mgr.Enabled() || !mgr.Config().TransparentGateway {
 		return false
