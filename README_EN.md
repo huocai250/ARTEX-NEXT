@@ -1,761 +1,459 @@
 <div align="center">
 
-# ARTEX
+# ARTEX-NEXT
 
-AI Autonomous Penetration Testing System (Go Backend + Next.js Frontend)
+**AI-driven authorized security testing and internal network assessment platform**
+
+Multi-provider · Multi-gateway · Multi-model · Cross-platform
 
 [简体中文](README.md) | **English**
 
 <p>
-  <a href="https://www.chainreactors.ai" target="_blank" rel="noopener noreferrer">
-    <img src="screenshots/chainreactors.png" alt="ChainReactors" height="45" />
-  </a>
+  <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
+  <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
+  <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" />
+  <img src="https://img.shields.io/badge/Docker-ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" />
+  <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
+
+Author: **火柴 (huocai250)**
 
 </div>
 
 ---
 
-> **ChainReactors Open Source Guardian Program**: Free CYBER AI security testing credits worth ¥30,000/month (3 months complimentary) for open-source infrastructure projects, with hands-on remediation assistance from our security team — zero-barrier support for the open-source community.
-> Link: [chainreactors.ai/guardian](https://www.chainreactors.ai/guardian/)
+## Table of Contents
 
-## Screenshots
-
-> Try the full interactive UI in the [Live Demo](https://artex-demo-ruoji6.vercel.app/).
-
-| Dashboard (Overview / Token Usage / Activity Stream) | Task List |
-| :---: | :---: |
-| ![Dashboard](screenshots/dashboard.png) | ![Tasks](screenshots/tasks.png) |
-
-| Task Execution (Sessions / Tool Calls) | Exploration Graph |
-| :---: | :---: |
-| ![Execution](screenshots/sessions.png) | ![Exploration Graph](screenshots/graph.png) |
-
-| Findings | Assets |
-| :---: | :---: |
-| ![Findings](screenshots/findings.png) | ![Assets](screenshots/assets.png) |
-
-| Asset Coverage Graph (Force-Directed · Tested Highlight · Collapse/Expand) |
-| :---: |
-| ![Asset Coverage Graph](screenshots/assets_test.png) |
-
-| Traffic Recording | Human-in-the-Loop Chat |
-| :---: | :---: |
-| ![Traffic](screenshots/traffic.png) | ![Chat](screenshots/chat.png) |
-
-| Agent Management | LLM Configuration |
-| :---: | :---: |
-| ![Agents](screenshots/agents.png) | ![LLM](screenshots/llm.png) |
-
-| Intercept Approvals | Backend Logs |
-| :---: | :---: |
-| ![Intercept](screenshots/intercept.png) | ![Logs](screenshots/logs.png) |
+- [What Is This](#what-is-this)
+- [Feature Overview](#feature-overview)
+- [Quick Start](#quick-start)
+  - [Windows One-Click Install](#windows-one-click-install)
+  - [Docker Deployment](#docker-deployment)
+  - [Linux / Kali Local Install](#linux--kali-local-install)
+  - [macOS Install](#macos-install)
+  - [Termux (Android)](#termux-android)
+- [First Use](#first-use)
+- [LLM Configuration and Two-Way Sync](#llm-configuration-and-two-way-sync)
+- [Creating Tasks and Automatic Dispatch to the Three AIs](#creating-tasks-and-automatic-dispatch-to-the-three-ais)
+- [Execution Model (No Approval Gating)](#execution-model-no-approval-gating)
+- [Tool System and Tool Paths](#tool-system-and-tool-paths)
+- [Web Search Sources](#web-search-sources)
+- [Annual Summary](#annual-summary)
+- [Data and Database](#data-and-database)
+- [Configuration Reference (Common .env Settings)](#configuration-reference-common-env-settings)
+- [FAQ](#faq)
+- [Safety Boundaries](#safety-boundaries)
+- [Tech Stack and Architecture](#tech-stack-and-architecture)
+- [Reference Projects](#reference-projects)
+- [License](#license)
 
 ---
 
-## Approval Record Details
+## What Is This
 
-Global **Approval Records**, per-task **Intercept Approvals**, and inline approval cards in chat all support expanding full call details. The layout draws inspiration from [AegisHook's CallDetail component](https://github.com/RuoJi6/AegisHook/blob/main/web/src/components/CallDetail.vue) while adopting ARTEX's native UI components and theme.
+ARTEX-NEXT combines the strengths of four projects into one platform: it takes ARTEX as the baseline, absorbs the three-AI system from ARTEX-Pro, the internal-network assessment capabilities of the internal-network edition, and the proxy/interception features of wpsec, upgraded into a multi-model, fully auditable autonomous security assessment system.
 
-## Asset Sync (ScopeSentry)
+In one sentence: **the AI thinks and acts, the system records, and the human sets the targets and the authorization.**
 
-Import asset inventories directly from [ScopeSentry](https://github.com/Autumn-27/ScopeSentry) to avoid duplicate reconnaissance:
+You only need to create a task under "Tasks" and fill in the target. The system automatically dispatches the task to the three AIs (automatic attack surface → automatic advisor → automatic follow-up) and to internal-network topology analysis — there is nothing to fill in manually in the AI Control Center.
 
-- Enter your ScopeSentry URL and API Key on the **Asset Sync** page to connect the data source;
-- Select targets and asset types (domains / subdomains / IPs / ports / sites / endpoints…) by **project** or **task**;
-- Import in one click and merge into company asset scopes, feeding directly into ARTEX's Asset Graph for agents to explore.
+> **Prerequisite**: Only use this against targets you own or are explicitly authorized to test. The system has no approval or scope gating: tasks and tools execute directly. Scope is stored only as task-scope information for discovery and reporting to read; whether a target is within authorization is the operator's responsibility to confirm.
 
----
+## Feature Overview
 
-## Deploying Your Own Online Demo (Auto-Updated on Releases)
+| Module | Description |
+|---|---|
+| Tasks | Main entry point for creating tasks: just a title and a target; scope information (Scope) is derived automatically from the target |
+| AI Attack Surface | Full asset analysis, risk ranking, asset write-back; every conclusion must be anchored to evidence — unsupported claims are rejected |
+| AI Advisor | Task planning, risk judgment, tool and scheduling suggestions; it only suggests and does not execute directly — plans are executed by the pipeline |
+| AI Follow-Up | Generates follow-up verification tasks from findings; anchored to findings, with loop prevention and depth limits |
+| Internal Topology | Asset discovery and modeling, topology graph, domain identification, privilege risk, attack-path analysis, credential-exposure auditing |
+| AI Control Center | Automatic dispatch status, health and quota of the three AIs, subsystem switches |
+| LLM Management Center | Provider / Gateway / Model / Agent assignment, two-way synced with the system's "Model Access" |
+| Model Access | Where you enter API keys and select the active model (the single place keys are stored) |
+| Tool System | Health, risk level, and execution audit for the 10 built-in tools |
+| Task Details (NEXT Enhanced) | NEXT task details, migration status, automatic dispatch status |
+| Web Search | 12 search sources, both keyless and key-based |
+| Annual Summary | One click from the dashboard; the year is taken automatically from the current year, including dispatch statistics for the three AIs |
+| Findings / Assets / Reports | Vulnerability findings, asset nodes, report generation and export |
 
-The demo runs only the `web/` frontend built with `NEXT_PUBLIC_MOCK=1`—no Go, PostgreSQL, or LLM keys required. The interface uses mock data and performs no real scanning.
+The sidebar has two groups: the "ARTEX-NEXT" group holds the eight NEXT pages (AI Control Center, Attack Surface, Advisor, Follow-Up, Internal Topology, LLM Management Center, Tool System, and Task Details Enhanced); the system group holds the original features (Dashboard, Tasks, Findings, Assets, Model Access, Tool Configuration, System Configuration, etc.).
 
-Release pipeline: official release packages, `SHA256SUMS`, and Docker images succeed → the `demo` job in `release.yml` calls `demo.yml` → checks out the tagged commit → builds the mock frontend → deploys to a fixed Vercel production domain. Ordinary `main` pushes, tag-only pushes, failed releases, drafts, and pre-releases do not update the demo. Maintainers still need to keep demo fixtures in `web/src/lib/mock/` up to date for new features.
+## Quick Start
 
-### Initial Vercel Setup
+Common prerequisite: a PostgreSQL database (Docker deployment brings one automatically; local deployment needs your own, or start one with Docker). Default access address: `http://127.0.0.1:8787` (change the port with `ARTEX_PORT`).
 
-1. Create an empty project in your Vercel account (e.g. `artex-demo-ruoji6`). Leave **Git disconnected** to avoid deploying on every commit; `web/vercel.json` also disables automatic Git deployments.
-2. Under **Settings → Build and Deployment**, select **Next.js** and Node.js **22.x**, set Install Command to `npm ci`, Build Command to `npm run build`, and leave Output Directory at default. **Leave Root Directory empty**: the workflow invokes Vercel CLI from the checked-out `web/` directory and must not nest `web` twice.
-3. Under **Environment Variables**, add `NEXT_PUBLIC_MOCK=1` for at least **Production**. Do not set `NEXT_EXPORT=1`, and do not configure database credentials or LLM keys.
-4. Copy **Project ID** from **Settings → General**, and **Team ID** from team **Settings → General** (used as `VERCEL_ORG_ID`). Verify your production domain under **Domains**.
-5. Create a deployment token in Vercel **Account Settings → Tokens** scoped to the project's team with an appropriate expiry, and store it in GitHub **Settings → Secrets and variables → Actions → Secrets** as `VERCEL_TOKEN`. Never commit tokens to the repository, README, or chat.
+### Windows One-Click Install
 
-Add the following GitHub Actions **Variables** on the same settings page:
+Prerequisites: Go, Node.js, and PostgreSQL installed (local build) or Docker Desktop (Docker).
 
-| Variable | Value |
-| --- | --- |
-| `VERCEL_ORG_ID` | Vercel Team ID |
-| `VERCEL_PROJECT_ID` | Vercel Project ID |
-| `DEMO_URL` | Fixed public production URL with `https://`, e.g. `https://artex-demo-ruoji6.vercel.app` |
+```powershell
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+powershell -ExecutionPolicy Bypass -File deploy\install.ps1
+```
 
-### First Deployment & Retries
+The script first asks you to choose a method and fill in the details, then installs:
 
-After merging the configuration into the default branch, open **Actions → deploy-demo → Run workflow**, choose branch `main`, and leave `tag` empty or enter the latest official release tag (e.g. `v0.3.21`). The workflow only accepts published stable releases containing all five platform archives and `SHA256SUMS`, and can also deploy historical releases created before this workflow existed—no need to recreate releases or move tags.
+1. **Docker deployment**: checks Docker, asks for the PostgreSQL password (press Enter to generate a random one), the LLM key (may be left blank and filled in later in the UI), and the port, then automatically builds the images, starts the services, waits for health checks to pass, and reports the access address.
+2. **Local build**: choose an existing PostgreSQL (enter host/port/user/password/database) or start PostgreSQL via Docker; it automatically writes `config.json` and `.env`, builds the frontend, compiles `artex-next.exe` in the repository root, and starts it.
 
-The workflow configures the dedicated demo project with framework Next.js, Node 22.x, empty root directory, `npm ci`, `npm run build`, `NEXT_PUBLIC_MOCK=1` in Production, and binds `DEMO_URL`. Use a dedicated Vercel project, as subsequent deployments maintain these settings.
+After installation, for daily use just **double-click `artex-next.exe` in the root directory**: it automatically reads the `.env` / `config.json` next to it, connects to the database, and opens your browser at `http://localhost:8787`. If the database is not configured correctly or the port is taken, the window stays open and prints the reason and the fix (in Chinese) instead of flashing closed. Add the `-no-open` flag to prevent the browser from opening automatically.
 
-After deployment succeeds, visit your production domain and verify `tag`, `commit`, and `mock: true` at `/demo-version.json`. Once confirmed, update the demo links in the README header and screenshots section to your production URL.
+To start on boot: run `deploy\windows\install-service.ps1 install` as administrator to register a Windows service.
 
-Subsequent stable releases will update the demo automatically. If a demo deployment fails, the published release archives and Docker images remain valid and the previous demo continues serving traffic; fix configuration and re-run `deploy-demo` without re-releasing. Concurrent releases serialize deployments and re-verify `latest` before building and going live so older builds cannot overwrite newer ones.
+To update: `git pull`, then re-run the install script to rebuild the exe.
 
-The release workflow directly calls `demo.yml` because releases created with `GITHUB_TOKEN` do not trigger downstream `release: published` workflows. `demo.yml` also listens to manually published releases via the GitHub UI with the same stability, completeness, and `latest` checks.
+> No need to set GOPROXY manually: the install/build scripts detect it automatically, trying the official `proxy.golang.org` first and falling back to `goproxy.cn` and then `goproxy.io`, picking the first mirror that works. If you have set `GOPROXY` yourself, it is not overwritten.
 
----
+### Docker Deployment
 
-## Installation
-
-> Requires **PostgreSQL**; autonomous exploration requires an **LLM** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, configurable via environment variables or the UI).
-
-### Option 1: One-Click Install Script (Recommended)
+Prerequisites: Docker + Docker Compose.
 
 ```bash
-git clone https://github.com/RuoJi6/ARTEX.git
-cd ARTEX
-./install.sh
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # choose 1) Docker deployment
 ```
 
-The script supports Docker deployment and local compilation:
-
-- **① Docker Deployment (Recommended)**: Uses `docker-compose.yml` (`postgres` + `docker-socket-proxy` + `artex` + `artex-gateway` TUN/netstack transparent gateway + dynamically spawned non-root `artex-sandbox` containers). Automatically populates `ARTEX_HOST_DATA_DIR`, `ARTEX_GATEWAY_TOKEN`, and a random `POSTGRES_PASSWORD`.
-- **② Local Build**: Choose database (existing PostgreSQL or spin one up with Docker) → generate `config.json` → compile single binary with embedded frontend → start.
-
-Non-interactive installation is also supported:
-```bash
-./install.sh --docker --yes
-```
-
-Once started, open **http://localhost:8787** (first visit redirects to `/setup` to set the administrator password).
-
-### Option 2: Docker Compose (Manual)
+Or manually:
 
 ```bash
-git clone https://github.com/RuoJi6/ARTEX.git
-cd ARTEX
-cp .env.example .env          # Set POSTGRES_PASSWORD, ARTEX_HOST_DATA_DIR, ARTEX_GATEWAY_TOKEN
-docker compose up -d          # Starts postgres + docker-socket-proxy + artex + artex-gateway
-# → http://localhost:8787
+cp .env.example .env     # change the database password, etc.
+docker compose up -d --build
+docker compose ps        # wait until the services are healthy
 ```
 
-All images support `linux/amd64` and `linux/arm64`: `ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>` (default `latest`).
+All images are built locally from this repository's code (the main service embeds the frontend); no upstream images are pulled — only the third-party base image `postgres` is pulled. Open `http://127.0.0.1:8787` in your browser.
 
-#### Memory & Process Protection
+### Linux / Kali Local Install
 
-- **Compose Container**: `artex` defaults to **4 GiB memory, 512 processes/threads**, with container swap disabled; PostgreSQL is not constrained by these limits. Override via `ARTEX_MEMORY_LIMIT` and `ARTEX_PIDS_LIMIT` in `.env`. On low-memory VPS instances, lower the limit to leave headroom for the host, database, and other services. Recreate the container with `docker compose up -d artex` after editing Compose or `.env` (in-place binary updates do not change container limits).
-- **Per-Command Tool Limits**: Foreground/background Bash, custom commands, and Python scripts default to **2048 MiB** memory and **120s** timeout. Explicit `timeout_ms` is capped at 600s (or the operator's higher default). Adjust via `ARTEX_TOOL_MEMORY_LIMIT_MB` and `ARTEX_TOOL_TIMEOUT_S`; setting memory limit to `0` disables per-command memory protection. Timed-out foreground commands are terminated rather than auto-backgrounded. Memory limit breaches return explicit errors; check explicit background tasks via `TaskOutput`.
-- **Enforcement**: Delegated Linux cgroup v2 enforces kernel memory limits and (when the PID controller is enabled) `ARTEX_TOOL_PIDS_LIMIT` (default 256, `0` disables). By default sub-cgroups are created under the service's own cgroup; local deployments can specify an admin-delegated parent via `ARTEX_TOOL_CGROUP_PARENT`. Inside standard unprivileged Docker containers where cgroups are read-only, Linux falls back to process-tree RSS + swap sampling and macOS uses RSS sampling. Sampling is not a hard cap, so brief spikes may only be caught by the container limit; Windows does not support per-command memory sampling. SDK `Monitor` and interactive PTYs bypass per-command limits but remain bound by container limits in Compose.
-- **Inspecting Limits**: Startup logs and authenticated `GET /api/system/metrics` (`limits` field) report effective limits and enforcement mode; on Linux with readable container cgroups, memory and PID caps are reported as well.
-
-Remote MCP servers can use `http` (Streamable HTTP) or `sse` (legacy SSE) in System Settings. Legacy SSE endpoints typically establish an event stream via `GET /sse` and accept JSON-RPC requests at the returned `/message?sessionId=...` path; enter the `/sse` URL and set headers such as `Authorization=Bearer <token>`.
-
-### Option 3: Prebuilt Binaries (Releases)
-
-Download the archive for your platform from [Releases](https://github.com/RuoJi6/ARTEX/releases). Extracting gives `artex` + `start.sh` (`start.bat` on Windows) + `skills/` + `config.example.json`. Choose `linux-arm64` for Linux ARM64 (including ARM64 Kali) or `linux-amd64` for x86_64:
+Prerequisites: Go, Node.js, and PostgreSQL (on Kali, `apt install postgresql`, then start the service and create the database — see [Data and Database](#data-and-database)).
 
 ```bash
-cp config.example.json config.json   # Configure database connection
-./start.sh                           # → http://localhost:8787
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # choose 2) local build, or 1) Docker
 ```
 
-> Start ARTEX via `start.sh` / `start.bat` rather than running `./artex` directly. The supervisor script inspects the exit code to restart the process and is **required for [one-click in-app updates](#option-1-one-click-in-app-update-recommended)**. Running `./artex` directly will not auto-restart after staging an update.
-> Background daemon: `nohup ./start.sh >artex.log 2>&1 &`.
+Non-interactive usage: `./install.sh --docker --yes`, `./install.sh --local`.
 
-### Option 4: Build Single Binary from Source
+After installation, start with `./start.sh` or run the compiled binary directly. For start-on-boot, use the units under `deploy/systemd/`.
+
+Self-check: `bash deploy/selfcheck.sh` (Windows: `deploy\selfcheck.ps1`), reporting each item in red/green.
+
+### macOS Install
+
+Both Apple Silicon (M series, `uname -m` shows `arm64`) and Intel (`x86_64`) are supported, with identical install steps — the script compiles for your machine's architecture automatically. Two options: local build (recommended, no Docker needed) or Docker Desktop with the [Docker deployment](#docker-deployment).
+
+**1. Install dependencies with Homebrew**
+
+If you don't have Homebrew yet, install it from [brew.sh](https://brew.sh) using the official command. On Apple Silicon, Homebrew lives in `/opt/homebrew`; on Intel, in `/usr/local`. After installing, add `brew` to your PATH as the terminal instructs.
 
 ```bash
-# 1) Export static frontend (BUILD_ID defaults to the current commit short hash; ARTEX_BUILD_ID may override it with letters, digits, dot, underscore, or hyphen only)
-cd web && npm ci && npm run build:static && cd ..
-# 2) Create embed directory
-mkdir -p server/webui/dist
-# 3) Copy exported frontend assets
-cp -r web/out/. server/webui/dist
-# 4) Build binary (-tags embedui embeds the frontend)
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-./start.sh
+brew install git go node postgresql@16
+brew services start postgresql@16   # start PostgreSQL and enable start-on-boot
 ```
 
-### Option 5: Build Cross-Platform Release Archives
+**2. Create the database user and database**
 
-`build.sh` builds and embeds the frontend, strips debug symbols via Go linker flags, and packages release zip archives. Release mode defaults to Linux amd64/arm64, macOS amd64/arm64, and Windows amd64:
+Homebrew's PostgreSQL superuser is your own macOS username (there is no `postgres` role), and local connections need no password by default:
 
 ```bash
-./build.sh --release
-# Output: dist/artex-0.3.3-*.zip
+psql -h 127.0.0.1 -d postgres
 ```
-
-UPX self-extracting binaries can fail under some Linux kernels, virtualization layers, or security policies and are therefore disabled by default. Customize targets with `ARTEX_TARGETS`, or pass `--upx` explicitly if your target environment supports it:
-
-```bash
-ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
-./build.sh --target linux/amd64 --upx
-```
-
----
-
-## One-Click Backup & Migration
-
-Under **System Settings → System & Account → Backup & Migration**:
-
-- **Download Backup**: Produces a single `artex-backup-<timestamp>.tar.zst` downloaded directly by the browser. Pause or wait for running/queued tasks to finish before exporting to avoid inconsistent file writes. Includes all PostgreSQL business tables (chunked streaming export within a single snapshot transaction), data directory (task workspaces, sessions, evidence, task archives, MITM CA certificate, traffic blobs, and SQLite index snapshots), and `skills/`. Excludes `server_logs` and `jwt.key`.
-- **Restore from Backup**: Install and start ARTEX normally on the target machine, sign in, and upload the backup archive. The server unpacks and validates compatibility against the current schema before restarting. On restart—before any subsystem opens data files—the database is replaced inside a single transaction (failures preserve existing data and move the archive to `data/.restore-failed` for inspection) and data directories are replaced item by item; if file replacement fails, the process exits non-zero so the supervisor retries until complete. The card displays the outcome of the last restore.
-- Restoring **overwrites all data on the current instance** and stops running tasks; unfinished tasks from the backup remain paused after restore and must be resumed manually so the new host never fires unexpected requests at targets. Login passwords, Basic Auth, LLM configs, and settings migrate with the database—sign in with the original instance's password afterwards.
-- Existing same-named skills on the destination host keep their local versions (preventing older backups from overwriting newer built-in skills); all other skills are restored from the backup.
-- Restores are allowed only onto the **same or newer** ARTEX version; backups containing unknown tables or columns are rejected. Absolute paths (such as task archive paths) are automatically rewritten to the new data directory.
-- Relies on `start.sh` / `start.bat` (or Docker `ENTRYPOINT`) for restart, same as in-app updates.
-- Reserve extra temporary disk space roughly equal to one **uncompressed backup** on the data directory's filesystem during restore. Behind Nginx, widen `client_max_body_size` and disable `proxy_request_buffering` for `/api/system/backup/` as shown in the reverse proxy example below.
-
-## Upgrading
-
-> Upgrades replace only the program while preserving data: Postgres volume `pgdata`, `./data` (`jwt.key` / SQLite, etc.), and `./skills` stay intact. **No manual database migrations are needed**—`artex` idempotently runs `schema.sql` (`ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`) on every startup. Backing up `./data` and PostgreSQL before upgrading is still recommended.
-
-### Option 1: One-Click In-App Update (Recommended)
-
-Open **System Settings** (`/system/settings`) and use the **Version and Updates** card to check and install updates without logging into the server.
-
-Builds from this repository check the latest stable GitHub Release on `RuoJi6/ARTEX`, skipping drafts and pre-releases. Legacy upstream builds point to the original repository, so the first switch requires manually installing a build from this repository; subsequent higher semver releases can be upgraded directly in the UI. Pushing to `main` or pushing a tag without publishing a GitHub Release does not produce an installable update.
-
-Clicking **Update** downloads the platform package → verifies `SHA256SUMS` → smoke-tests the new binary with `-h` → stages `artex.new` → exits so `start.sh` / `start.bat` restarts and swaps the binary. The UI automatically waits for the new version and refreshes.
-
-- **Safe on Failure**: Checksum or smoke-test failures discard the staged file and keep running the current version. If the new binary crashes 3 times in a row on startup, it automatically rolls back to `artex.old` (preserving the failing binary as `artex.failed`).
-- **Rollback**: The previous binary is kept as `artex.old` with a rollback button in the UI. Note that database schema changes are not rolled back.
-- **Interrupts Running Tasks**: Updating restarts the process; perform updates when idle.
-- **Disabled on Dev Builds**: Versions like `dev` or suffixed `git describe` strings disable in-app updates to prevent overwriting local debug binaries.
-- **Docker Note**: In-app updates inside Docker replace only the `artex` binary and do not update `artex-gateway`, `artex-sandbox`, or image toolchains; recreating containers restores the image version. Use `./update.sh` for full Docker upgrades.
-- **Update Proxy (Optional)**: Configure a dedicated proxy (`http://`, `https://`, `socks5://`, `socks5h://`, with optional credentials) solely for version checks, checksums, and release downloads. Clear and save for direct connections, unaffected by global proxy or `HTTP_PROXY`/`HTTPS_PROXY`. Updates download strictly over HTTPS from GitHub domains.
-- The proxy address is dialed by the **ARTEX server**. Inside Docker, `127.0.0.1` refers to the container itself; if the proxy runs on the host, use a container-reachable address (e.g. `http://host.docker.internal:7897` on Docker Desktop).
-
-### Maintainers: Releasing via GitHub Actions
-
-Release workflow: `.github/workflows/release.yml`. Pushing a release tag triggers the build, or re-run a failed release via **Actions → release → Run workflow** with an existing tag. Tags must match `vMAJOR.MINOR.PATCH` (e.g. `v0.3.17`) and be higher than currently deployed versions:
-
-```bash
-git push origin main
-git tag v0.3.17
-git push origin v0.3.17
-```
-
-The workflow pins the tagged commit, exports the frontend with Node.js 22, cross-compiles all five platform binaries with the Go version from `go.mod`, and produces zip archives plus `SHA256SUMS`. AMD64 and ARM64 Docker images are built on native runners and smoke-tested against a temporary PostgreSQL instance before publishing multi-arch version and `latest` tags (`artex`, `artex-gateway`, `artex-sandbox`). Once images succeed, archives and checksums are uploaded and the GitHub Release is published. Published releases cannot be overwritten—cut a new tag instead.
-
-Configure repository Actions variable `ARTEX_DOCKER_IMAGE` (`<dockerhub-user>/<image>`) and secrets `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` under **Settings → Secrets and variables → Actions**. Release archives use `GITHUB_TOKEN`; credentials are never embedded in source code or images.
-
-### Migrating an Existing Docker Deployment to This Repository's Images
-
-Back up `.env`, Compose files, `data/`, and PostgreSQL while preserving the existing database volume and `skills` mount. Point `ARTEX_IMAGE` in `.env` to this repository's image and set `ARTEX_TAG`. If an older Compose file hardcodes the upstream image, add a `docker-compose.override.yml`:
-
-```yaml
-# docker-compose.override.yml
-services:
-  artex:
-    image: ${ARTEX_IMAGE}:${ARTEX_TAG:-latest}
-```
-
-Then update only the application container:
-
-```bash
-docker compose pull artex
-docker compose up -d --no-deps artex
-curl --fail http://127.0.0.1:8787/api/health
-docker compose logs --tail=50 artex
-```
-
-Keep the original deployment directory and Compose project name so `./data`, `./skills`, and the PostgreSQL volume remain attached. After migration, ARTEX checks `RuoJi6/ARTEX` for online updates.
-
-For an initial binary-only migration of an existing ARM64 container (e.g. `artex-artex-1`), verify the downloaded zip against `SHA256SUMS`, back up `/app/artex`, and replace it:
-
-```bash
-sha256sum --ignore-missing --check SHA256SUMS
-unzip artex-0.3.17-linux-arm64.zip
-sudo docker stop artex-artex-1
-sudo docker cp artex-artex-1:/app/artex ./artex-before-migration
-sudo docker cp ./artex-0.3.17-linux-arm64/artex artex-artex-1:/app/artex
-sudo docker start artex-artex-1
-curl --fail http://127.0.0.1:8787/api/health
-```
-
-Replacements live in the container's writable layer and are lost when recreating the container; switch to this repository's images when rebuilding.
-
-### Option 2: One-Click Upgrade & Rollback Script (Recommended)
-
-```bash
-cd ARTEX
-./update.sh
-```
-
-Before every upgrade, the script automatically creates a rollback snapshot under `.artex-deploy/snapshots/<id>/` (containing `.env`, pinned local image ID tags `artex-rollback/*`, and a PostgreSQL logical dump `postgres.sql.gz`):
-
-- **Upgrade Docker deployment**:
-  ```bash
-  ./update.sh --upgrade                  # Upgrade to latest images
-  ./update.sh --upgrade --tag v0.3.33    # Upgrade to a specific version
-  ```
-  Preserves `pgdata`, `./data`, and `./skills`, populates `ARTEX_HOST_DATA_DIR` / `ARTEX_GATEWAY_TOKEN` in `.env`, and safely adjusts non-root write permissions on `./data/tasks`, `./data/sessions`, and `./data/ephemeral` (skipping symlinks). Automatically rolls back to the pre-upgrade snapshot if the health check fails.
-- **Roll back to a snapshot**:
-  ```bash
-  ./update.sh --list-snapshots                   # List available snapshots
-  ./update.sh --rollback                         # Roll back to the latest snapshot
-  ./update.sh --rollback <SNAP_ID>               # Roll back to a specific snapshot
-  ./update.sh --rollback <SNAP_ID> --restore-db  # Also restore postgres.sql.gz from the snapshot
-  ```
-  > Rollbacks prefer locally pinned exact image IDs (`artex-rollback/*`), working even offline or after `:latest` moves. Database schemas are forward/backward compatible so routine rollbacks rarely need `--restore-db`.
-  > Note: In Docker, in-app update/rollback affects only the `artex` control-plane binary and does not switch `artex-gateway` or `artex-sandbox` images; use `./update.sh` for full-stack upgrades and rollbacks.
-
-### Option 3: Docker Compose (Manual)
-
-```bash
-cd ARTEX
-git pull                       # Update compose / scripts (optional)
-docker compose pull && docker pull "${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}"
-docker compose up -d --remove-orphans
-```
-
-### Option 4: Prebuilt Binaries (Releases)
-
-Download the new zip from [Releases](https://github.com/RuoJi6/ARTEX/releases), stop the running process, overwrite `artex` and `skills/` (keeping `config.json` and `data/`), and restart:
-
-```bash
-cp -r <extracted-dir>/skills ./ && cp <extracted-dir>/artex ./
-./start.sh
-```
-
-### Option 5: Build from Source
-
-```bash
-git pull
-cd web && npm ci && npm run build:static && cd ..
-mkdir -p server/webui/dist
-cp -r web/out/. server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-# Restart ./start.sh
-```
-
----
-
-## Configuration
-
-**Database** (`config.json`, or override via `ARTEX_PG_DSN`):
-
-```json
-{
-  "database": {
-    "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
-  }
-}
-```
-
-**LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure on the **LLM Configuration** page in the UI.
-Optional: `ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY`.
-
-**HTTP User-Agent**: Built-in WebFetch (worker / planner / main / chat), asset HTTP enrichment, egress connectivity probes, HTTP custom tools, Request Repeater, GitHub self-update, and optional `harvest_static.py` / `spider_mpa.py` pick randomly from 20 standard browser UA strings by default without exposing tool names. Go picks once per logical request and reuses it across redirects and direct-fallback retries; Python scripts pick once per execution. Override with `ARTEX_HTTP_USER_AGENT` (empty or invalid values fall back to random; restart or recreate container to apply). Explicit `--user-agent VALUE`, custom tool headers, and Repeater headers take precedence; explicit empty values still omit the header. Values are trimmed and must be printable ASCII. The recording proxy preserves existing UAs and explicit omissions. Randomizing UA does not alter TLS/cookie fingerprints and does not affect headless browsers, SDK web search, LLM/MCP/Webhook traffic, or standalone external tools.
-
-See [HTTP_USER_AGENT.md](HTTP_USER_AGENT.md) for the full audit scope.
-
-**Concurrency**: Configure per-task worker agent count in **System Settings** (default `3`).
-
-**Common Flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` UI + API, `-proxy` traffic recording proxy). `start.sh` forwards all flags verbatim to `artex`.
-
-### Optional HTTP Basic Auth
-
-Under **System Settings → HTTP Basic Auth**, set a dedicated username and password, toggle **Enable access protection**, and save. Disabled by default; takes effect immediately without restarting. Passwords must be 8–72 bytes; usernames cannot contain `:`.
-
-When enabled, visitors pass the browser's Basic Auth prompt before reaching the ARTEX login screen. Web pages, static assets, and APIs are all protected (except `/mcp`, which never accepts Basic Auth and uses Bearer access tokens—see **MCP Server** below). `GET`/`HEAD` `/api/health` also requires Basic Auth (`401` when unauthenticated; returns `{"ok":true}` without exposing app name or version when authenticated, without requiring an admin JWT). External probes must send Basic Auth credentials (e.g. `curl --fail --user '<user>' http://127.0.0.1:8787/api/health`). Version info is served by `/api/version` (requires admin JWT plus Basic Auth when enabled). Realm name is generic `Restricted`. Always use HTTPS on public networks.
-
-When upgrading from older UIs that polled `/api/health` for version info, manually refresh the page after restart. Newer UIs poll `/api/version`.
-
-Settings persist in PostgreSQL as bcrypt hashes (never echoed back); leaving the password blank preserves the existing password, and disabling retains credentials for quick re-enabling. An independent HttpOnly verification cookie lasts 12 hours and is compatible with JWT and SSE. Saving invalidates other browsers' verification cookies while keeping the active admin session valid.
-
-If you forget the Basic Auth password, disable it in PostgreSQL and restart ARTEX:
 
 ```sql
-UPDATE settings
-SET value = jsonb_set(value::jsonb, '{enabled}', 'false'::jsonb)::text,
-    updated_at = now()
-WHERE key = 'auth.http_basic';
+CREATE USER artex WITH PASSWORD 'your-password';
+CREATE DATABASE artex OWNER artex;
 ```
 
-### MCP Server (For External Agent Orchestration)
+(Run the two statements separately; `CREATE DATABASE` cannot be inside a transaction block.)
 
-ARTEX can run as an MCP server allowing external agents (personal assistants, bots, etc.) to inspect tasks and findings, launch tasks, and pause or resume them.
-
-Note the distinction: **System → MCP** manages external MCP servers that ARTEX's own agents *call*; this section describes the MCP endpoint that ARTEX *exposes*.
-
-#### Enabling & Connecting
-
-1. Enable **System Settings → System & Account → MCP Server**. Disabled by default (`/mcp` returns 404).
-2. Click **Create Token** and select scopes. Tokens are shown once.
-3. Configure your external agent:
-
-| Field | Value |
-| --- | --- |
-| URL | `https://<your-artex-host>/mcp` |
-| Transport | Streamable HTTP (stateless, responds with `application/json` only; no SSE, no stdio) |
-| Auth | Header `Authorization: Bearer artex_mcp_...` |
+**3. Clone and install**
 
 ```bash
-curl -s https://artex.example.com/mcp \
-  -H 'Authorization: Bearer artex_mcp_xxx' -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # choose 2) local build, database: existing PostgreSQL, enter the account from the previous step
 ```
 
-#### Not Protected by HTTP Basic Auth
+The script automatically writes `config.json` and `.env`, builds the frontend, and compiles the `artex` binary in the repository root (frontend embedded, single file). GOPROXY is likewise auto-detected with mirror fallback — no manual setup needed.
 
-`/mcp` **bypasses** HTTP Basic Auth and rejects Basic credentials, ARTEX login passwords, and admin JWTs—it accepts MCP Bearer tokens only (an HTTP request carries a single `Authorization` header). Use **Source Allowlist** below to restrict network access to `/mcp`, and always serve over HTTPS.
-
-#### Source Allowlist
-
-Enter allowed IPs or CIDRs (one per line, e.g. `203.0.113.7`, `10.0.0.0/8`, IPv6 supported) in the **Source Allowlist** field on the MCP Server card. Leave empty to allow any source.
-
-- Checked before token validation; disallowed sources receive `403` along with the observed client IP for troubleshooting.
-- Applies only to `/mcp`—never locks you out of the web UI or admin API.
-- **Behind a Reverse Proxy**: Add your proxy IPs/CIDRs to **Trusted Proxies** so ARTEX extracts the first non-trusted IP from the right of `X-Forwarded-For`. Without trusted proxies configured, `X-Forwarded-For` is ignored to prevent spoofing. Configure Nginx with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
-- The card displays your current observed source IP to verify trusted proxy configuration.
-
-#### Scopes & Tools
-
-Tokens can list and invoke only tools within their granted scopes:
-
-| Scope | Tools | Description |
-| --- | --- | --- |
-| `read` | `list_tasks` | List tasks (filterable by `company_id`, `category_id`, `status`) |
-| `read` | `get_task` | Single task status, runtime, completed goals, finding counts (for polling) |
-| `read` | `get_task_graph` | Overview of the task's Exploration Graph |
-| `read` | `list_task_findings` | Confirmed findings for a task (without raw HTTP request/response bodies) |
-| `read` | `list_companies` / `list_task_categories` / `list_llm_profiles` | Available companies, categories, and LLM profiles (without API keys) |
-| `task:create` | `spawn_task` | Create and launch a task (supports `company_ids`, `category_id`) |
-| `task:control` | `pause_task` / `resume_task` / `add_task_hint` | Pause, resume, or inject hints into a task |
-
-ARTEX has no separate "project" entity—what external agents call a "project" maps to a company or task category.
-
-Capabilities intentionally never exposed: creating/editing custom tools, MCP servers, or skills; reading/writing workspace files; LLM keys; system settings.
-
-#### Token Restrictions
-
-- **Company Scope**: Restricts the token to creating tasks under the selected companies (with targets within their asset scope) and viewing/controlling only those tasks. Other tasks appear non-existent. Pair with Asset Intercept rules for hard network-level enforcement.
-- **Active Task Limit**: Cap on unfinished tasks (including paused/queued) created by the token.
-- **Hourly Task Creation Limit**: Rolling 1-hour creation cap (deleted tasks still count).
-- **Expiration & Revocation**: Revocation takes effect immediately and is irreversible.
-
-#### Audit Log
-
-Every tool call (including unauthorized/denied attempts) logs token, tool, arguments, outcome, error, source IP, and timestamp. Viewable under **Call Audit** in System Settings (retains the latest 20,000 entries).
-
-#### Security Notes
-
-- Creating tasks triggers real security testing—grant `task:create` only to trusted agents with tight company scopes and quotas.
-- Task descriptions and finding summaries may include untrusted target content containing prompt injection.
-- Cross-origin browser requests carrying an `Origin` header are rejected (`403`); `/mcp` sends no CORS headers.
-
-### Reverse Proxy Deployment (HTTPS / Port 443 Only)
-
-Both the frontend and API/SSE are served from the same backend port (default `:8787`), and the live activity stream connects to the **same origin** by default—**no `NEXT_PUBLIC_SSE_BASE` needed**. Expose port 443 publicly and keep `:8787` internal.
-
-Because SSE is a long-lived streaming connection, **disable response buffering** in your reverse proxy or the browser will connect without receiving events (infinite spinner). Nginx example:
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name your.domain.com;
-    # ssl_certificate / ssl_certificate_key ...
-
-    location / {
-        proxy_pass http://127.0.0.1:8787;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # Essential for SSE: no buffering, long timeout, HTTP/1.1
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-    }
-
-    # One-click backup / restore: allow large streaming uploads/downloads
-    location /api/system/backup/ {
-        proxy_pass http://127.0.0.1:8787;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        client_max_body_size 0;
-        proxy_request_buffering off;
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-    }
-}
-```
-
-> Only set `NEXT_PUBLIC_SSE_BASE` at **build time** if SSE must use a different origin (e.g. a dedicated subdomain); it is baked into the static bundle during `next build` and has no effect at container runtime.
-
----
-
-## Development
-
-### AI-Driven Vulnerability Deduplication & Unified Reports
-
-The Findings page defaults to **By Vulnerability**. Raw Findings, By Task, and By Asset views retain their existing tables, statuses, and actions, while merged records appear as expandable vulnerability folders. Within a task, the Reporter agent evaluates target, endpoint parameters, privilege boundaries, root cause, and verification evidence to automatically merge duplicate reports of the same underlying flaw—matching type or title alone is never sufficient. Findings with different severities, endpoints, or read/write impacts may still share a root cause, whereas sharing a login portal or token alone does not prove one. Ambiguous records remain independent with no manual merge-suggestion checkboxes. Folder `Crit/High/Med/Low` counters aggregate original reports (e.g. `0/1/1/1`); unique finding counts deduplicate by folder while severity breakdowns count original reports. Original content, severities, statuses, reports, and evidence are never overwritten.
-
-Expand a folder arrow to inspect original findings, or click the folder title for the unified report, member findings, and merge history. Members can be removed manually if you disagree with an AI merge; removed pairs will not be re-merged automatically. Removing a member preserves the original finding and dissolves the folder once fewer than two members remain (retaining history). Inherited task groups remain read-only.
-
-Newly reported findings generate standalone reports and undergo automatic duplicate checks. Existing historical records can be deduplicated in bulk via **AI Auto-Merge** on the Findings page or a task's **Findings** tab—no manual selection required. Historical cleanup reuses original reports read-only and validates root-cause verdicts (`merged` / `independent`) plus report completeness before finishing.
-
-### Manual Vulnerability Retesting
-
-Use the **Retests** tab in Task Detail, row-level **Retest** actions in Findings views, or **Start Retest** in Finding Detail to spawn an isolated `retester` agent session (with optional fix version, test conditions, or constraints) without restarting the parent scan. Verdicts are **Still Reproducible**, **Fixed**, or **Inconclusive**, recorded alongside evidence and session links. When a retest completes with verdict **Fixed**, the finding status automatically updates to `fixed` while preserving all original evidence and reports.
-
-The built-in `retester` agent is created on first startup and can be customized (prompt, LLM, budget, tools) under Agent Management. Active retests on the same finding reuse the running session.
-
-### Custom IP Probe Service
-
-Under **System Settings → Traffic & Security → Custom IP Probe Service (Optional)**, configure any reachable HTTP/HTTPS endpoint returning either plain-text IP or `{"ip":"1.2.3.4"}` JSON. Supports intranet endpoints while blocking loopback, link-local, and cross-host redirects.
-
-Once saved, the navbar egress IP display, proxy testing, proxy pool health checks, and auto-resume all use the custom endpoint without falling back to public services. Clear and save to restore the default `api.ipify.org` / `ifconfig.me`.
-
-### Local Run & Testing
+**4. Start**
 
 ```bash
-./dev.sh    # Backend (:8787) + Traffic proxy (:8788) + Next.js dev (:5173) → http://localhost:5173
+./artex
 ```
 
-- Backend: `go run ./cmd/artex` (omitting `-tags embedui` runs without embedded frontend)
-- Frontend: `cd web && npm run dev` (proxies `/api` to backend with HMR)
-- Tests: `go test ./...`
-- Mock Preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+On successful startup it opens your browser at `http://localhost:8787` automatically (add `-no-open` to prevent this). You can also double-click `artex` in the root directory in Finder; it runs in a terminal window, and closing the window stops it. If the database is misconfigured or the port is taken, the window stays open and prints the reason (in Chinese) instead of flashing closed.
+
+**If Gatekeeper blocks it**
+
+A binary you compiled yourself has no quarantine flag and generally won't be blocked. A downloaded binary (a Release asset, or a file someone sent you) may prompt "cannot verify the developer" or "damaged" when double-clicked. Handle it one of two ways:
+
+- Right-click (Control-click) the file → "Open" → click "Open" again to confirm; or go to "System Settings → Privacy & Security" and click "Open Anyway" at the bottom.
+- Remove the quarantine flag in a terminal: `xattr -dr com.apple.quarantine ./artex`
+
+Do not disable Gatekeeper globally just to run one program.
+
+**Start on boot (launchd)**
+
+The repository ships a ready-made plist: `deploy/macos/com.artex.next.plist`. First replace every `/opt/artex-next` in it with your actual directory (e.g. `/Users/your-username/ARTEX-NEXT`; ProgramArguments should point to `artex` in that directory, and WorkingDirectory and the log path should be updated too), then:
+
+```bash
+cp deploy/macos/com.artex.next.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.artex.next.plist
+```
+
+It starts automatically after login and is relaunched if it crashes; logs go to the `artex-next.log` configured in the plist. To uninstall:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/com.artex.next.plist
+rm ~/Library/LaunchAgents/com.artex.next.plist
+```
+
+Note that under launchd the program runs in the background and does not open a browser — visit `http://127.0.0.1:8787` yourself. Also make sure PostgreSQL is set to start on boot via `brew services`, otherwise the program cannot connect to the database.
+
+**Updates and self-check**
+
+After `git pull`, re-run `bash install.sh` and choose the local build to rebuild; self-check with `bash deploy/selfcheck.sh`. On macOS, point tool paths at Homebrew locations, e.g. `ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/opt/homebrew/bin/nmap` (Intel: `/usr/local/bin/nmap`).
+
+### Termux (Android)
+
+```bash
+pkg install git golang nodejs postgresql
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # choose 2) local build, database: existing PostgreSQL
+```
+
+Notes:
+
+- Termux's PostgreSQL uses the default port **5432**, and the superuser is your current username (`$(whoami)`, e.g. `u0_a460`) — there is no `postgres` role. Create the user and database first:
+
+  ```bash
+  psql -h 127.0.0.1 -p 5432 -U $(whoami) -d postgres
+  ```
+  ```sql
+  CREATE USER artex WITH PASSWORD 'your-password';
+  CREATE DATABASE artex OWNER artex;
+  ```
+  (Run the two statements separately; `CREATE DATABASE` cannot be inside a transaction block.)
+
+- The frontend build on Termux automatically switches to `--webpack` (Turbopack does not support android/arm64); seeing webpack logs is normal — no need to edit `package.json` manually. Building on a phone takes a few minutes.
+- If local file changes make `git pull` get rejected, run `git stash` first, then `git pull`.
+
+## First Use
+
+1. Open `http://127.0.0.1:8787`, create the administrator account as prompted, and log in.
+2. Go to "Model Access" in the system group, add your LLM configuration (Base URL, API key, model name), and click "Activate".
+3. Go to "Tasks", create a new task, fill in the title and target (URL / IP / CIDR / domain), and start it.
+4. Go to the "AI Control Center" to watch the automatic dispatch status; see each AI's results on the Attack Surface, Advisor, Follow-Up, and Internal Topology pages.
+
+## LLM Configuration and Two-Way Sync
+
+There are two LLM-related pages in the system, and **they share the same data with two-way sync** — you don't need to fill in both:
+
+| Page | Location | What it manages |
+|---|---|---|
+| Model Access | System group | Enter the API key, Base URL, and model name; select the active configuration. **Keys are stored only here** |
+| LLM Management Center | ARTEX-NEXT group | Provider / Gateway / Model / Agent assignment, default model, connection tests |
+
+Sync rules:
+
+- Adding, editing, deleting, or activating a configuration in Model Access is mirrored automatically in the Management Center, using your real configuration names (e.g. `deepseek-llm`, `magpie`). The key is shown as "Key from Model Access"; the Management Center neither copies nor echoes the plaintext key.
+- Editing a mirrored Base URL / model, or setting the default model, in the Management Center writes back to Model Access and activates the corresponding configuration.
+- The Management Center page refreshes automatically every 15 seconds; when the active configuration changes in Model Access, the default model follows automatically — no manual refresh needed.
+- The factory-default DeepSeek configuration only appears if you have actually set the `DEEPSEEK_API_KEY` environment variable; a placeholder left in `.env` (e.g. `sk-your-api-key`) counts as unconfigured and won't produce an unusable default entry.
+- Connection tests use the real key, and the result (including latency in milliseconds) is shown next to the button.
+
+Recommended approach: only enter the key and activate it in "Model Access", and leave the rest alone.
+
+## Creating Tasks and Automatic Dispatch to the Three AIs
+
+**You don't need to fill in anything in the AI Control Center.** The flow is fully automatic:
+
+1. You create a task under "Tasks", fill in the target, and start it.
+2. The system automatically derives scope information (Scope) from the task target (URL / IP / CIDR / domain), precise to the host without widening suffixes, and automatically excludes LLM gateway addresses. Scope is read by tasks, findings, and reports; it is not used to block execution.
+3. A NEXT task is created automatically and the pipeline is dispatched: **attack surface → advisor → follow-up**, with internal topology analyzed alongside. When there is no asset data yet, assets synthesized from the derived target are fed to the attack surface first.
+4. The "Automatic Dispatch" list in the "AI Control Center" shows each dispatch's status in real time (dispatching / dispatched / failed), its target, and its current stage; it refreshes every 15 seconds.
+5. Components such as the MCP browser are pre-initialized at program startup and enabled automatically once a task target is set — no need to hand-fill Scope in `.env`, and the startup log won't flag errors for an unset target.
+
+Constraints for each of the three AIs:
+
+- **Attack surface**: conclusions must be anchored to evidence (assets/findings); unsupported entries are rejected and recorded. When the LLM is unavailable, it degrades to rules, forces confidence to "insufficient", and does not fabricate.
+- **Advisor**: produces suggestions only (five kinds: plan / risk / tool / scheduling / hypothesis). Tool risk levels are labeled truthfully per the registry (as risk annotations only; they do not block execution).
+- **Follow-up**: generates follow-up tasks from findings, with triple loop prevention (quota, fingerprint deduplication, and a depth limit, default 3). Generated tasks are executed directly by the pipeline without waiting for human confirmation.
+
+The difference between "Tasks" and "Task Details (NEXT Enhanced)": the former is the main entry point for creating tasks and running assessments; the latter is the details/migration/dispatch-status page for NEXT tasks — view status there, don't create tasks there.
+
+## Execution Model (No Approval Gating)
+
+The current design has no approval, risk-level, or Scope gating: submissions from the three AIs, internal-network features, the tool executor, and legacy paths (Bash / custom tools / MCP) execute directly, without waiting for item-by-item human confirmation, and are never rejected because of a high risk level or because the target falls outside Scope.
+
+- Risk levels (LOW / MEDIUM / HIGH / CRITICAL) are annotations and ordering hints only, taken from the tool registry; they do not block execution.
+- Scope is task-scope information: it is saved with the task for asset discovery, context, and reports to read. Filling it in accurately helps discovery and report quality, but it is not used for execution validation. Whether a target is within authorization is the operator's responsibility when creating the task.
+- Subsystems can still be switched as a whole: the five switches in the "AI Control Center" (real tool execution, session/tunneling, asset probing, internal-network discovery, egress proxy) are on by default, can be toggled at runtime, and can be explicitly turned off with `=off`; after a restart, `.env` wins.
+- Legacy compatibility variables and interfaces such as the old execution mode / maximum-risk switch no longer gate execution; leaving them in your configuration will not block anything (see the comments in `.env.example`).
+
+## Tool System and Tool Paths
+
+The "Tool System" page lists the health status, risk level, and execution audit of the 10 built-in tools. Tools shown as "built-in adapter · healthy" work out of the box with nothing to install (dns_lookup, http_probe, tls_check, etc.).
+
+For tools that need an external binary, fill in the path in `.env` and restart. The variable name pattern is `ARTEX_NEXT_TOOL_<TOOL_NAME_UPPERCASE>_PATH`:
+
+```ini
+# Windows example
+ARTEX_NEXT_TOOL_PORT_SCAN_PATH=C:\Program Files (x86)\Nmap\nmap.exe
+ARTEX_NEXT_TOOL_VULN_SCAN_PATH=C:\tools\nuclei.exe
+```
+
+```ini
+# Linux / Kali example
+ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/usr/bin/nmap
+ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
+```
+
+All 10 variables are listed in `.env.example`. The master switch for real execution is `ARTEX_NEXT_TOOL_EXEC=on` (on by default; `=off` turns it off explicitly). Execution has no approval or scope gating; parameter validation rejects shell injection and target-parameter injection, and commands run as argv arrays without shell concatenation.
+
+## Web Search Sources
+
+Choose a source under System Settings → "Search & Interaction". There are 12 sources, all dispatched to agents uniformly as the `web_search` tool:
+
+| Type | Sources |
+|---|---|
+| No key needed | DuckDuckGo, Bing, Baidu, Sogou, 360 Search |
+| Key required | Brave, Tavily, DeepSeek, Google Custom Search (key + search engine ID `cx`), SerpApi, Serper, Exa |
+
+- Selecting a key-based source shows the corresponding key input on the page. Keys are stored server-side; only an "is set" flag is returned, never the key itself. A source without a key is not enabled.
+- Google has no official keyless API (web scraping gets blocked by CAPTCHAs), so it goes through Custom Search.
+- Baidu / Sogou / 360 may be blocked by CAPTCHAs on datacenter IPs; the page reports this explicitly. Switch to an egress proxy or another source — residential networks generally work.
+- The egress proxy applies to all sources. The "Test Search" button verifies with a real search.
+
+## Annual Summary
+
+Open it with the "Annual Summary" button at the top-right of the dashboard. The year is taken automatically from the current year (in 2027 it becomes the 2027 annual summary automatically), and the data is computed in real time: tasks, findings, assets, token usage, plus a dedicated "Three-AI Dispatch" screen (NEXT tasks, attack-surface entries and high-risk items, advisor suggestions, follow-up chains and depth, internal-network nodes and paths, tool executions, usage cost, agent distribution). If a table doesn't exist, it degrades gracefully instead of erroring.
+
+## Data and Database
+
+- All data (tasks, findings, LLM configurations, accounts) lives in PostgreSQL. **Deleting the code and re-cloning does not clear data** — your LLM configuration still being there is normal.
+- A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number. Update checks point to this repository, [huocai250/ARTEX-NEXT](https://github.com/huocai250/ARTEX-NEXT) ([Releases](https://github.com/huocai250/ARTEX-NEXT/releases)); if no official Release has been published yet, a "no official version published yet" notice is expected.
+- The attribution line is at the bottom of the "System Configuration" page.
+
+### Clearing the Database (Reset All Data)
+
+First stop the program (exe / service / container), then connect as the superuser:
+
+```bash
+psql -h 127.0.0.1 -U postgres -d postgres
+```
+
+```sql
+DROP DATABASE artex;
+CREATE DATABASE artex OWNER artex;
+```
+
+Restarting the program recreates the tables automatically, back to a fresh state. Connecting as the `artex` user will report insufficient privileges (it cannot create databases) — you must use the `postgres` superuser; on Termux the superuser is `$(whoami)`.
+
+## Configuration Reference (Common .env Settings)
+
+See `.env.example` for the full template. Common settings:
+
+| Variable | Description |
+|---|---|
+| `ARTEX_PORT` | Access port, default 8787 |
+| `POSTGRES_HOST/PORT/USER/PASSWORD/DB/SSLMODE` | Database connection (written automatically by the install script; when changing the password, keep this consistent with `config.json`) |
+| `DEEPSEEK_API_KEY`, etc. | Optional. Keys entered in the UI take precedence; environment variables only serve as the source for default configurations, and placeholders count as unconfigured |
+| `ARTEX_NEXT_TOOL_EXEC` | Real tool execution `on` (default) / `off` |
+| `ARTEX_NEXT_TOOL_<TOOL>_PATH` | External tool binary path; see the Tool System section |
+| `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | Optional global scope information. Task targets are derived automatically, so this is generally unnecessary; it does not block execution |
+
+> `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation.
+
+## FAQ
+
+**Double-clicking the exe flashes and closes / won't open?**
+Newer versions don't flash-close: if the database is misconfigured or the port is taken, the window stays open and prints the reason. First confirm PostgreSQL is running, the passwords in `config.json` / `.env` match, and 8787 is not occupied.
+
+**Red / orange text in the startup log?**
+Orange text usually means Docker isn't running (ignore it in local mode). MCP browser notices have been downgraded in newer versions: pre-initialized at startup and enabled automatically once a task target is set, so they no longer flag red.
+
+**Connection test returns 401 Authentication Fails?**
+The key is wrong or missing. Check the active configuration's key in "Model Access"; the Management Center and Model Access are synced, so changing it in one place is enough.
+
+**LLM Management Center and Model Access don't match?**
+Two-way sync is in place: names, default model, and activation state follow automatically, and the page refreshes every 15 seconds. If you still see old `profile-N` names or a surplus default DeepSeek entry, `git pull` and rebuild to the latest version.
+
+**Task created, but the three AIs do nothing?**
+Check the status and errors in the AI Control Center's "Automatic Dispatch" list; confirm the task has a target (URL/IP/domain) and Model Access has an active configuration. A degraded attack surface usually means the LLM isn't configured correctly.
+
+**Tool page shows "not installed"?**
+Built-in adapters need no installation; for tools needing an external binary, fill in `.env` per [Tool Paths](#tool-system-and-tool-paths) and restart.
+
+**`git pull` says local changes would be overwritten?**
+Run `git stash`, then `git pull`.
+
+**PowerShell script garbled Chinese / parse errors?**
+The scripts already ship with a UTF-8 BOM fix; pull the latest code. If you edit a `.ps1` yourself, keep the UTF-8 BOM.
+
+**Go dependency download fails (proxy.golang.org unreachable)?**
+The scripts auto-detect and switch mirrors; if it still fails, set `go env -w GOPROXY=https://goproxy.cn,direct` manually and retry.
+
+**Version shows `next-local` and update check says no official version?**
+That's the normal state of a local build. Push a `v*` tag (e.g. `v1.0.0`) and the Release workflow publishes an official version automatically — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
+
+**Data deleted but code remains / code deleted but data remains?**
+The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-the-database-reset-all-data).
+
+## Safety Boundaries
+
+- Only test targets you own or are explicitly authorized to test; the system has no approval/scope gating, so the operator confirms target authorization before execution
+- Risk levels are annotations only and do not block execution; Scope is task-scope information only and is not used for execution validation
+- Real credentials are handled minimally: keys are stored only in Model Access, never echoed, never sent out, never hardcoded; logs are redacted automatically
+- No covert persistence, no unauthorized takeover
+- All conclusions distinguish confirmed / suspected / insufficient, anchored to evidence; no fabricated vulnerabilities
+- Full auditing: tool executions, scheduling, and switch toggles are all recorded
+
+## Tech Stack and Architecture
+
+- **Backend**: Go 1.26 standard library, no framework, single binary (frontend static export embedded)
+- **Frontend**: Next.js 16 / React 19 / TypeScript
+- **Data**: PostgreSQL, versioned migrations (version + checksum, rollback-capable)
+- **Deployment**: Windows / Linux / macOS / Docker / Docker Compose / Termux
+
+```
+MainAgent ──► Planner ──► Worker (sandboxed concurrent execution)
+    │             │
+    │        Coordinator (unified scheduling: attack surface / advisor / follow-up / internal network)
+    │
+    ├── LLM Gateway: multi-provider · multi-gateway · routing / circuit breaking / failover / cost accounting
+    ├── Tool Registry: tool registration · risk-level annotation · execution audit
+    ├── Audit: full records of tool execution and scheduling
+    └── PostgreSQL: versioned migrations · quota persistence · full audit
+```
+
+Development and acceptance documents are in [`docs/upgrade/`](docs/upgrade/): final report, user guide, troubleshooting, acceptance checklist, and self-check scripts (`deploy/selfcheck.sh` / `deploy/selfcheck.ps1`).
+
+## Reference Projects
+
+This project references and combines the following projects, with attribution retained:
+
+- RuoJi6/ARTEX — main baseline
+- [huocai250/ARTEX-Pro](https://github.com/huocai250/ARTEX-Pro) — prototype of the three-AI system
+- [panda0x123/artex-ymh](https://github.com/panda0x123/artex-ymh) — internal-network assessment
+- [wpsec/ARTEX-Pro](https://github.com/wpsec/ARTEX-Pro) — proxy and interception
+
+## License
+
+[AGPL-3.0](LICENSE), consistent with the reference projects. If you distribute a modified version or offer it as a network service, you must publish the complete source code.
 
 ---
-
-## System Architecture
-
-ARTEX is an **LLM multi-agent autonomous penetration testing system**: a Go backend (with embedded Next.js frontend) + PostgreSQL, powered by the [`norma`](https://github.com/Autumn-27/norma) agent SDK (`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`). Its core is a **Dual-Graph Architecture** paired with two autonomy mechanisms: **cross-worker process-level trace exchange** and a **shared multi-turn planner todolist** for stable multi-step exploit chains.
-
-### Overall Layers
-
-```mermaid
-flowchart TB
-  subgraph FE["Frontend Next.js (go:embed single binary)"]
-    UI["Dashboard · Tasks · Assets · Coverage Graph · Traffic · Workspace · Settings"]
-  end
-  subgraph SRV["server (Go net/http)"]
-    API["REST /api/*  JWT Auth  SSE"]
-    ENG["engine scheduling loop"]
-    MGR["Manager  Task / Engine / Store lifecycle"]
-  end
-  subgraph AG["agent (norma SDK)"]
-    GO["goals  Goal decomposition & scope extraction"]
-    PL["planner  Sole intent producer"]
-    WK["worker  Executors ×N"]
-    MA["mainagent  Human-in-the-loop"]
-  end
-  subgraph DB["PostgreSQL"]
-    AGRAPH["Asset Graph  assets / companies / task_scope"]
-    EGRAPH["Exploration Graph  exploration_nodes / anchors / activity"]
-  end
-  subgraph SUB["Supporting Subsystems"]
-    PROXY["Recording Proxy  MITM + CA + Transparent Gateway"]
-    GUARD["guard / intercept  Tool approval gate"]
-    ENR["enrich  Async DNS / HTTP enrichment"]
-    EXT["MCP · skills · memory · report"]
-  end
-
-  UI -->|HTTP| API
-  API --> MGR --> ENG
-  ENG --> PL
-  ENG --> WK
-  API --> MA
-  API --> GO
-  PL --> DB
-  WK --> DB
-  MA --> DB
-  GO --> DB
-  WK -->|"Full Bash / HTTP / L4 capture"| PROXY
-  WK --> GUARD
-  WK --> ENR
-  PL -.-> EXT
-  WK -.-> EXT
-  MA -.-> EXT
-```
-
-| Layer | Responsibility |
-| --- | --- |
-| **Frontend** | Statically exported Next.js app embedded via `go:embed`; visualizes tasks, assets, exploration chains, coverage graphs, and human-in-the-loop chat |
-| **server** | `net/http` routing + JWT auth + SSE; `Manager` owns task, engine, and DB store lifecycles |
-| **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeouts, pause/drain |
-| **agent** | `goals` / `planner` / `worker` / `mainagent`; `ToolSet` exposes both graphs as LLM tools |
-| **db** | PostgreSQL persistence (`pgx`) for both graphs; idempotent `schema.sql` embedded via `go:embed` |
-| **Subsystems** | Recording MITM proxy & transparent gateway, approval gate, async enrichment, MCP/skills/memory/reports |
-
-### Dual-Graph Architecture: Exploration Graph + Asset Graph
-
-ARTEX separates **what the targets are** from **how thoroughly they have been tested** into two independent graphs linked by anchors:
-
-- **Asset Graph (Global Ground Truth)**: Shared across tasks. Nodes are `root_domain / subdomain / ip / service / app / endpoint` scoped to companies; parent-child hierarchy (`domain → subdomain → service → endpoint`) and deduplication keys are computed deterministically by code while agents submit raw observations.
-- **Exploration Graph (Per-Task Reasoning Chain)**: Captures one task's reasoning and progress. Nodes are `goal / intent / fact / finding / hint`, linked via `spawns / derived_from / yields / proves` lineage edges answering which facts spawned which direction and what it proved.
-- **Anchored Together**: `exploration_anchors(node_id, asset_id)` binds intents, facts, and findings to concrete assets—supporting both forward lookup (which assets an intent targets) and reverse lookup (which intents tested an asset and what facts emerged), powering **Asset Coverage** and the **Asset Coverage Graph**.
-
-```mermaid
-flowchart LR
-  subgraph EG["Exploration Graph (Per-Task Lineage)"]
-    direction TB
-    G["goal"]
-    I1["intent A"]
-    F1["fact"]
-    I2["intent B"]
-    FD["finding"]
-    G -->|spawns| I1
-    I1 -->|yields| F1
-    F1 -->|derived_from| I2
-    I2 -->|proves| FD
-  end
-  subgraph AG["Asset Graph (Global Truth)"]
-    direction TB
-    RD["root_domain"]
-    SD["subdomain"]
-    SV["service"]
-    EP["endpoint"]
-    RD --> SD --> SV --> EP
-  end
-  I1 -. anchor .-> SD
-  F1 -. anchor .-> SV
-  I2 -. anchor .-> EP
-  FD -. anchor .-> EP
-```
-
-> Division of labor: **planner** inspects exploration state, evaluates goals, and dispatches **intents** into the frontier only when uncovered directions exist; **worker** claims **one intent**, runs real tools, writes new assets/facts/findings back to both graphs, and stops.
-
-### Engine & Intent Lifecycle (Closed Loop)
-
-The engine runs an **event-driven** loop: graph mutations wake the planner, the planner dispatches intents, workers execute and write back, and those writes trigger the next cycle—until goals are proven (`prove_goal`).
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant EV as Graph Change Debounce
-  participant P as planner
-  participant FR as frontier Queue
-  participant W as worker
-  participant PX as Recording Proxy
-  participant DB as Dual Graphs + activity
-
-  EV-->>P: Wake up
-  P->>DB: Read state (graph_overview + coverage/scope)
-  P->>FR: Dispatch 0..N intents (with asset_ids)
-  Note over P,FR: Most wakeups dispatch 0 — stop if no new direction
-  W->>FR: claimNext() one intent
-  W->>DB: Load raw assets for asset_ids
-  W->>PX: Execute real tools (Sandbox / Bash / HTTP)
-  PX-->>W: Responses (fully captured + CA verified)
-  W->>DB: Write back fact / asset / finding + step activity
-  DB-->>EV: Graph mutated
-  EV-->>P: Wake up again (closed loop)
-```
-
-### Cross-Worker Process-Level Trace Exchange
-
-During deep exploration, valuable clues (error messages, response snippets, hidden parameters) often appear inside a worker's **execution trace** without being promoted to formal facts. Workers can inspect peer traces directly:
-
-- `search_all_worker_traces(q)`: Keyword-search other workers' execution traces within the same task (automatically excluding the caller's own intent), returning matches with `intent_id`;
-- `list_worker_traces` / `get_worker_trace(intent_id, step_ids=[…])`: List prior workers and fetch exact steps for detailed inspection.
-
-Information flows across workers at **execution-step granularity** while keeping each worker strictly scoped to its single claimed intent.
-
-```mermaid
-flowchart LR
-  WA["worker A (intent #12)"] -->|"step activity"| ACT[("Exploration Graph · activity store")]
-  WB["worker B (intent #34)"] -->|"step activity"| ACT
-  WC["worker C (intent #56)"] ==>|"1) search_all_worker_traces(q)"| ACT
-  ACT ==>|"2) matching A/B steps (self excluded)"| WC
-  WC ==>|"3) get_worker_trace(id, step_ids)"| ACT
-  ACT ==>|"4) full step details"| WC
-```
-
-### Shared Multi-Turn Planner Todolist → Stable Exploit Chains
-
-Real exploit chains have strict dependencies (e.g. find injection → extract credentials → pivot → escalate privileges) and break if dispatched all at once in parallel. The planner therefore maintains a **task-scoped shared todolist** across stateless wakeups:
-
-- Each planner wakeup starts a fresh LLM session; the shared todolist lets the planner **record a serial chain once** and dispatch intents **step-by-step as prerequisites are satisfied**;
-- Each turn only dispatches the next step whose prerequisite facts exist and marks completed items accordingly.
-
-```mermaid
-flowchart TB
-  subgraph TODO["Shared Todolist (Per-Task · Persisted Across Wakeups)"]
-    direction LR
-    T1["1 Injection [Done]"]
-    T2["2 Extract Creds [In Progress]"]
-    T3["3 Lateral Move [Blocked]"]
-    T4["4 PrivEsc [Blocked]"]
-    T1 -.prereq met.-> T2 -.-> T3 -.-> T4
-  end
-  R1["Wakeup 1 → dispatch intent ①"] --> T1
-  R2["Wakeup 2 (① yields fact) → dispatch intent ②"] --> T2
-  R3["Wakeup 3 (② yields fact) → dispatch intent ③"] --> T3
-```
-
-This keeps multi-step attack chains **ordered, deduplicated, and resilient** despite event-driven stateless wakeups.
-
----
-
-## Community
-
-Scan to follow the WeChat Official Account **SecSentry** and send a direct message to join the community group.
 
 <div align="center">
 
-<img src="screenshots/wx.png" alt="WeChat Official Account SecSentry" width="480" />
+**ARTEX-NEXT · Author 火柴 (huocai250) · References RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
+
+Authorized targets only; misuse is the user's own responsibility
 
 </div>
-
----
-
-## References
-
-https://github.com/oritera/Cairn
-
-## License & Disclaimer
-
-### Open-Source License
-
-This project is forked from [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) with original commit history and upstream attribution preserved, and is maintained by [ChainReactors](https://www.chainreactors.ai). For personal learning and academic research, it is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**—see [LICENSE](LICENSE) in the repository root for full terms.
-
-Anyone may freely use, modify, and distribute this project, provided that **derivative works are also open-sourced under AGPL-3.0**; in particular, **if you modify this project and make it available to users over a network (such as an online service), you must provide the complete corresponding source code to those users**.
-
-**Commercial Licensing & Partnerships**: To use this project in commercial or closed-source environments without AGPL-3.0 open-source obligations, contact [business@chainreactors.ai](mailto:business@chainreactors.ai).
-
-**Contribution Notice**: By submitting a Pull Request, you agree that your contributions may be used under both AGPL-3.0 and the project's commercial license.
-
-**ARTEX (forked from [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)), maintained by [ChainReactors](https://www.chainreactors.ai)**
-
-> ⚠️ **Important Notice**: Open-source licenses themselves do not restrict field of use. The usage restrictions and disclaimer below represent additional terms and declarations from the authors—please abide by them strictly.
-
-**ARTEX is strictly for personal learning, code research, and local technical verification. It must not be used to test any live online system or website.**
-
-### Permitted Use
-
-- Reading, studying, and researching the source code, and verifying technical concepts in **isolated local environments**;
-- Non-offensive personal learning, academic research, and code review.
-
-### Prohibited Conduct
-
-- **Strictly prohibited from scanning, probing, exploiting, or attacking any website, live service, or networked system** (regardless of authorization or ownership);
-- Strictly prohibited for real-world penetration testing, red/blue team exercises, or production environments;
-- Strictly prohibited for unauthorized intrusion, data exfiltration, ransomware, denial of service, or any destructive/criminal activity;
-- Strictly prohibited from violating any applicable laws or regulations in your jurisdiction.
-
-### Legal Compliance
-
-Users are solely responsible for complying with all applicable cybersecurity, data protection, and computer crime laws in their jurisdiction (including, in Mainland China, the Cybersecurity Law, Data Security Law, Personal Information Protection Law, and related judicial interpretations). **All legal liabilities and consequences arising from using this tool rest solely with the user.**
-
-### Disclaimer
-
-This project is provided **"AS IS"** without warranty of any kind, express or implied. The authors and contributors bear no liability for any direct or indirect damages, data loss, system disruption, or legal disputes resulting from using this tool (properly or improperly). **By downloading, installing, or using this project, you acknowledge that you have read, understood, and agreed to all terms above.**
-
-### Task Intelligence
-
-Enable **Agent Auto-Record** under **System Settings → Task Intelligence** to collect credentials, key leads, and sensitive data in a task's **Intelligence** tab. Disabled by default: when off, no intelligence tools, extra fields, or summary agents are injected, while existing records remain viewable. Enabling increases prompt and reporting token usage for subsequent agent runs; turning it off immediately rejects new server-side submissions.
-
-Workers can invoke `record_intelligence` or attach an `intelligence` array to single/batch `record_fact` calls. Service `auth` entries submitted via `insert_assets` are automatically recorded as unverified credentials to prevent duplicate reports. Task and execution node bindings are enforced server-side, and records require authentic source evidence (obtaining credentials does not imply login success).
-
-The UI supports category/title/reporter search, status filtering, pagination, status updates, and source inspection. Credential and sensitive-data payloads plus source evidence display inline without extra clicks. Inherited task records are clearly marked read-only; selecting an asset on the Assets page and clicking **Related Intelligence** opens the same record. Intelligence is included in task archive, restore, and delete operations (archive format v4, backward-compatible with v1–v3). Historical sessions are not retroactively re-extracted.

@@ -1,9 +1,13 @@
-import catalog from "./screen-catalog.json";
+import { catalogKeys } from "./fixed-text-index";
+import { translation as zhTranslation } from "./locales/zh-cn";
 import type { UITranslate } from "./use-ui-translation";
 
 // Translate only product-authored messages at explicit UI boundaries. Never run
 // this over reports, prompts, request bodies, user names or arbitrary AI output.
-const fixedKeys = new Map(Object.entries(catalog).map(([key, pair]) => [pair[0], key]));
+// Reverse map built from the already-loaded zh bundle + generated catalog
+// key list, instead of importing the bilingual screen-catalog.json (which
+// would ship the English strings too). Last duplicate wins, as before.
+const fixedKeys = new Map(catalogKeys.map((key) => [zhTranslation[key], key]));
 
 export function translateFixedUIText(text: string, ui: UITranslate): string {
   const key = fixedKeys.get(text);

@@ -1,4 +1,5 @@
-import catalog from "./screen-catalog.json";
+import { catalogKeys } from "./fixed-text-index";
+import { translation as zhTranslation } from "./locales/zh-cn";
 import type { UITranslate } from "./use-ui-translation";
 
 // These are shipped names, not arbitrary Agent names or prompt content. Match
@@ -19,9 +20,9 @@ export function agentDisplayName(agent: { key: string; name: string }, ui: (key:
 }
 
 const shippedDescriptions = new Map(
-  Object.entries(catalog)
-    .filter(([key]) => key.startsWith("builtinAgentDescription."))
-    .map(([key, pair]) => [pair[0], key]),
+  catalogKeys
+    .filter((key) => key.startsWith("builtinAgentDescription."))
+    .map((key) => [zhTranslation[key], key] as const),
 );
 
 export function agentDisplayDescription(agent: { key: string; description?: string }, ui: UITranslate): string {

@@ -14,7 +14,7 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-import { openAnnualReportDialog } from "./annual-report-dialog";
+import { openAnnualReportDialog } from "./annual-report-open";
 import { EgressIpNavbar, EgressIpProvider } from "./egress-ip-banner";
 import { LiveClock } from "./live-clock";
 import { AccountSwitcher } from "./sidebar/account-switcher";

@@ -155,6 +155,15 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 	return scanFindings(rows)
 }
 
+// CountFindings returns the total number of findings rows, so capped
+// list responses (ListFindings(500) 裸数组) can report X-Total-Count /
+// X-Truncated instead of silently truncating.
+func (d *DB) CountFindings() (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT COUNT(*) FROM findings`).Scan(&n)
+	return n, err
+}
+
 // FindingFilter narrows a paginated findings query. Empty-string fields mean "no
 // filter on that column". Sort is "severity" (severity desc, then time) or
 // anything else (time only). TimeDirection defaults to newest first.

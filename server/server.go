@@ -1244,7 +1244,9 @@ func (s *Server) Handler() http.Handler {
 	top := http.NewServeMux()
 	top.HandleFunc(mcpEndpointPath, s.serveMCP)
 	top.Handle("/", s.requireBasicAuth(root))
-	return s.blockSandboxAdminAccess(top)
+	// request_id 最外层：鉴权/Basic Auth/沙箱拦截/mcp 的响应也带
+	// X-Request-Id，/api/* 的 mux 纯文本 404/405 在此换成错误信封。
+	return requestIDMiddleware(s.blockSandboxAdminAccess(top))
 }
 
 // --- handlers ---
@@ -2643,10 +2645,18 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) frontier(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
+		setListTruncationHeaders(w, 0, false)
 		writeJSON(w, 200, []any{})
 		return
 	}
-	fr, _ := t.Store.Frontier(atoiDefault(r.URL.Query().Get("limit"), 100))
+	limit := atoiDefault(r.URL.Query().Get("limit"), 100)
+	fr, _ := t.Store.Frontier(limit)
+	// 裸数组形状不变；总量（open 意图数）/截断走响应头。
+	if total, err := t.Store.CountOpenIntents(); err == nil {
+		setListTruncationHeaders(w, total, total > len(fr))
+	} else {
+		setListTruncationHeaders(w, -1, limit > 0 && len(fr) >= limit)
+	}
 	writeJSON(w, 200, taskNodeDTOs(fr))
 }
 
@@ -2659,7 +2669,14 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		// 带 page/limit → 服务端分页 {items,total,...}；不带 → 裸数组（dashboard 汇总用，
 		// 与 intents 端点的兼容策略一致）。筛选/排序统一下推到 SQL。
 		if q.Get("page") == "" && q.Get("limit") == "" {
+			// 裸数组兼容 dashboard，形状不能改；500 截断改走响应头标注
+			// X-Total-Count/X-Truncated，要全量走下面的分页模式。
 			fs, _ := s.m.pg.ListFindings(500)
+			total := -1
+			if n, err := s.m.pg.CountFindings(); err == nil {
+				total = n
+			}
+			setListTruncationHeaders(w, total, total > len(fs) || (total < 0 && len(fs) >= 500))
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
 			for _, f := range fs {
@@ -2680,15 +2697,20 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		for _, f := range fs {
 			out = append(out, findingFromDB(f, assets))
 		}
-		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit})
+		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit,
+			"truncated": total > (page-1)*limit+len(out)})
 		return
 	}
 	t := s.m.ResolveTask(taskParam)
 	if t == nil {
+		setListTruncationHeaders(w, 0, false)
 		writeJSON(w, 200, []any{})
 		return
 	}
-	f, err := t.Store.ListByKind(db.KindFinding, 200)
+	// 任务内 findings 裸数组默认截 200（关联源各 200）；?limit= 可调高
+	// 上限（封顶 2000 防一次拉爆），总量/截断走响应头标注。
+	taskLimit := min(max(atoiDefault(q.Get("limit"), 200), 1), 2000)
+	f, err := t.Store.ListByKind(db.KindFinding, taskLimit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -2712,8 +2734,17 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// 总量 = 本任务 + 各关联源的 finding 节点数（COUNT 查询，不拉全量）；
+	// 任一计数失败则 total 未知（-1），truncated 退化为按是否打满上限判。
+	total, totalKnown := 0, true
+	if n, cerr := t.Store.CountByKindState(db.KindFinding, ""); cerr == nil {
+		total += n
+	} else {
+		totalKnown = false
+	}
+	truncated := len(f) >= taskLimit
 	for _, source := range sources {
-		nodes, listErr := source.Store.ListByKind(db.KindFinding, 200)
+		nodes, listErr := source.Store.ListByKind(db.KindFinding, taskLimit)
 		if listErr != nil {
 			writeErr(w, 500, listErr.Error())
 			return
@@ -2737,6 +2768,19 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			sourceMeta,
 			s.resolveAssetIDs(sourceAssetIDs),
 		)...)
+		if len(nodes) >= taskLimit {
+			truncated = true
+		}
+		if n, cerr := source.Store.CountByKindState(db.KindFinding, ""); cerr == nil {
+			total += n
+		} else {
+			totalKnown = false
+		}
+	}
+	if totalKnown {
+		setListTruncationHeaders(w, total, total > len(out))
+	} else {
+		setListTruncationHeaders(w, -1, truncated)
 	}
 	writeJSON(w, 200, out)
 }
@@ -3836,8 +3880,8 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
-	lines, cursor := logSink.recent(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
+	lines, cursor, total, truncated := logSink.recentWithMeta(since, limit)
+	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor, "total": total, "truncated": truncated})
 }
 
 // getLogsHistory returns older log lines from the DB (before a given db_id).
@@ -3901,7 +3945,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "data: %s\n\n", b)
 		flusher.Flush()
 	}
-	lines, cursor := logSink.recent(since, 1000)
+	lines, cursor, total, truncated := logSink.recentWithMeta(since, 1000)
+	// 回放上限 1000：更早的行被丢弃时用响应头明示（SSE 正文协议不变）。
+	setListTruncationHeaders(w, total, truncated)
 	for _, l := range lines {
 		send(l)
 	}
@@ -5162,7 +5208,19 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no active task")
 		return
 	}
-	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
+	// 报告默认最多列 1000 条 finding；?limit= 可调（封顶 10000）。
+	// 截断时响应头 X-Total-Count/X-Truncated 标注，正文末尾也明示，
+	// 不再静默少报。
+	reportLimit := min(max(atoiDefault(r.URL.Query().Get("limit"), 1000), 1), 10000)
+	findings, _ := t.Store.ListByKind(db.KindFinding, reportLimit) // 纯漏洞（事实是独立的 KindFact，不进报告）
+	total, totalErr := t.Store.CountByKindState(db.KindFinding, "")
+	truncated := len(findings) >= reportLimit
+	if totalErr == nil {
+		truncated = total > len(findings)
+		setListTruncationHeaders(w, total, truncated)
+	} else {
+		setListTruncationHeaders(w, -1, truncated)
+	}
 	counts := map[string]int{}
 	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
 		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
@@ -5174,6 +5232,13 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
 	})
+	if truncated {
+		if totalErr == nil {
+			md += fmt.Sprintf("\n> ⚠️ 本报告仅列出 %d / %d 条确认发现（已截断）。如需全量，请加大 ?limit= 参数重新导出。\n", len(findings), total)
+		} else {
+			md += fmt.Sprintf("\n> ⚠️ 本报告仅列出前 %d 条确认发现（已截断，总量未知）。如需全量，请加大 ?limit= 参数重新导出。\n", len(findings))
+		}
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
@@ -5215,7 +5280,9 @@ func cors(next http.Handler) http.Handler {
 		}
 		w.Header().Add("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
+		// 让跨源前端 JS 能读到 request_id 与列表截断标注（同源不受影响）。
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, X-Total-Count, X-Truncated")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(204)
 			return
@@ -5230,8 +5297,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// writeErr 写统一错误信封 {code,message,error,request_id}（见
+// api_errors.go）；error 保留给老前端，500 内部细节只进日志。
 func writeErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]any{"error": msg})
+	writeErrorEnvelope(w, code, errorCodeForStatus(code), msg, nil)
 }
 
 func atoiDefault(s string, d int) int {

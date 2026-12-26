@@ -16,7 +16,7 @@ import {
 import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { cn } from "@/lib/utils";
 
-import { AnnualReportDialog } from "./_components/annual-report-dialog";
+import { AnnualReportDialogLazy } from "./_components/annual-report-lazy";
 import { DockerProxyUpgradeDialog } from "./_components/docker-proxy-upgrade-dialog";
 import { MainContent } from "./_components/main-content";
 
@@ -83,7 +83,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       >
         <MainContent>{children}</MainContent>
         <DockerProxyUpgradeDialog />
-        <AnnualReportDialog />
+        <AnnualReportDialogLazy />
       </SidebarInset>
     </SidebarProvider>
   );

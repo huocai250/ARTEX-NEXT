@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ensureLocaleLoaded } from "@/i18n/instance";
 import { matchesSettingsQuery } from "@/i18n/settings-search";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
@@ -154,6 +155,21 @@ export default function SystemSettingsPage() {
   const [settingsLoaded, setSettingsLoaded] = React.useState(false);
   const [settingQuery, setSettingQuery] = React.useState("");
   const [activeCategory, setActiveCategory] = React.useState<CategoryId>("maintenance");
+  // Settings search matches keywords in both languages, so preload the
+  // non-active locale bundle (lazy-loaded elsewhere) and re-render once it
+  // arrives; until then search still matches the active language.
+  const [, setLocaleBundleTick] = React.useState(0);
+  React.useEffect(() => {
+    let alive = true;
+    void ensureLocaleLoaded(i18n, "en")
+      .then(() => {
+        if (alive) setLocaleBundleTick((n) => n + 1);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [i18n]);
 
   const apply = React.useCallback((s: Settings) => {
     setState(mapSettingsToState(s));

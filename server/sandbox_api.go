@@ -320,7 +320,7 @@ func resolveInternalServiceTargets(
 func (s *Server) blockSandboxAdminAccess(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if mgr := sandbox.Default(); mgr != nil && mgr.IsSandboxSourceIP(r.RemoteAddr) {
-			http.Error(w, "forbidden: sandbox container cannot access ARTEX management API", http.StatusForbidden)
+			writeErr(w, http.StatusForbidden, "forbidden: sandbox container cannot access ARTEX management API")
 			return
 		}
 		next.ServeHTTP(w, r)

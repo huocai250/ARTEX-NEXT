@@ -1,16 +1,16 @@
 "use client";
 import * as React from "react";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { IntelligencePanel } from "@/components/intelligence-panel";
+import { TaskProxyPopoverControl } from "@/components/proxy-route-selector";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
-import { TrafficHistory } from "@/components/traffic-history";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -44,25 +44,69 @@ import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
 import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 
-import { AssetsTab } from "./_tabs/assets-tab";
-import { BroadcastTab } from "./_tabs/broadcast-tab";
-import dynamic from "next/dynamic";
-
-const CoverageGraphTab = dynamic(
-  () => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab),
-  { ssr: false },
-);
-import { FilesTab } from "./_tabs/files-tab";
-import { FindingsTab } from "./_tabs/findings-tab";
-import { GraphTab } from "./_tabs/graph-tab";
-import { InterceptTab } from "./_tabs/intercept-tab";
-import { OverviewTab } from "./_tabs/overview-tab";
-import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
-import { SessionsTab } from "./_tabs/sessions-tab";
 import { TaskSandboxControl } from "./_components/task-sandbox-control";
-import { TaskProxyPopoverControl } from "@/components/proxy-route-selector";
+import { SessionsTab } from "./_tabs/sessions-tab";
 
+// Only the default "sessions" tab ships with the page. Every other tab is a
+// separate chunk fetched on first activation (TabsContent unmounts inactive
+// tabs), keeping ~5,400 lines of tab code — plus TrafficHistory and
+// IntelligencePanel — out of the task-detail first bundle.
+function TabLoading() {
+  return (
+    <div className="flex items-center justify-center py-16">
+      <Spinner className="size-6" />
+    </div>
+  );
+}
+// (next/dynamic options must be an object literal at each call site.)
+const OverviewTab = dynamic(() => import("./_tabs/overview-tab").then((m) => m.OverviewTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const GraphTab = dynamic(() => import("./_tabs/graph-tab").then((m) => m.GraphTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const BroadcastTab = dynamic(() => import("./_tabs/broadcast-tab").then((m) => m.BroadcastTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const FindingsTab = dynamic(() => import("./_tabs/findings-tab").then((m) => m.FindingsTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const RetestsTab = dynamic(() => import("./_tabs/retests-tab").then((m) => m.RetestsTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const FilesTab = dynamic(() => import("./_tabs/files-tab").then((m) => m.FilesTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const AssetsTab = dynamic(() => import("./_tabs/assets-tab").then((m) => m.AssetsTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const InterceptTab = dynamic(() => import("./_tabs/intercept-tab").then((m) => m.InterceptTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const ReportTab = dynamic(() => import("./_tabs/report-tab").then((m) => m.ReportTab), {
+  ssr: false,
+  loading: TabLoading,
+});
+const TrafficHistory = dynamic(() => import("@/components/traffic-history").then((m) => m.TrafficHistory), {
+  ssr: false,
+  loading: TabLoading,
+});
+const IntelligencePanel = dynamic(() => import("@/components/intelligence-panel").then((m) => m.IntelligencePanel), {
+  ssr: false,
+  loading: TabLoading,
+});
 const TABS = (ui: UITranslate) => [
   { value: "sessions", label: ui("screen.a63280253f17d4") },
   { value: "overview", label: ui("screen.a33db573055626") },

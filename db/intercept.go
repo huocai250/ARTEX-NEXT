@@ -449,8 +449,10 @@ func (d *DB) listInterceptsPage(taskID string, page, size int, filter InterceptA
 	if size <= 0 {
 		size = 20
 	}
-	if size > 100 {
-		size = 100
+	// 上限 200：公开分页参数在 handler 层封顶 100，200 只给 legacy
+	// 无分页模式（最多回 200 条 + 真实 total/truncated）内部调用。
+	if size > 200 {
+		size = 200
 	}
 	offset := (page - 1) * size
 

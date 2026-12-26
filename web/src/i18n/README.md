@@ -32,7 +32,7 @@
 
 ## 后续开发约定
 
-- 在 `messages.ts`（或其拆分模块）同时登记中英文。组件内调用 `useTranslation()` 或 `useLiveTranslation()` 的 `t`，动态派生导航、状态和选项，避免模块级缓存译文。`t` 保留随语言变化的函数身份以兼容 React Compiler；仅生命周期回调使用稳定的 `liveT`，避免语言变化引起表单数据重载。
+- 在 `messages.ts`（或其拆分模块）同时登记中英文，改完运行 `npm run generate:i18n` 重新生成单语言包（`locales/zh-cn.ts` 静态带入首包，`locales/en.ts` 切换英文时才动态加载；`fixed-text-index.ts` 只存 catalog key 列表）。不要手改生成文件。组件内调用 `useTranslation()` 或 `useLiveTranslation()` 的 `t`，动态派生导航、状态和选项，避免模块级缓存译文。`t` 保留随语言变化的函数身份以兼容 React Compiler；仅生命周期回调使用稳定的 `liveT`，避免语言变化引起表单数据重载。
 - 对象 ID、枚举、API 字段、工具 key、DSL 与引用 kind 保持稳定。用户名称、备注、自定义模板、历史报告、请求响应和原始命令输出保持原文。
 - 使用 `useDateLocale()` 处理展示日期；存储日期、API 格式和时区语义保持原样。数量文案使用 `count` 和复数资源。
 - 审批解释在 `intercept/prompt.go` 仍按中文固定短语解析，按现有协议保留提示词与解析行为；只翻译界面上的固定标签。`[模型]`、人工审批来源、默认“新对话”和“超过”截断判断等历史约定在迁移展示文案时仍需保留兼容。执行记录已用稳定的 `command`/`output` 类型替代 `label === "命令"` 判断，避免英文标签影响命令提取。
@@ -40,7 +40,7 @@
 
 ## 检查
 
-在 `web` 目录执行 `npm run test:i18n`、`node --test src/lib/api-*.test.cjs`、`npx tsc --noEmit --incremental false`、`npm run build:static`。
+在 `web` 目录执行 `npm test`（全量 18 个测试文件；`npm run test:i18n` 只是其中 8 个文件的子集）、`node --test src/lib/api-*.test.cjs`、`npx tsc --noEmit --incremental false`、`npm run build:static`。
 
 在仓库根目录执行 `go test ./server -run 'TestBasicAuth|TestEgress|TestChatMention|TestValidatePassword|TestProductError|TestPasswordValidationCodes' -count=1`。
 

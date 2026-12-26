@@ -160,6 +160,15 @@ func (s *logSinkT) add(l LogLine) {
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
 func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {
+	lines, cursor, _, _ = s.recentWithMeta(since, limit)
+	return lines, cursor
+}
+
+// recentWithMeta is recent plus truncation metadata: total counts every
+// ring line with Seq > since before the limit cap drops the oldest, so
+// callers can surface truncated instead of silently losing lines (the
+// cursor still advances to the latest seq either way).
+func (s *logSinkT) recentWithMeta(since int64, limit int) (lines []LogLine, cursor int64, total int, truncated bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cursor = s.seq
@@ -171,10 +180,12 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 			lines = append(lines, l)
 		}
 	}
+	total = len(lines)
 	if len(lines) > limit {
 		lines = lines[len(lines)-limit:]
+		truncated = true
 	}
-	return lines, cursor
+	return lines, cursor, total, truncated
 }
 
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {

@@ -469,11 +469,13 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 		}
 	}
 	var legacyFindings []next.LegacyFinding
-	if findings, err := s.m.pg.ListFindings(500); err == nil {
+	// 按任务过滤查（此前先全局截最新 500 再过滤，本任务的旧 finding 会被
+	// 其它任务的新 finding 挤掉且无任何提示）；上限 1000，超出记日志明示。
+	if findings, total, err := s.m.pg.ListFindingsPage(pgdb.FindingFilter{TaskID: i64s(legacyID)}, 1, 1000); err == nil {
+		if total > len(findings) {
+			log.Printf("[next] legacy pipeline task=%d findings truncated: %d/%d", legacyID, len(findings), total)
+		}
 		for _, f := range findings {
-			if f.TaskID == nil || *f.TaskID != legacyID {
-				continue
-			}
 			legacyFindings = append(legacyFindings, next.LegacyFinding{
 				ID: fmt.Sprintf("legacy-finding-%d", f.ID), Title: f.Name,
 				Severity: f.Severity, Evidence: f.Evidence,
@@ -510,14 +512,14 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 func (s *Server) handleLegacyPipeline(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务 id 无效"})
+		writeErr(w, http.StatusBadRequest, "任务 id 无效")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	res, err := s.runLegacyPipeline(ctx, id)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

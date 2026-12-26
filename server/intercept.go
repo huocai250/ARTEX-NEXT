@@ -343,15 +343,14 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
-		items, err := pg.ListTaskInterceptsLimit(taskID, 200)
+		// legacy 无分页参数：仍最多回 200 条，但 total 必须是真实总量
+		// （此前回 len(items)，截断被静默掩盖）；truncated/has_more 明示。
+		res, err := pg.ListTaskInterceptsPage(taskID, 1, 200, filter)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if items == nil {
-			items = []db.InterceptApprovalRow{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeInterceptLegacy(w, res)
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -375,15 +374,13 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q.Get("page") == "" && q.Get("size") == "" && filter == (db.InterceptApprovalFilter{}) {
-		items, err := pg.ListAllIntercepts(200)
+		// 同 interceptListTaskItems：200 截断保留，total/truncated 如实标注。
+		res, err := pg.ListAllInterceptsPage(1, 200, filter)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if items == nil {
-			items = []db.InterceptApprovalRow{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeInterceptLegacy(w, res)
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -395,6 +392,29 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	writeInterceptPage(w, res, page, size)
 }
 
+// writeInterceptLegacy 写无分页参数的 legacy 形状 {items,total}，只新增
+// truncated/has_more 标注，不带 page/page_size（老客户端/测试按字段
+// 存在性区分两种模式）。
+func writeInterceptLegacy(w http.ResponseWriter, res db.InterceptApprovalPage) {
+	items := res.Items
+	if items == nil {
+		items = []db.InterceptApprovalRow{}
+	}
+	payload := map[string]any{
+		"items":     items,
+		"total":     res.Total,
+		"has_more":  res.HasMore,
+		"truncated": res.HasMore,
+	}
+	if res.TotalApproximate {
+		payload["total_approximate"] = true
+	}
+	if res.TotalCapped {
+		payload["total_capped"] = true
+	}
+	writeJSON(w, 200, payload)
+}
+
 func writeInterceptPage(w http.ResponseWriter, res db.InterceptApprovalPage, page, size int) {
 	items := res.Items
 	if items == nil {
@@ -404,6 +424,7 @@ func writeInterceptPage(w http.ResponseWriter, res db.InterceptApprovalPage, pag
 		"items":     items,
 		"total":     res.Total,
 		"has_more":  res.HasMore,
+		"truncated": res.HasMore,
 		"page":      page,
 		"page_size": size,
 	}

@@ -184,10 +184,13 @@ func TestInterceptFilterHTTP(t *testing.T) {
 	}
 	rec = do("/api/intercept/task/"+bigScope, true)
 	var cappedTask struct {
-		Items []db.InterceptApprovalRow `json:"items"`
-		Total int                       `json:"total"`
+		Items     []db.InterceptApprovalRow `json:"items"`
+		Total     int                       `json:"total"`
+		Truncated bool                      `json:"truncated"`
 	}
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &cappedTask) != nil || len(cappedTask.Items) != 200 || cappedTask.Total != 200 {
-		t.Fatalf("unpaginated task cap: %d len=%d total=%d", rec.Code, len(cappedTask.Items), cappedTask.Total)
+	// legacy 无分页仍最多回 200 条，但 total 必须是真实总量 205 且
+	// truncated=true（此前 total=len(items)=200，截断被静默掩盖）。
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &cappedTask) != nil || len(cappedTask.Items) != 200 || cappedTask.Total != 205 || !cappedTask.Truncated {
+		t.Fatalf("unpaginated task cap: %d len=%d total=%d truncated=%v", rec.Code, len(cappedTask.Items), cappedTask.Total, cappedTask.Truncated)
 	}
 }

@@ -369,12 +369,21 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// poll and the post-send fetch. A generous cap so a burst is never dropped.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, max(limit, 1000))
+		// 多取 1 条探 hasMore：此前 hasMore 写死 false，突发超过上限时
+		// 截断无任何提示（cursor 只推进到已返回的最后一条，客户端靠
+		// hasMore 决定是否立刻续拉）。
+		capN := max(limit, 1000)
+		items, cursor, err := pg.ConvActivityList(c.ID, since, capN+1)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		hasMore := len(items) > capN
+		if hasMore {
+			items = items[:capN]
+			cursor = items[len(items)-1].ID
+		}
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore, "truncated": hasMore})
 		return
 	}
 

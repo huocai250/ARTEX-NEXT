@@ -37,8 +37,11 @@ import { api } from "@/lib/api";
 import type { AnnualReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { OPEN_ANNUAL_REPORT_EVENT } from "./annual-report-open";
+
+export { openAnnualReportDialog } from "./annual-report-open";
+
 export const ANNUAL_REPORT_YEAR = new Date().getFullYear();
-export const OPEN_ANNUAL_REPORT_EVENT = "artex:open-annual-report";
 
 const SESSION_DISMISS_KEY = `artex.dismiss_annual_report_${ANNUAL_REPORT_YEAR}`;
 
@@ -61,11 +64,6 @@ const HEATMAP_CELL_CLASS = [
   "bg-[#22C55E]",
   "bg-[#4ADE80] shadow-[0_0_5px_rgba(74,222,128,0.55)]",
 ] as const;
-
-export function openAnnualReportDialog() {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(OPEN_ANNUAL_REPORT_EVENT));
-}
 
 function readSessionDismissed(): boolean {
   try {
