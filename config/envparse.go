@@ -76,23 +76,30 @@ func BoolValueOr(key, raw string, def bool) bool {
 	return def
 }
 
-// FileWarnings reports config-file problems that Load() tolerates:
-// malformed JSON (when the caller may never call Load because
-// ARTEX_SKILL_DIR/ARTEX_PG_DSN short-circuit it) and unknown/misspelled
-// fields that would otherwise be silently ignored. It never fails:
-// startup logs these as warnings and continues with env/defaults.
+// FileWarnings reports config-file problems that Load() tolerates or that
+// environment overrides may short-circuit: unreadable files, malformed JSON,
+// a non-object document, unknown/misspelled fields, and known fields with
+// the wrong JSON type. It never fails: startup logs these as prominent
+// warnings and continues only where env/defaults make that safe. A present
+// but broken file is never silently treated as a valid empty config.
 func FileWarnings() []string {
 	path := Path()
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil // missing file is a documented, non-error state
+		if os.IsNotExist(err) {
+			return nil // missing file is a documented, non-error state
+		}
+		return []string{fmt.Sprintf("配置文件 %s 无法读取（%v）；请检查权限/路径。若已用环境变量 ARTEX_PG_DSN 与 ARTEX_SKILL_DIR 同时覆盖，文件内容不会生效，但仍应修正或删除", path, err)}
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return nil
 	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(b, &top); err != nil {
-		return []string{fmt.Sprintf("配置文件 %s JSON 格式错误（%v）；若已用环境变量 ARTEX_PG_DSN/ARTEX_SKILL_DIR 覆盖，文件内容不会生效，请修正或删除", path, err)}
+		return []string{fmt.Sprintf("配置文件 %s JSON 格式错误（%v）；若已用环境变量 ARTEX_PG_DSN 与 ARTEX_SKILL_DIR 同时覆盖，文件内容不会生效，请修正或删除；否则启动会失败", path, err)}
+	}
+	if top == nil {
+		return []string{fmt.Sprintf("配置文件 %s 顶层必须是 JSON 对象，不能是 null/数组/标量；请修正或删除", path)}
 	}
 	var warns []string
 	knownTop := map[string]bool{"database": true, "skill_dir": true}
@@ -101,10 +108,16 @@ func FileWarnings() []string {
 			warns = append(warns, fmt.Sprintf("配置文件 %s 含未知字段 %q（拼错？已知字段: database, skill_dir），该字段会被忽略", path, k))
 		}
 	}
-	if raw, ok := top["database"]; ok {
+	if raw, ok := top["skill_dir"]; ok && string(bytes.TrimSpace(raw)) != "null" {
+		var skillDir string
+		if err := json.Unmarshal(raw, &skillDir); err != nil {
+			warns = append(warns, fmt.Sprintf("配置文件 %s 的 skill_dir 必须是字符串（当前 %s），会被忽略/导致启动失败", path, bytes.TrimSpace(raw)))
+		}
+	}
+	if raw, ok := top["database"]; ok && string(bytes.TrimSpace(raw)) != "null" {
 		var db map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &db); err != nil {
-			warns = append(warns, fmt.Sprintf("配置文件 %s 的 database 不是对象（%v），会被忽略", path, err))
+		if err := json.Unmarshal(raw, &db); err != nil || db == nil {
+			warns = append(warns, fmt.Sprintf("配置文件 %s 的 database 必须是对象，会被忽略/导致启动失败（不回显原值，避免 DSN/密码进日志）", path))
 		} else {
 			knownDB := map[string]bool{"dsn": true, "host": true, "port": true, "user": true, "password": true, "dbname": true, "sslmode": true}
 			for k := range db {
@@ -112,10 +125,21 @@ func FileWarnings() []string {
 					warns = append(warns, fmt.Sprintf("配置文件 %s 的 database 含未知字段 %q（拼错？），该字段会被忽略", path, k))
 				}
 			}
-			if rawPort, ok := db["port"]; ok {
+			for _, field := range []string{"dsn", "host", "user", "password", "dbname", "sslmode"} {
+				rawField, ok := db[field]
+				if !ok || string(bytes.TrimSpace(rawField)) == "null" {
+					continue
+				}
+				var value string
+				if err := json.Unmarshal(rawField, &value); err != nil {
+					// Do not echo the value: password/dsn may be secrets.
+					warns = append(warns, fmt.Sprintf("配置文件 %s 的 database.%s 必须是字符串，会被忽略/导致启动失败", path, field))
+				}
+			}
+			if rawPort, ok := db["port"]; ok && string(bytes.TrimSpace(rawPort)) != "null" {
 				var port int
 				if err := json.Unmarshal(rawPort, &port); err != nil || port < 0 || port > 65535 {
-					warns = append(warns, fmt.Sprintf("配置文件 %s 的 database.port=%s 不是有效端口（1-65535），连接会失败", path, bytes.TrimSpace(rawPort)))
+					warns = append(warns, fmt.Sprintf("配置文件 %s 的 database.port=%s 不是有效端口（0 或 1-65535，0 表示默认 5432），连接会失败", path, bytes.TrimSpace(rawPort)))
 				}
 			}
 		}

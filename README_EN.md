@@ -386,7 +386,7 @@ See `.env.example` for the full template. Common settings:
 
 Under Docker, Compose passes all variables from `.env` through to the main service, and the NEXT variables also go to the Worker — including all 10 `ARTEX_NEXT_TOOL_*_PATH` tool paths. After changing `.env`, recreate the containers for the changes to take effect: `docker compose up -d` (add the same `-f` overlay files if you use one).
 
-> `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation. A malformed `config.json` fails startup when it actually needs to be read (no `ARTEX_PG_DSN`/`ARTEX_SKILL_DIR` override); when overridden by env vars the file has no effect and startup logs a warning instead. Unknown/misspelled fields are ignored with a startup warning. An invalid `ARTEX_PORT` (not 1-65535) warns and falls back to 8787.
+> `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation. A malformed `config.json` (bad JSON syntax, a non-object top level/`database`, wrong types for known fields, or an unreadable file) fails startup when it actually needs to be read. Only when both `ARTEX_PG_DSN` and `ARTEX_SKILL_DIR` override it does the file have no effect, and startup still logs a prominent warning. Unknown/misspelled fields are ignored with a startup warning. An invalid `ARTEX_PORT` (not 1-65535) warns and falls back to 8787.
 
 ## FAQ
 

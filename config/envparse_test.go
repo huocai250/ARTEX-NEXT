@@ -75,4 +75,29 @@ func TestFileWarnings(t *testing.T) {
 	if w := FileWarnings(); len(w) != 0 {
 		t.Fatalf("合法配置不应警告: %v", w)
 	}
+	// 已知字段类型写错也不能静默：env 同时覆盖时 Load 可能根本不读文件。
+	_ = os.WriteFile(path, []byte(`{"database":{"host":123,"password":true,"port":"5432"},"skill_dir":42}`), 0o644)
+	w = FileWarnings()
+	joined = strings.Join(w, "\n")
+	for _, want := range []string{"database.host", "database.password", "database.port", "skill_dir"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("类型错误 %s 应警告: %v", want, w)
+		}
+	}
+	if strings.Contains(joined, "true") {
+		t.Fatalf("警告不应回显 password 等敏感值: %v", w)
+	}
+	_ = os.WriteFile(path, []byte(`null`), 0o644)
+	if w := FileWarnings(); len(w) != 1 || !strings.Contains(w[0], "顶层必须是 JSON 对象") {
+		t.Fatalf("顶层 null 应警告: %v", w)
+	}
+	_ = os.WriteFile(path, []byte(`{"database":"postgres://x"}`), 0o644)
+	if w := FileWarnings(); len(w) != 1 || !strings.Contains(w[0], "database 必须是对象") || strings.Contains(w[0], "postgres://") {
+		t.Fatalf("database 非对象应警告且不回显原值: %v", w)
+	}
+	// 路径是目录等不可读情况也不能静默当成“文件不存在”。
+	t.Setenv("ARTEX_CONFIG", dir)
+	if w := FileWarnings(); len(w) != 1 || !strings.Contains(w[0], "无法读取") {
+		t.Fatalf("不可读配置应警告: %v", w)
+	}
 }

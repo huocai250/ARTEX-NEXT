@@ -221,7 +221,7 @@ type PipelineResult struct {
 	Executions []ToolResult `json:"executions,omitempty"`
 	// PendingApprovals 兼容字段，恒 0：计划直接执行、从不
 	// 送审。0 表示"没有送审机制"，不是"无待审批拦截"。
-	PendingApprovals int `json:"pending_approvals,omitempty"`
+	PendingApprovals int `json:"pending_approvals"`
 	// Deduped 第十二轮中低项：流水线内去重跳过的重复计划数
 	// （同工具+目标+参数哈希，跨阶段只执行一次并回告）。
 	Deduped int `json:"deduped,omitempty"`

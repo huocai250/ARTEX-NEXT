@@ -204,3 +204,15 @@ func TestEnvParsingFallbacks(t *testing.T) {
 		t.Fatalf("max_advice 负数应回 12, got %d", n)
 	}
 }
+
+// 保留项：pending_approvals 是公开 API 兼容字段，保留且恒显式返回 0，
+// 不能因 omitempty 在零值时消失，导致旧客户端把“字段缺失”误读为未知状态。
+func TestPendingApprovalsCompatibilityFieldExplicitZero(t *testing.T) {
+	b, err := json.Marshal(PipelineResult{TaskID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"pending_approvals":0`) {
+		t.Fatalf("pending_approvals 应显式为 0: %s", b)
+	}
+}

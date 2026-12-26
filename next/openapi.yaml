@@ -45,7 +45,7 @@ paths:
       responses: {'200': {description: 评估结果}}
   /api/next/pipeline:
     post:
-      summary: 三大 AI 闭环（攻击面->参谋->续跳，响应含 executions/pending_approvals/deduped/stop_note）
+      summary: 三大 AI 闭环（攻击面->参谋->续跳，响应含 executions/pending_approvals（兼容字段，恒 0）/deduped/stop_note）
       responses: {'200': {description: 阶段与共享上下文}}
   /api/next/evidence:
     post:
@@ -404,7 +404,7 @@ paths:
     post:
       summary: 旧任务三大 AI 流水线（统一任务映射+回写）
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {description: 流水线结果含 executions/pending_approvals/deduped}}
+      responses: {'200': {description: 流水线结果含 executions/pending_approvals（兼容字段，恒 0）/deduped}}
 components:
   schemas:
     Asset:

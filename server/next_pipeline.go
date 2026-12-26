@@ -152,7 +152,7 @@ type autoPipelineStatus struct {
 	Stages           []string `json:"stages,omitempty"`
 	StopNote         string   `json:"stop_note,omitempty"`
 	Error            string   `json:"error,omitempty"`
-	PendingApprovals int      `json:"pending_approvals,omitempty"`
+	PendingApprovals int      `json:"pending_approvals"`
 	Executions       int      `json:"executions,omitempty"`
 	StartedAt        string   `json:"started_at,omitempty"`
 	FinishedAt       string   `json:"finished_at,omitempty"`
