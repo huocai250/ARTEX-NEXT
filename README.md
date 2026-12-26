@@ -7,7 +7,7 @@
 多供应商 · 多网关 · 多模型 · 跨平台（Windows / Linux / macOS / Docker / Termux）
 
 <p>
-  <img src="https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square" alt="Release" />
+  <img src="https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square" alt="Release" />
   <img src="https://github.com/huocai250/ARTEX-NEXT/actions/workflows/ci.yml/badge.svg" alt="CI" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-作者：**火柴 (huocai250)** · 当前正式版 **v1.1.0**（2026-12-26）
+作者：**火柴 (huocai250)** · 当前正式版 **v1.2.0**（2026-12-27）
 
 [English README](README_EN.md) · [更新日志](CHANGELOG.md) · [部署文档](deploy/DEPLOY.md)
 
@@ -67,9 +67,9 @@ ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 
 | 项 | 状态 |
 |---|---|
-| 最新正式版 | **v1.1.0**（2026-12-26 发布，见 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) 与 [CHANGELOG](CHANGELOG.md)） |
-| v1.1.0 内容 | 四批优化收官：文档与代码对齐、API 错误信封与 request_id、列表截断标注、前端首包瘦身、server.go 拆分、LLM 统一记账、部署收敛、CI 全绿（后端含 PostgreSQL 16 真库、前端全量测试） |
-| main 分支 | 在 v1.1.0 之上继续优化：巨型页面拆分、全站统一 `usePolling` 轮询、40 页动态标题与加载/错误边界、DB 查询带请求 context、SSE 丢弃计数、健康检查真查数据库、Docker 基础镜像钉版本、Homebrew 补齐前端、配置错误不再被吞、环境变量注册表、findings 流式导出。想用最新代码就 clone main 自行构建 |
+| 最新正式版 | **v1.2.0**（2026-12-27 发布，见 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) 与 [CHANGELOG](CHANGELOG.md)） |
+| v1.2.0 内容 | 运行时稳定性（panic 恢复、停机竞态、僵死回收、webfetch 不静默失败）、三大 AI 下发与 LLM 分析修复、提示词明确判定版、文档一致性 42 条、前端拆分与 usePolling、镜像钉版 |
+| main 分支 | 与 v1.2.0 同步。想用最新代码就 clone main 自行构建 |
 | 本地构建版本号 | 显示 `next-local` 是正常的：正式版本号只在打 `v*` 标签发布 Release 时产生，推送代码不会变版本号 |
 
 ## 功能总览
@@ -459,7 +459,7 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 脚本自动检测换镜像；仍失败手动设 `go env -w GOPROXY=https://goproxy.cn,direct` 后重试。
 
 **版本显示 `next-local`？**
-本地构建的正常状态。正式版看 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases)（当前 v1.1.0）。
+本地构建的正常状态。正式版看 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases)（当前 v1.2.0）。
 
 **数据删了代码还在 / 删了代码数据还在？**
 数据在 PostgreSQL。清数据见[清除数据库](#清除数据库全部数据清零)。
@@ -516,7 +516,7 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
 
 <div align="center">
 
-**ARTEX-NEXT v1.1.0 · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
+**ARTEX-NEXT v1.2.0 · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
 
 仅限授权目标使用，违者自负
 

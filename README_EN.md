@@ -9,7 +9,7 @@ Multi-provider · Multi-gateway · Multi-model · Cross-platform
 [简体中文](README.md) | **English**
 
 <p>
-  <img src="https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square" alt="Release" />
+  <img src="https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square" alt="Release" />
   <img src="https://github.com/huocai250/ARTEX-NEXT/actions/workflows/ci.yml/badge.svg" alt="CI" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
@@ -18,7 +18,7 @@ Multi-provider · Multi-gateway · Multi-model · Cross-platform
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-Author: **火柴 (huocai250)** · Current release **v1.1.0** (2026-12-26)
+Author: **火柴 (huocai250)** · Current release **v1.2.0** (2026-12-27)
 
 </div>
 
@@ -350,7 +350,7 @@ Open it with the "Annual Summary" button at the top-right of the dashboard. The 
 ## Data and Database
 
 - All data (tasks, findings, LLM configurations, accounts) lives in PostgreSQL. **Deleting the code and re-cloning does not clear data** — your LLM configuration still being there is normal.
-- The current official release is **v1.1.0** (2026-12-26, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)); `main` continues on top of it. A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number.
+- The current official release is **v1.2.0** (2026-12-27, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)); `main` continues on top of it. A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number.
 - The attribution line is at the bottom of the "System Configuration" page.
 
 ### Clearing the Database (Reset All Data)
@@ -418,7 +418,7 @@ The scripts already ship with a UTF-8 BOM fix; pull the latest code. If you edit
 The scripts auto-detect and switch mirrors; if it still fails, set `go env -w GOPROXY=https://goproxy.cn,direct` manually and retry.
 
 **Version shows `next-local`?**
-That's the normal state of a local build. The current official release is v1.1.0 — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
+That's the normal state of a local build. The current official release is v1.2.0 — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
 
 **Data deleted but code remains / code deleted but data remains?**
 The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-the-database-reset-all-data).
