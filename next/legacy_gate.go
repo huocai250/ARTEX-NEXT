@@ -16,7 +16,7 @@
 //   - 第五轮 H1：未知命令带已提取目标按网络相关拦（localUtils 纯
 //     本地放行）、版本 stem 归一、间接目标无 Contained 拒、tar/sed
 //     exec 动作拦；网络解释器/curl -L 在 Scope 内+HIGH 绑定审批可
-//     放行不强制 Contained（repair5_legacy.go）。
+//     放行不强制 Contained（legacy_gate_commands.go）。
 //   - WebFetch（kind=webfetch）同走本门：目标查 Scope、重定向逐跳复查
 //     （internal/webfetch 接入）。
 //   - CRITICAL 模式审批绑定到 kind+目标+命令哈希且一次性消费，任意一条

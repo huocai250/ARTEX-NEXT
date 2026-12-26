@@ -4,8 +4,9 @@
 # 承载所有不受信任的工具执行（Bash / Python 脚本 / 扫描工具 / Playwright 浏览器），
 # 不含 ARTEX 主服务、不含 LLM Key、不含数据库凭据，以非 root 用户运行。
 #
-# 本地构建：
-#   docker build -f Dockerfile.sandbox -t ruoji6/artex-sandbox:latest .
+# 本地构建（镜像名须与 .env 的 ARTEX_SANDBOX_IMAGE 一致，默认 artex-next-sandbox:latest；
+# 推荐走 compose：docker compose --profile build-sandbox build sandbox-image）：
+#   docker build -f Dockerfile.sandbox -t artex-next-sandbox:latest .
 FROM node:22-bookworm-slim AS node-stage
 
 FROM python:3.12-slim-bookworm

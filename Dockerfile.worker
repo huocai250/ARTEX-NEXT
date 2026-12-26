@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# 四镜像分工（Worker 节点；其余见 deploy/DEPLOY.md「镜像与 Compose 文件」），不是四选一。
 #
 # ARTEX NEXT Worker 节点镜像（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）。
 # 独立 Worker 执行工具（提示词 §13.4 混合部署 / §13.5 分布式多 Worker）：

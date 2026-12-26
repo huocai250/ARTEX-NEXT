@@ -1,7 +1,9 @@
 # ARTEX NEXT 生产覆盖（作者：火柴(huocai250)，AGPL-3.0）
 # 用法：docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# 需 Docker Compose >= 2.24（ports !override）。生产要点：管理口默认只绑回环
-# （前面放反向代理做 TLS/鉴权，改 ARTEX_BIND=0.0.0.0 才直曝）、日志轮转、
+# 需 Docker Compose >= 2.24（ports !override）。本文件只是覆盖层，必须与
+# docker-compose.yml 一起用。生产要点：管理口默认只绑回环
+# （前面放反向代理做 TLS/鉴权，改 ARTEX_BIND=0.0.0.0 才直曝）、宿主机端口尊重
+# ARTEX_PORT（默认 8787，与基础编排同口径，代理口固定 8788）、日志轮转、
 # 自动重启、资源上限。升级/备份/回滚见 deploy/DEPLOY.md。
 services:
   postgres:
@@ -20,7 +22,7 @@ services:
     restart: always
     logging: *prod-logging
     ports: !override
-      - "${ARTEX_BIND:-127.0.0.1}:8787:8787"
+      - "${ARTEX_BIND:-127.0.0.1}:${ARTEX_PORT:-8787}:8787"
       - "${ARTEX_BIND:-127.0.0.1}:8788:8788"
 
   artex-gateway:

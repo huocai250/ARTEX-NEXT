@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# 四镜像分工（主服务；其余见 deploy/DEPLOY.md「镜像与 Compose 文件」），不是四选一。
 #
 # ARTEX NEXT 主服务镜像（作者：火柴(huocai250)，参考 ARTEX，AGPL-3.0）。
 # 自包含多阶段构建：前端静态导出 -> 内嵌进 Go 二进制（-tags embedui）-> 最小运行镜像。

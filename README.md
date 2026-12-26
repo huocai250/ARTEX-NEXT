@@ -122,7 +122,16 @@ docker compose up -d --build
 docker compose ps        # 等服务 healthy
 ```
 
-镜像全部由本地代码构建（主服务内嵌前端），不拉上游镜像；只拉第三方基础镜像 `postgres`。浏览器打开 `http://127.0.0.1:8787`。
+镜像全部由本地代码构建（主服务内嵌前端），不拉上游镜像；只拉第三方基础镜像 `postgres`。浏览器打开 `http://127.0.0.1:8787`（宿主机端口在 `.env` 用 `ARTEX_PORT` 改，默认 8787）。
+
+部署入口只有一个口径（详见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)）：安装用根目录 `install.sh`（Windows 用 `deploy\install.ps1`），手动 Docker 与它选 Docker 等价；`docker-compose.yml` 是唯一基础编排，`docker-compose.dev.yml` / `docker-compose.prod.yml` 只是开发/生产覆盖层（须与基础一起 `-f`，不能单独 up；prod 默认只绑回环 `ARTEX_BIND=127.0.0.1` 且尊重 `ARTEX_PORT`）；四个 Dockerfile 是主服务/Worker/网关/沙箱分工、不是四选一。`deploy/install.sh` 是旧兼容入口（等价原生 `deploy/artex-next.sh install`），`build.sh` 只构建、`update.sh` 只升级，别与安装入口混用。
+
+```bash
+# 生产覆盖（回环绑定 + 日志轮转，需 Compose ≥2.24）
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# 开发覆盖（暴露 PG 端口、前端热更新 profile）
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
 
 ### Linux / Kali 本地安装
 
@@ -360,7 +369,9 @@ CREATE DATABASE artex OWNER artex;
 
 | 变量 | 说明 |
 |---|---|
-| `ARTEX_PORT` | 访问端口，默认 8787 |
+| `ARTEX_PORT` | 访问端口，默认 8787（Docker 基础编排与 prod 覆盖都尊重） |
+| `ARTEX_BIND` | 仅 prod 覆盖：管理口绑定地址，默认 `127.0.0.1`（走反代），直曝改 `0.0.0.0` |
+| `ARTEX_MEMORY_LIMIT` | 主服务容器内存上限，默认 `4g`（小内存机调小） |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB/SSLMODE` | 数据库连接（安装脚本自动写，改密码时这里和 `config.json` 要一致） |
 | `DEEPSEEK_API_KEY` 等 | 可选。页面里填的 Key 优先；环境变量只作默认配置来源，占位符视为未配置 |
 | `ARTEX_NEXT_TOOL_EXEC` | 真实工具执行 `on`（默认）/ `off` |

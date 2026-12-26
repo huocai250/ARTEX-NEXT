@@ -4,6 +4,39 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+ARTEX-NEXT 首个正式版（作者：火柴(huocai250)，参考 RuoJi6/ARTEX、huocai250/ARTEX-Pro、
+panda0x123/artex-ymh、wpsec/ARTEX-Pro，AGPL-3.0）。在上游 0.3.41 基线之上完成 NEXT
+子系统：任务/攻击面/参谋/续跳/内网拓扑自动流水线、真实工具执行（默认开、无审批门控）、
+session/探测/发现/egress、LLM 管理中心与模型接入双向同步、混合/分布式 Worker、
+版本化数据库迁移（0001-0007），并经多轮修复收敛（明细见下方各轮记录）。
+打 `v1.0.0` 标签推送后，Release 工作流自动抽取本段作为 Release Notes 并发布五平台 zip。
+
+### 部署与配置收敛（2026-12-26）
+
+- 部署入口定调：根目录 `install.sh`（Windows `deploy\install.ps1`）为推荐安装入口，
+  手动 `docker compose up -d --build` 与之等价；`docker-compose.yml` 为唯一基础编排，
+  `docker-compose.dev.yml` / `docker-compose.prod.yml` 只是覆盖层（须与基础一起 `-f`）；
+  四个 Dockerfile 为主服务/Worker/网关/沙箱分工。`deploy/install.sh` 标注为旧兼容入口
+  （原生），`build.sh` 只构建、`update.sh` 只升级。口径写入 README 与 `deploy/DEPLOY.md`。
+- 删除 `docker-compose.bench.yml`：它引用的 `Dockerfile.bench` 与 `bench/.env.example`
+  在本仓库不存在，照它操作必然失败；测评直接用基础编排。
+- dev 覆盖注释与实际对齐：工具真实执行默认开（`.env` 设 `ARTEX_NEXT_TOOL_EXEC=off` 可关，
+  不再写死覆盖 `.env`），沙箱透明网关在 dev 默认关。
+- prod 覆盖宿主机端口尊重 `ARTEX_PORT`（默认 8787，与基础编排同口径；绑定地址仍由
+  `ARTEX_BIND` 控制，默认回环）。`.env.example` 补 `ARTEX_PORT` / `ARTEX_BIND` 说明。
+- env 透传补齐：`.env.example` 此前有 16 个变量没透传进容器（8 个
+  `ARTEX_NEXT_TOOL_*_PATH` 工具路径、`ARTEX_NEXT_EXECUTION_MODE`、`ARTEX_DATA_DIR`、
+  `ARTEX_EMERGENCY_STOP`、`ARTEX_NEXT_QUOTA_LIMIT`、`ARTEX_NEXT_MAX_ASSETS`、
+  `ARTEX_NEXT_EGRESS_ALLOW_PRIVATE`、`ARTEX_NEXT_SCOPE_MAX_RISK`、
+  `ARTEX_NEXT_SCOPE_APPROVAL_FROM`），现全部透传主服务与 Worker，默认值与 `.env.example` 一致。
+- 默认值统一：主服务内存 `ARTEX_MEMORY_LIMIT` 三处统一为 `4g`（`.env.example` 与 compose
+  的 `mem_limit`/`memswap_limit` 回退值，此前 compose 回退是 `2g`）；
+  `config.example.json` 数据库端口 5433 改回 PostgreSQL 默认 5432；
+  `Dockerfile.sandbox` 注释镜像名改回 `artex-next-sandbox:latest`（与 compose/`.env` 一致，
+  此前写的是上游 `ruoji6/artex-sandbox`）。
+
 ### 第十三轮修复（ARTEX NEXT，2026-12-24）
 
 - S1 危险环境变量名单（LD_*/DYLD_*/PATH/BASH_ENV/ENV/NODE_OPTIONS/PYTHONSTARTUP/RUBYOPT/PERL5OPT/JAVA_TOOL_OPTIONS/GIT_SSH*/LESSOPEN/*PAGER 等，含前缀赋值/export/declare/env/sudo 形态与脚本内容内赋值）按未知代码执行（绑定 HIGH 审批或 Contained）；git -c 危险键（core.sshCommand/core.pager/core.fsmonitor/credential.helper/filter.*/diff.external/protocol.ext.allow 等）/--config-env/ext::/--upload-pack、ssh/scp/sftp/rsync ProxyCommand/LocalCommand/KnownHostsCommand/Match exec（含 -F 配置文件内容，不可读 fail-closed）、nmap --script 本地脚本文件扫内容（脚本内目标并入 Scope，内置脚本名维持原口径）同口径；未知命令取消纯字母/通用子命令/数据配置文件参数免审批（--help 纯信息仍放行）。

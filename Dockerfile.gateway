@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# 四镜像分工（透明代理网关；其余见 deploy/DEPLOY.md「镜像与 Compose 文件」），不是四选一。
 #
 # ARTEX 沙箱全流量透明代理网关镜像（#218 Phase 3）：
 # 仅本轻量容器持有 CAP_NET_ADMIN + network_mode: host，负责接管 artex-sandbox 网桥的
