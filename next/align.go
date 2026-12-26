@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/llmcore"
 )
 
 // 本文件按 V4.0 第五/八/九/十/十一/十八章补齐 Phase 2 基础架构细节。
@@ -45,63 +47,29 @@ type AgentAssignment struct {
 }
 
 // ErrorKind 是统一错误映射（V4.0 8.3/8.8），永久错误不无限重试。
-type ErrorKind string
+// 类型与判定已抽到 llmcore（三栈共用同一分类），此处保留别名与
+// 既有函数名，调用方与已落库的 "error:<kind>" 状态串不变。
+type ErrorKind = llmcore.ErrorKind
 
 const (
-	ErrKindAuth        ErrorKind = "auth"
-	ErrKindRateLimit   ErrorKind = "rate_limit"
-	ErrKindTimeout     ErrorKind = "timeout"
-	ErrKindUnavailable ErrorKind = "unavailable"
-	ErrKindBadResponse ErrorKind = "bad_response"
-	ErrKindModelAbsent ErrorKind = "model_not_found"
-	ErrKindBadRequest  ErrorKind = "bad_request"
-	ErrKindUnknown     ErrorKind = "unknown"
+	ErrKindAuth        = llmcore.ErrKindAuth
+	ErrKindRateLimit   = llmcore.ErrKindRateLimit
+	ErrKindTimeout     = llmcore.ErrKindTimeout
+	ErrKindUnavailable = llmcore.ErrKindUnavailable
+	ErrKindBadResponse = llmcore.ErrKindBadResponse
+	ErrKindModelAbsent = llmcore.ErrKindModelAbsent
+	ErrKindBadRequest  = llmcore.ErrKindBadRequest
+	ErrKindUnknown     = llmcore.ErrKindUnknown
 )
 
 // ClassifyError 按错误文本/状态映射类别，决定重试/切换策略。
-// 第十三轮 M4：永久错误扩围——400/404/405/409/422 等客户端
-// 错误、本地校验/能力未声明/映射无效重试结果不变，不重试
-// （此前归 unknown 被 Retryable 放行，白白退避重试满次数）。
-func ClassifyError(err error) ErrorKind {
-	if err == nil {
-		return ""
-	}
-	s := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(s, "401") || strings.Contains(s, "403") || strings.Contains(s, "unauthorized"):
-		return ErrKindAuth
-	case strings.Contains(s, "429") || strings.Contains(s, "rate limit") ||
-		strings.Contains(s, "rate_limit"):
-		return ErrKindRateLimit
-	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline"):
-		return ErrKindTimeout
-	case strings.Contains(s, "404") && strings.Contains(s, "model"):
-		return ErrKindModelAbsent
-	case strings.Contains(s, "http 400") || strings.Contains(s, "http 404") ||
-		strings.Contains(s, "http 405") || strings.Contains(s, "http 409") ||
-		strings.Contains(s, "http 413") || strings.Contains(s, "http 422") ||
-		strings.Contains(s, "bad request") || strings.Contains(s, "invalid") ||
-		strings.Contains(s, "未声明") || strings.Contains(s, "不支持") ||
-		strings.Contains(s, "拒绝静默") || strings.Contains(s, "无效") ||
-		strings.Contains(s, "必填") || strings.Contains(s, "context length") ||
-		strings.Contains(s, "context_length") || strings.Contains(s, "too long"):
-		return ErrKindBadRequest
-	case strings.Contains(s, "502") || strings.Contains(s, "503") ||
-		strings.Contains(s, "504") || strings.Contains(s, "connection") ||
-		strings.Contains(s, "http 500") || strings.Contains(s, "http 502") ||
-		strings.Contains(s, "http 503"):
-		return ErrKindUnavailable
-	default:
-		return ErrKindUnknown
-	}
-}
+// 判定表见 llmcore.Classify（逐条沿用原实现，含第十三轮 M4
+// 永久错误扩围）。
+func ClassifyError(err error) ErrorKind { return llmcore.Classify(err) }
 
 // Retryable 判断是否值得重试（认证/模型不存在/请求错误为
 // 永久错误，不重试；限流/超时/不可用/未知可重试）。
-func Retryable(k ErrorKind) bool {
-	return k != ErrKindAuth && k != ErrKindModelAbsent &&
-		k != ErrKindBadRequest
-}
+func Retryable(k ErrorKind) bool { return llmcore.Retryable(k) }
 
 // ConnectionTestResult 是 Provider 连接测试结果（V4.0 8.10），失败显示实际原因不伪造成功。
 type ConnectionTestResult struct {

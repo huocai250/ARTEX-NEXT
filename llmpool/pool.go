@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"iter"
 	"log"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/llmcore"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -207,57 +206,22 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 	return out
 }
 
-// statusRe pulls the HTTP status out of the SDK's error text, which is formatted
-// as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
-// typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
-
 // statusOf returns the HTTP status carried by err, or 0 if it isn't one.
-func statusOf(err error) int {
-	m := statusRe.FindStringSubmatch(err.Error())
-	if m == nil {
-		return 0
-	}
-	code, _ := strconv.Atoi(m[1])
-	return code
-}
+// 提取与下面的故障转移/硬失败判定表已抽到 llmcore（三栈共用同一
+// 错误分类层），此处保留既有函数名与判定语义。
+func statusOf(err error) int { return llmcore.StatusCode(err) }
 
 // shouldFailover reports whether err justifies trying the next profile.
-//
-// Never fails over on context cancellation — that's the user stopping a task or a
-// task-level timeout, and burning a backup key on it would both waste credit and
-// pollute the run's termination diagnosis. Never on 400 either: a malformed or
-// over-long request fails identically everywhere.
+// 判定表见 llmcore.ShouldFailover：上下文取消与 400 永不故障转移，
+// 无状态码的传输失败与 401/402/403/404/408/429/5xx 转移。
 func shouldFailover(ctx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	switch code := statusOf(err); {
-	case code == 0:
-		return true // no status → transport-level failure (reset / DNS / timeout)
-	case code == 400:
-		return false // bad or over-long request: identical everywhere
-	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
-		return true
-	case code >= 500:
-		return true
-	}
-	return false
+	return llmcore.ShouldFailover(ctx, err)
 }
 
 // isHardFailure reports whether the failure is deterministic (the profile will
 // keep failing until a human fixes it) rather than transient. Hard failures open
-// the breaker on the first occurrence.
-func isHardFailure(err error) bool {
-	switch statusOf(err) {
-	case 401, 402, 403, 404:
-		return true
-	}
-	return false
-}
+// the breaker on the first occurrence. 判定表见 llmcore.IsHardFailure。
+func isHardFailure(err error) bool { return llmcore.IsHardFailure(err) }
 
 // trimErr shortens an error for logs/UI — provider bodies can be long.
 func trimErr(err error) string {

@@ -83,22 +83,9 @@ func RequiredCapabilities(req Request) []string {
 }
 
 // Cost 计算一次用量的成本（缓存读写分开计价，缓存价为 0 时按输入价）。
+// 计价三桶拆分（子集超总量/负数时的钳制）见 llmcore.Usage.Buckets。
 func (m ModelInfo) Cost(u Usage) float64 {
-	cached := u.CachedTokens
-	if cached > u.InputTokens {
-		cached = u.InputTokens
-	}
-	if cached < 0 {
-		cached = 0
-	}
-	write := u.CacheWriteTokens
-	if write > u.InputTokens-cached {
-		write = u.InputTokens - cached
-	}
-	if write < 0 {
-		write = 0
-	}
-	plain := u.InputTokens - cached - write
+	plain, cached, write := u.Core().Buckets()
 	cacheRead := m.CacheReadPricePerM
 	if cacheRead == 0 {
 		cacheRead = m.InputPricePerM

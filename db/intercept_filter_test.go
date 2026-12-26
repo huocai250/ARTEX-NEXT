@@ -150,6 +150,13 @@ func TestInterceptApprovalFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The search row is created after the fixture-wide created_at rewrite
+	// above, so move it onto the same 2099-01-01 date the date-range
+	// assertion below filters on (midday UTC stays inside that calendar
+	// day in both UTC and Asia/Shanghai session timezones).
+	if _, err := d.Exec(`UPDATE intercept_pending SET created_at='2099-01-01 12:00+00' WHERE id=$1`, searchID); err != nil {
+		t.Fatal(err)
+	}
 	res, err = d.ListTaskInterceptsPage(scope, 1, 20, InterceptApprovalFilter{Search: "example.test"})
 	if err != nil || res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != searchID {
 		t.Fatalf("snapshot search total=%d rows=%d err=%v", res.Total, len(res.Items), err)

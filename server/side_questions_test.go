@@ -417,8 +417,30 @@ func TestSideTaskContextModelUnavailableIsDistinct(t *testing.T) {
 	t.Cleanup(func() { _ = f.m.pg.DeleteTask(id) })
 	var profileID int64
 	var originalAPIKey string
-	if err := f.m.pg.QueryRow(`SELECT id, COALESCE(api_key, '') FROM llm_profiles WHERE is_default=true ORDER BY id LIMIT 1`).Scan(&profileID, &originalAPIKey); err != nil {
-		t.Fatal(err)
+	err = f.m.pg.QueryRow(`SELECT id, COALESCE(api_key, '') FROM llm_profiles WHERE is_default=true ORDER BY id LIMIT 1`).Scan(&profileID, &originalAPIKey)
+	if err != nil {
+		// Fresh CI database: no default profile exists yet (earlier suites
+		// used to leak one). Create and activate a fixture profile so the
+		// blank-the-key scenario below has something to blank, and remove
+		// it afterwards instead of leaving ambient state behind.
+		profileID, err = f.m.pg.SaveProfile(&db.LLMProfile{
+			Name: "side-model-unavailable-fixture", Format: "openai",
+			BaseURL: "http://fixture.invalid", Model: "fixture", APIKey: "sk-fixture",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.m.pg.SetActiveProfile(profileID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = f.m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, profileID)
+			_ = f.m.pg.DeleteProfile(profileID)
+		})
+		err = f.m.pg.QueryRow(`SELECT COALESCE(api_key, '') FROM llm_profiles WHERE id=$1`, profileID).Scan(&originalAPIKey)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
 		_, _ = f.m.pg.Exec(`UPDATE llm_profiles SET api_key=$1 WHERE id=$2`, originalAPIKey, profileID)

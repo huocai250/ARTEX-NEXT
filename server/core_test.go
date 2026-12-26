@@ -23,6 +23,13 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	defer m.Close()
+	// Goal seeding happens in the bootstrap admission; pin the global
+	// concurrency cap off so ambient settings/queued tasks from other
+	// suites cannot park this task before it seeds.
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
 	h := s.Handler()
@@ -72,9 +79,12 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 		t.Fatalf("bad task payload: %v", out)
 	}
 
-	// the exploration owns goal node(s) — goal seeding is async, poll briefly
+	// The exploration owns goal node(s) — goal seeding is async and, when an
+	// LLM profile is configured, waits on a real decomposition call (with
+	// retries) before falling back to the raw goal. Poll generously; the
+	// common no-profile path seeds immediately.
 	var goals []*db.Node
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 300; i++ {
 		goals, err = m.pg.Exploration(expID).ListByKind("goal", 10)
 		if err != nil || len(goals) > 0 {
 			break

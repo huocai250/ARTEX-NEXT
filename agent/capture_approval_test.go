@@ -113,8 +113,18 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 			}
 			a := detail.Audit
 			initialAction := tc.action
+			wantStatus := tc.status
+			wantSource := "model"
+			if tc.manual {
+				// 人工裁决的行 DecisionSource 记 manual（模型只给出初始 ask）。
+				wantSource = "manual"
+			}
 			if tc.action == "invalid" {
-				initialAction = "allow"
+				// 模型输出无法解析时按失败策略转人工 ask（不再直接 allow）；
+				// 本用例无人裁决，1s 超时后按 AskTimeoutAction=allow 执行，
+				// 故最终状态是 timeout、初始动作是 ask、审计保留回放上下文。
+				initialAction = "ask"
+				wantStatus = "timeout"
 			}
 			wantUserMessage := "record this review"
 			if initialAction == "allow" {
@@ -122,7 +132,7 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 				// intentionally omit the bulky replay context from the audit row.
 				wantUserMessage = ""
 			}
-			if detail.Status != tc.status || detail.DecisionSource != "model" || a == nil || a.ExecutionStatus != tc.execution || a.ToolUseID != "probe-call" || a.UserMessage != wantUserMessage || a.InitialAction != initialAction || a.ModelFallback != (tc.action == "invalid") || a.ProfileID != 7 {
+			if detail.Status != wantStatus || detail.DecisionSource != wantSource || a == nil || a.ExecutionStatus != tc.execution || a.ToolUseID != "probe-call" || a.UserMessage != wantUserMessage || a.InitialAction != initialAction || a.ModelFallback != (tc.action == "invalid") || a.ProfileID != 7 {
 				t.Fatalf("unexpected review: row=%+v audit=%+v", detail.InterceptApprovalRow, a)
 			}
 			if initialAction == "allow" && (len(a.Context) != 0 || a.UserTruncated || a.ContextTruncated) {

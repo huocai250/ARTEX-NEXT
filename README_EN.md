@@ -124,7 +124,16 @@ docker compose up -d --build
 docker compose ps        # wait until the services are healthy
 ```
 
-All images are built locally from this repository's code (the main service embeds the frontend); no upstream images are pulled — only the third-party base image `postgres` is pulled. Open `http://127.0.0.1:8787` in your browser.
+All images are built locally from this repository's code (the main service embeds the frontend); no upstream images are pulled — only the third-party base image `postgres` is pulled. Open `http://127.0.0.1:8787` in your browser (change the host port with `ARTEX_PORT` in `.env`; default 8787).
+
+There is a single deployment entry point (see [`deploy/DEPLOY.md`](deploy/DEPLOY.md) for details): install with `install.sh` in the repository root (on Windows, `deploy\install.ps1`); a manual Docker setup is equivalent to choosing Docker in the installer. `docker-compose.yml` is the only base Compose file; `docker-compose.dev.yml` / `docker-compose.prod.yml` are just development/production overlays (they must be combined with the base file via `-f` and cannot be brought up on their own; prod binds only to loopback by default, `ARTEX_BIND=127.0.0.1`, and respects `ARTEX_PORT`). The four Dockerfiles divide the work between the main service / Worker / gateway / sandbox — they are not four alternatives to choose from. `deploy/install.sh` is a legacy compatibility entry point (equivalent to the native `deploy/artex-next.sh install`), `build.sh` only builds, and `update.sh` only upgrades — don't confuse them with the install entry point.
+
+```bash
+# Production overlay (loopback binding + log rotation; requires Compose ≥ 2.24)
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Development overlay (exposes the PostgreSQL port, frontend hot-reload profile)
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
 
 ### Linux / Kali Local Install
 
@@ -362,12 +371,16 @@ See `.env.example` for the full template. Common settings:
 
 | Variable | Description |
 |---|---|
-| `ARTEX_PORT` | Access port, default 8787 |
+| `ARTEX_PORT` | Access port, default 8787 (respected by both the base Compose file and the prod overlay) |
+| `ARTEX_BIND` | Prod overlay only: bind address for the management port, default `127.0.0.1` (put a reverse proxy in front); set to `0.0.0.0` to expose it directly |
+| `ARTEX_MEMORY_LIMIT` | Memory limit for the main service container, default `4g` (lower it on small-memory machines) |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB/SSLMODE` | Database connection (written automatically by the install script; when changing the password, keep this consistent with `config.json`) |
 | `DEEPSEEK_API_KEY`, etc. | Optional. Keys entered in the UI take precedence; environment variables only serve as the source for default configurations, and placeholders count as unconfigured |
 | `ARTEX_NEXT_TOOL_EXEC` | Real tool execution `on` (default) / `off` |
 | `ARTEX_NEXT_TOOL_<TOOL>_PATH` | External tool binary path; see the Tool System section |
 | `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | Optional global scope information. Task targets are derived automatically, so this is generally unnecessary; it does not block execution |
+
+Under Docker, Compose passes all variables from `.env` through to the main service, and the NEXT variables also go to the Worker — including all 10 `ARTEX_NEXT_TOOL_*_PATH` tool paths. After changing `.env`, recreate the containers for the changes to take effect: `docker compose up -d` (add the same `-f` overlay files if you use one).
 
 > `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation.
 

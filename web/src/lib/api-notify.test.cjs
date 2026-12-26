@@ -11,6 +11,7 @@ require("ts-node").register({
   compilerOptions: { target: "ES2022", module: "CommonJS", moduleResolution: "Node" },
 });
 const { mockHandle } = require("./mock/handler.ts");
+const { mockTaskFileURL } = require("./mock/task-files.ts");
 const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "api.ts"), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
@@ -25,6 +26,7 @@ function client(mock, payload) {
     require: (id) => {
       if (id === "@/lib/mock/enabled") return { MOCK: mock };
       if (id === "@/lib/mock/handler") return { mockHandle };
+      if (id === "@/lib/mock/task-files") return { mockTaskFileURL };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => {

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/Autumn-27/artex/llmcore"
 )
 
 // Role 是消息角色。
@@ -31,9 +33,12 @@ type Message struct {
 }
 
 // Usage 是一次调用的 token 用量（V4.0 9.2）。
-// 口径统一：InputTokens 为输入总量，CachedTokens（缓存读取）与
+// 口径与 llmcore.Usage 一致（三栈统一）：InputTokens 为输入总量，
+// CachedTokens（缓存读取，即 llmcore 的 CacheReadTokens）与
 // CacheWriteTokens（缓存写入）是其中子集。Anthropic 原始 usage 把三者
-// 分开报，翻译层已合并，避免成本计算时各协议口径不一致。
+// 分开报，翻译层经 llmcore 构造合并，避免成本计算时各协议口径不一致。
+// 本类型保留既有 JSON 字段名（cached_tokens），与 llmcore 互转见
+// Core / UsageFromCore。
 type Usage struct {
 	InputTokens      int `json:"input_tokens"`
 	OutputTokens     int `json:"output_tokens"`
@@ -41,7 +46,28 @@ type Usage struct {
 	CacheWriteTokens int `json:"cache_write_tokens"`
 }
 
-func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
+func (u Usage) Total() int { return u.Core().Total() }
+
+// Core 转为三栈统一口径的 llmcore.Usage（CachedTokens 即缓存读取）。
+func (u Usage) Core() llmcore.Usage {
+	return llmcore.NewUsage(u.InputTokens, u.OutputTokens, u.CachedTokens, u.CacheWriteTokens)
+}
+
+// UsageFromCore 把 llmcore 统一口径用量转回本栈类型。
+func UsageFromCore(u llmcore.Usage) Usage {
+	return Usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CachedTokens:     u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+	}
+}
+
+// Add 把另一次用量累加进 u（多轮工具调用循环记账）。
+func (u *Usage) Add(o Usage) {
+	c := u.Core().Plus(o.Core())
+	*u = UsageFromCore(c)
+}
 
 // Request 是一次补全请求。Model 为注册表中的模型 ID。
 type Request struct {

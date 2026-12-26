@@ -1,35 +1,22 @@
 package evidence
 
 import (
-	"context"
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/pgtest"
 )
 
-// Initialize an explicitly configured fresh database before taking the same
-// suite lock as db, agent and server. Hold it on one pinned connection.
+// TestMain holds the cross-package PostgreSQL suite lock (see
+// internal/pgtest) before any test opens the DB: db.Open re-applies
+// schema DDL, which deadlocks against other suites' writes when it
+// runs unlocked, so the lock must come first (pgtest also creates
+// the database on a fresh server so the lock connection can ping).
 func TestMain(m *testing.M) {
-	if os.Getenv("ARTEX_PG_DSN") == "" {
-		os.Exit(m.Run())
+	if dsn := os.Getenv("ARTEX_PG_DSN"); dsn != "" {
+		if release, ok := pgtest.LockSuite(dsn); ok {
+			defer release()
+		}
 	}
-	os.Exit(runEvidenceSuite(m))
-}
-func runEvidenceSuite(m *testing.M) int {
-	pg, err := db.Open(os.Getenv("ARTEX_PG_DSN"))
-	if err != nil {
-		panic(err)
-	}
-	defer pg.Close()
-	conn, err := pg.Conn(context.Background())
-	if err != nil {
-		panic(err)
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(context.Background(), `SELECT pg_advisory_lock(7337741002)`); err != nil {
-		panic(err)
-	}
-	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(7337741002)`)
-	return m.Run()
+	os.Exit(m.Run())
 }

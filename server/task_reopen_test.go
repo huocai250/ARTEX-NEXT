@@ -297,6 +297,13 @@ func TestHTTPResumeTaskEndpoint(t *testing.T) {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
 	defer m.Close()
+	// Resume admission queues when the global concurrency cap is on and
+	// other suites left queued/running tasks behind; this test asserts
+	// the immediate-running path, so pin the cap off (and restore it).
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -382,6 +389,13 @@ func TestAutoAndMainAgentToolResolutionIncludesReopenTools(t *testing.T) {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
 	defer m.Close()
+	// Resume admission queues when the global concurrency cap is on and
+	// other suites left queued/running tasks behind; this test asserts
+	// the immediate-running path, so pin the cap off (and restore it).
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

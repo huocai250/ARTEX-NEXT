@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/llmcore"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -756,11 +757,16 @@ type geminiUsage struct {
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
 }
 
+// norm 按 llmcore 统一口径合并 Gemini usageMetadata（思考 token
+// 计入输出、缓存为输入子集），再转 norma 的 llm.Usage（字段同名同义）。
 func (u geminiUsage) norm() llm.Usage {
+	c := llmcore.FromGemini(u.PromptTokenCount, u.CandidatesTokenCount,
+		u.ThoughtsTokenCount, u.CachedContentTokenCount)
 	return llm.Usage{
-		InputTokens:     u.PromptTokenCount,
-		OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
-		CacheReadTokens: u.CachedContentTokenCount,
+		InputTokens:      c.InputTokens,
+		OutputTokens:     c.OutputTokens,
+		CacheReadTokens:  c.CacheReadTokens,
+		CacheWriteTokens: c.CacheWriteTokens,
 	}
 }
 
@@ -847,17 +853,10 @@ func geminiEmptyRetries(n int) int {
 	return n
 }
 
+// isGeminiRetryableStatus 沿用 llmcore 的建连重试状态集
+// （408/429/500/502/503/504）。
 func isGeminiRetryableStatus(code int) bool {
-	switch code {
-	case http.StatusRequestTimeout, // 408
-		http.StatusTooManyRequests,     // 429
-		http.StatusInternalServerError, // 500
-		http.StatusBadGateway,          // 502
-		http.StatusServiceUnavailable,  // 503
-		http.StatusGatewayTimeout:      // 504
-		return true
-	}
-	return false
+	return llmcore.RetryableHTTPStatus(code)
 }
 
 func geminiRetryDelay(attempt int, fixed time.Duration) time.Duration {

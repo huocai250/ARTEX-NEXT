@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/Autumn-27/artex/llmcore"
 )
 
 // LLMTool 是提供给模型调用的工具声明。Parameters 为 JSON Schema 原文，
@@ -589,13 +591,10 @@ func parseCompleteResponse(kind string, data []byte, out *Response) error {
 			}
 		}
 		out.Text = sb.String()
-		// Anthropic 三桶分开报，合并为统一口径：Input 为总量，缓存读/写为子集。
-		out.Usage = Usage{
-			InputTokens:      r.Usage.InputTokens + r.Usage.CacheReadInputTokens + r.Usage.CacheCreationInputTokens,
-			OutputTokens:     r.Usage.OutputTokens,
-			CachedTokens:     r.Usage.CacheReadInputTokens,
-			CacheWriteTokens: r.Usage.CacheCreationInputTokens,
-		}
+		// Anthropic 三桶分开报，经 llmcore 合并为统一口径。
+		out.Usage = UsageFromCore(llmcore.FromAnthropic(
+			r.Usage.InputTokens, r.Usage.OutputTokens,
+			r.Usage.CacheReadInputTokens, r.Usage.CacheCreationInputTokens))
 	default: // openai
 		var r struct {
 			Choices []struct {
@@ -630,9 +629,10 @@ func parseCompleteResponse(kind string, data []byte, out *Response) error {
 				})
 			}
 		}
-		out.Usage = Usage{InputTokens: r.Usage.PromptTokens, OutputTokens: r.Usage.CompletionTokens,
-			CachedTokens:     r.Usage.PromptTokensDetails.CachedTokens,
-			CacheWriteTokens: r.Usage.PromptTokensDetails.CacheWriteTokens}
+		out.Usage = UsageFromCore(llmcore.FromOpenAIChat(
+			r.Usage.PromptTokens, r.Usage.CompletionTokens,
+			r.Usage.PromptTokensDetails.CachedTokens,
+			r.Usage.PromptTokensDetails.CacheWriteTokens))
 	}
 	return nil
 }
@@ -640,12 +640,14 @@ func parseCompleteResponse(kind string, data []byte, out *Response) error {
 type geminiUsage struct {
 	PromptTokenCount        int `json:"promptTokenCount"`
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
 }
 
 func (g geminiUsage) usage() Usage {
-	return Usage{InputTokens: g.PromptTokenCount, OutputTokens: g.CandidatesTokenCount,
-		CachedTokens: g.CachedContentTokenCount}
+	return UsageFromCore(llmcore.FromGemini(
+		g.PromptTokenCount, g.CandidatesTokenCount,
+		g.ThoughtsTokenCount, g.CachedContentTokenCount))
 }
 
 // --- 流式 ---
@@ -797,9 +799,10 @@ func streamOpenAI(ctx context.Context, body io.Reader, onChunk func(StreamChunk)
 			return e
 		}
 		if ev.Usage != nil {
-			u := Usage{InputTokens: ev.Usage.PromptTokens, OutputTokens: ev.Usage.CompletionTokens,
-				CachedTokens:     ev.Usage.PromptTokensDetails.CachedTokens,
-				CacheWriteTokens: ev.Usage.PromptTokensDetails.CacheWriteTokens}
+			u := UsageFromCore(llmcore.FromOpenAIChat(
+				ev.Usage.PromptTokens, ev.Usage.CompletionTokens,
+				ev.Usage.PromptTokensDetails.CachedTokens,
+				ev.Usage.PromptTokensDetails.CacheWriteTokens))
 			lastUsage = &u
 		}
 		for _, ch := range ev.Choices {
@@ -879,10 +882,13 @@ func streamAnthropic(ctx context.Context, body io.Reader, onChunk func(StreamChu
 		}
 		switch ev.Type {
 		case "message_start":
-			usage.InputTokens = ev.Message.Usage.InputTokens +
-				ev.Message.Usage.CacheReadInputTokens + ev.Message.Usage.CacheCreationInputTokens
-			usage.CachedTokens = ev.Message.Usage.CacheReadInputTokens
-			usage.CacheWriteTokens = ev.Message.Usage.CacheCreationInputTokens
+			// message_start 只报输入三桶，输出在 message_delta 补；
+			// 先经 llmcore 合并输入口径，保留已累积的输出量。
+			merged := UsageFromCore(llmcore.FromAnthropic(
+				ev.Message.Usage.InputTokens, usage.OutputTokens,
+				ev.Message.Usage.CacheReadInputTokens,
+				ev.Message.Usage.CacheCreationInputTokens))
+			usage = merged
 			usageSeen = true
 		case "content_block_start":
 			if ev.ContentBlock.Type == "tool_use" {

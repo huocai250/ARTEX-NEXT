@@ -551,6 +551,13 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 					}
 				}
 			}
+			// scope：任务测试范围（授权边界）逐行给出；kind=company 的行展开该企业的
+			// company_scope（domain/ip/cidr/icp/keyword），否则 planner 只看到一个
+			// company_id、无从知道边界到底含哪些域名/网段。覆盖度关闭时同样保留
+			// （见 coverageDisabled 注释：scope field stays regardless）。
+			if scopeRows := t.taskScopeOverview(); len(scopeRows) > 0 {
+				m["scope"] = scopeRows
+			}
 			if hosts, err := t.as.HostsByTaskWithSources(t.taskID); err == nil {
 				// 只给主机总数，不再把 host 列表平铺进 graph_overview（大范围任务里那是每轮
 				// 都重复携带的大量字符串，对规划决策价值有限）；具体主机按需 list_assets 查。
@@ -562,6 +569,69 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		}
 	}
 	return out
+}
+
+// taskScopeOverview renders the task's task_scope rows for graph_overview.
+// Company rows are expanded into the company's own scope rules (value = the
+// operator-entered raw text, so ICP/keyword spacing and bare IPs read back
+// exactly as configured; normalized columns remain in the DB for matching),
+// with keyword rules also collected separately as company_keywords.
+func (t *ToolSet) taskScopeOverview() []map[string]any {
+	rows, err := t.as.ListTaskScope(t.taskID)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{"kind": r.Kind, "source": r.Source}
+		switch {
+		case r.Kind == "company" && r.CompanyID != nil:
+			m["company_id"] = *r.CompanyID
+			if r.CompanyName != "" {
+				m["company_name"] = r.CompanyName
+			}
+			if t.cs != nil {
+				if rules, err := t.cs.GetScope(*r.CompanyID); err == nil && len(rules) > 0 {
+					expanded := make([]map[string]any, 0, len(rules))
+					keywords := []string{}
+					for _, rule := range rules {
+						value := rule.Raw
+						if value == "" {
+							value = firstNonEmpty(rule.Domain, rule.Net, rule.Value)
+						}
+						expanded = append(expanded, map[string]any{"kind": rule.Kind, "value": value})
+						if rule.Kind == "keyword" {
+							keywords = append(keywords, value)
+						}
+					}
+					m["company_scope"] = expanded
+					if len(keywords) > 0 {
+						m["company_keywords"] = keywords
+					}
+				}
+			}
+		case r.Domain != "":
+			m["value"] = r.Domain
+		case r.Net != "":
+			m["value"] = r.Net
+		case r.Value != "":
+			m["value"] = r.Value
+		}
+		if r.Reason != "" {
+			m["reason"] = r.Reason
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func inheritedMap(m map[string]any, sourceTaskID int64) map[string]any {

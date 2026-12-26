@@ -178,10 +178,7 @@ func RunToolLoop(ctx context.Context, client Client, req Request,
 		if err != nil {
 			return resp, err
 		}
-		total.InputTokens += resp.Usage.InputTokens
-		total.OutputTokens += resp.Usage.OutputTokens
-		total.CachedTokens += resp.Usage.CachedTokens
-		total.CacheWriteTokens += resp.Usage.CacheWriteTokens
+		total.Add(resp.Usage)
 		if len(resp.ToolCalls) == 0 || round >= maxRounds {
 			resp.Usage = total
 			return resp, nil

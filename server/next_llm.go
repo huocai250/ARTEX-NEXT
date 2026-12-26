@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Autumn-27/artex/llmcore"
 	"github.com/Autumn-27/artex/next"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -59,7 +60,17 @@ func (a nextLLMAdapter) Complete(ctx context.Context, req next.Request) (next.Re
 	// 此处不重复记账。
 	return next.Response{
 		Text: msg.Text(), Model: cfg.Model, Provider: "llmpool",
-		Usage:   next.Usage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens},
+		Usage:   nextUsageFromNorma(usage),
 		Latency: time.Since(start),
 	}, nil
+}
+
+// nextUsageFromNorma 把旧栈 norma usage 转为 next 栈用量，经
+// llmcore 统一口径中转：两边 InputTokens 都是含缓存子集的输入
+// 总量，缓存读/写必须一并带过去——此前桥接只带 input/output，
+// 经 llmpool 兜底的调用在 next 记账里丢了缓存子集（成本按全价
+// 普通输入计、缓存命中不可见）。
+func nextUsageFromNorma(u llm.Usage) next.Usage {
+	return next.UsageFromCore(llmcore.NewUsage(
+		u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens))
 }

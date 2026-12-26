@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/llmcore"
 )
 
 // ProviderMappingSpec custom 异构协议声明式映射。字段名支持
@@ -529,10 +531,10 @@ func (a *mappedAdapter) completeOnce(ctx context.Context, req Request) (Response
 		out.Model = mp
 	}
 	out.ToolCalls = toolCallsFromPath(v, a.mapping.ToolCallsPath)
-	out.Usage = Usage{
-		InputTokens:  jsonPathInt(v, a.mapping.InputTokensPath),
-		OutputTokens: jsonPathInt(v, a.mapping.OutputTokensPath),
-	}
+	// 映射路径报的即统一口径的输入总量/输出（无缓存子集声明）。
+	out.Usage = UsageFromCore(llmcore.NewUsage(
+		jsonPathInt(v, a.mapping.InputTokensPath),
+		jsonPathInt(v, a.mapping.OutputTokensPath), 0, 0))
 	return out, nil
 }
 

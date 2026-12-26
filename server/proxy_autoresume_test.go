@@ -103,6 +103,9 @@ func TestProxyAdmissionRechecksReasonAfterSnapshot(t *testing.T) {
 
 func TestProxyQueuedAdmissionDoesNotResumeEngine(t *testing.T) {
 	m := proxyTestManager(t)
+	// Concurrency settings are global DB state: restore them so later
+	// suites don't inherit limit=1 and queue unrelated resumes.
+	defer restoreConcurrencySetting(t, m)()
 	if err := m.SetConcurrency(true, 1); err != nil {
 		t.Fatal(err)
 	}

@@ -102,10 +102,28 @@ func (s *AssetStore) Companies() *CompanyStore { return s.company }
 // withCompanyScopeMutation serializes scope resolution and every asset write
 // that consumes its result in one transaction. Nested asset side effects reuse
 // the same transaction through the scoped store.
+//
+// The whole transaction is retried on deadlock (40P01): a concurrent db.Open
+// re-applies schema.sql DDL (AccessExclusiveLock table by table) while asset
+// writes hold RowExclusive/AccessShare locks in a different order, so either
+// side can be chosen as the deadlock victim. The schema side already retries
+// (applySchemaWithRetry); without the same retry here a routine startup of a
+// second instance/process surfaces as a failed asset insert. fn runs entirely
+// inside the transaction, so replaying it after rollback is safe.
 func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error)) (int64, error) {
 	if s.tx != nil {
 		return fn(s)
 	}
+	for attempt := 0; ; attempt++ {
+		id, err := s.companyScopeMutationOnce(fn)
+		if err == nil || !isPostgresDeadlock(err) || attempt >= len(schemaDeadlockRetryDelays) {
+			return id, err
+		}
+		time.Sleep(schemaDeadlockRetryDelays[attempt])
+	}
+}
+
+func (s *AssetStore) companyScopeMutationOnce(fn func(*AssetStore) (int64, error)) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err

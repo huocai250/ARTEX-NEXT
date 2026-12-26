@@ -39,8 +39,11 @@ func TestWorkerControlRoutes(t *testing.T) {
 	}
 
 	// The former batch route must fall through the mux instead of reaching a task handler.
+	// Unmatched /api/ paths now get the JSON error envelope (code=not_found)
+	// rather than net/http's plain-text 404; what matters is that the generic
+	// not-found handler answered, not a task handler ("task not found").
 	batch := request("/api/tasks/missing/intents/control/batch")
-	if batch.Code != http.StatusNotFound || !strings.Contains(batch.Body.String(), "404 page not found") {
+	if batch.Code != http.StatusNotFound || !strings.Contains(batch.Body.String(), `"code":"not_found"`) || strings.Contains(batch.Body.String(), "task not found") {
 		t.Fatalf("batch control route still registered: status=%d body=%s", batch.Code, batch.Body.String())
 	}
 }
