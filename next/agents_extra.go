@@ -82,7 +82,7 @@ func (a *EvidenceAgent) Assess(ctx context.Context, task *Task, entries []Surfac
 			Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(input),
 		}, "你是证据 Agent，评估可信度与缺口，输出 JSON，禁止编造证据。")
 		resp, err := a.LLM.Complete(ctx, Request{
-			Capability: "json", Model: a.Model, Purpose: string(AgentEvidence), TaskID: task.ID,
+			Capability: "json", MaxTokens: 8192, Model: a.Model, Purpose: string(AgentEvidence), TaskID: task.ID,
 			Messages: []Message{{Role: RoleSystem, Content: system},
 				{Role: RoleUser, Content: string(input)}},
 		})
@@ -212,7 +212,7 @@ func (a *ReviewAgent) Review(ctx context.Context, task *Task, recs []Recommendat
 			Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(input),
 		}, "你是复核 Agent，输出 JSON verdict 与 issues，禁止编造。")
 		resp, err := a.LLM.Complete(ctx, Request{
-			Capability: "json", Model: a.Model, Purpose: string(AgentReview), TaskID: task.ID,
+			Capability: "json", MaxTokens: 8192, Model: a.Model, Purpose: string(AgentReview), TaskID: task.ID,
 			Messages: []Message{{Role: RoleSystem, Content: system},
 				{Role: RoleUser, Content: string(input)}},
 		})
@@ -321,7 +321,7 @@ func (a *ReportAgent) Generate(ctx context.Context, task *Task, shared *SharedCo
 			Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(input),
 		}, "你是报告 Agent，基于证据生成报告 JSON，推测单独标记。")
 		resp, err := a.LLM.Complete(ctx, Request{
-			Capability: "json", Model: a.Model, Purpose: string(AgentReport), TaskID: task.ID,
+			Capability: "json", MaxTokens: 8192, Model: a.Model, Purpose: string(AgentReport), TaskID: task.ID,
 			Messages: []Message{{Role: RoleSystem, Content: system},
 				{Role: RoleUser, Content: string(input)}},
 		})

@@ -570,7 +570,7 @@ func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput)
 			Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(summaryInput),
 		}, "你是授权内网评估分析器，只分析不执行，输出 JSON 摘要，禁止编造。")
 		resp, err := in.LLM.Complete(ctx, Request{
-			Capability: "json", Model: in.Model, Purpose: string(AgentIntranet), TaskID: task.ID,
+			Capability: "json", MaxTokens: 8192, Model: in.Model, Purpose: string(AgentIntranet), TaskID: task.ID,
 			Messages: []Message{
 				{Role: RoleSystem, Content: system},
 				{Role: RoleUser, Content: string(summaryInput)},

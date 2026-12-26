@@ -22,3 +22,5 @@ dependencies 只能引用本批计划的 task_id 或输入证据 id，不得自�
 
 输入（攻击面条目/findings/历史）：
 {{.Input}}
+
+只输出 JSON 本体，不要前言、解释或代码围栏。

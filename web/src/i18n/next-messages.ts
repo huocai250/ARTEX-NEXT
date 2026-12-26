@@ -198,8 +198,8 @@ export const nextMessages = {
   "next.advisor.order": ["执行顺序 {{index}}", "Order {{index}}"],
   "next.advisor.meta": ["优先级 {{priority}} · 证据 {{evidence}}", "Priority {{priority}} · evidence {{evidence}}"],
   "next.advisor.rule": [
-    "门控：只建议不执行；HIGH+ 强制待审批；CRITICAL 默认关闭；无据/越界/未注册工具的建议被拒绝。当前目标、任务依赖、任务状态：后端建议记录暂无对应字段，任务状态在任务详情页按 ID 查询。",
-    "Gating: advises only; HIGH+ always needs approval; CRITICAL off by default; evidence-less/out-of-scope/unregistered-tool advice is rejected. Current goal, dependencies and task state have no fields on advice records yet; query task state by ID on the task page.",
+    "参谋只建议不执行；风险等级如实标注，计划由流水线直接执行；无据/未注册工具的建议被拒绝。当前目标、任务依赖、任务状态：后端建议记录暂无对应字段，任务状态在任务详情页按 ID 查询。",
+    "Advisor only, no execution; risk levels are labeled and plans run directly in the pipeline; evidence-less/unregistered-tool advice is rejected. Current goal, dependencies and task state have no fields on advice records yet; query task state by ID on the task page.",
   ],
   // 续跳
   "next.followup.title": ["AI 自动续跳", "AI Follow-up"],
@@ -294,8 +294,8 @@ export const nextMessages = {
   // 工具
   "next.tools.title": ["工具系统", "Tool System"],
   "next.tools.desc": [
-    "工具定义、健康状态与执行审计；CRITICAL 默认关，HIGH+ 审批，参数防注入",
-    "Tool definitions, health and execution audit; CRITICAL off by default, HIGH+ approval, injection-safe arguments",
+    "工具定义、健康状态与执行审计；风险等级标注，参数防注入",
+    "Tool definitions, health and execution audit; risk labeling, injection-safe arguments",
   ],
   "next.tools.empty": ["后端工具注册表为空。", "Backend tool registry is empty."],
   "next.tools.installed": ["已安装", "Installed"],

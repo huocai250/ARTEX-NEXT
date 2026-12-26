@@ -17,3 +17,5 @@ evidence_ref（必须等于输入资产的 id 或 evidence）, rationale, priori
 
 输入资产：
 {{.Input}}
+
+只输出 JSON 本体，不要前言、解释或代码围栏。

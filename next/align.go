@@ -181,20 +181,9 @@ func (c ContextLayers) ConfirmedFacts() []Fact {
 
 // ValidateJSONOutput 校验结构化输出并尝试 JSON 修复（去代码围栏/截取首个对象）。
 func ValidateJSONOutput(s string) (map[string]any, error) {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "```json")
-	s = strings.TrimPrefix(s, "```")
-	s = strings.TrimSuffix(s, "```")
-	s = strings.TrimSpace(s)
 	var out map[string]any
-	if err := json.Unmarshal([]byte(s), &out); err == nil {
+	if err := json.Unmarshal([]byte(extractJSONText(s)), &out); err == nil {
 		return out, nil
-	}
-	i, j := strings.Index(s, "{"), strings.LastIndex(s, "}")
-	if i >= 0 && j > i {
-		if err := json.Unmarshal([]byte(s[i:j+1]), &out); err == nil {
-			return out, nil
-		}
 	}
 	return nil, errors.New("next: 输出不是合法 JSON 对象")
 }

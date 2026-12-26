@@ -20,10 +20,11 @@ type StrategyInput struct {
 
 // StrategyResult 编排结果：计划链 + 波次（依赖层级）。
 type StrategyResult struct {
-	Plans    []PlanTask `json:"plans"`
-	Waves    [][]string `json:"waves"` // 每波可并行执行的 plan task_id
-	Degraded bool       `json:"degraded"`
-	Rejected []string   `json:"rejected,omitempty"`
+	Plans          []PlanTask `json:"plans"`
+	Waves          [][]string `json:"waves"` // 每波可并行执行的 plan task_id
+	Degraded       bool       `json:"degraded"`
+	DegradedReason string     `json:"degraded_reason,omitempty"`
+	Rejected       []string   `json:"rejected,omitempty"`
 }
 
 // StrategyAgent 独立策略编排 Agent。
@@ -87,6 +88,10 @@ func (a *StrategyAgent) Plan(ctx context.Context, task *Task, in StrategyInput) 
 	plans, err := a.llmPlan(ctx, task, in)
 	if err != nil {
 		res.Degraded = true
+		res.DegradedReason = Redact(err.Error())
+		if a.Logger != nil {
+			a.Logger.WithCategory(LogAgent).Warn(ctx, "strategy LLM degraded", "task", task.ID, "error", res.DegradedReason)
+		}
 		plans = a.rulePlan(task, in)
 	}
 	maxPlans := a.MaxPlans
@@ -205,7 +210,7 @@ func (a *StrategyAgent) llmPlan(ctx context.Context, task *Task, in StrategyInpu
 	}
 	ctxJSON, _ := json.Marshal(in)
 	req := Request{
-		Capability: "json", Model: a.Model, Purpose: string(AgentStrategy), TaskID: task.ID,
+		Capability: "json", Model: a.Model, MaxTokens: 8192, Purpose: string(AgentStrategy), TaskID: task.ID,
 		Messages: []Message{
 			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{
 				Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope),
@@ -237,8 +242,7 @@ func (a *StrategyAgent) llmPlan(ctx context.Context, task *Task, in StrategyInpu
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(
-		strings.TrimSpace(resp.Text), "```json"), "```"))
+	text := extractJSONText(resp.Text)
 	var wrap struct {
 		Plans []PlanTask `json:"plans"`
 	}

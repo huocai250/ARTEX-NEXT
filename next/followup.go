@@ -92,12 +92,13 @@ type Followup struct {
 
 // FollowupResult 一轮续跳结果。
 type FollowupResult struct {
-	Tasks      []FollowupTask `json:"tasks"`
-	Degraded   bool           `json:"degraded"`
-	Rejected   []string       `json:"rejected,omitempty"`
-	Depth      int            `json:"depth"`
-	StopReason string         `json:"stop_reason,omitempty"`
-	Truncated  int            `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxPerRun 被截断的续跳任务数
+	Tasks          []FollowupTask `json:"tasks"`
+	Degraded       bool           `json:"degraded"`
+	DegradedReason string         `json:"degraded_reason,omitempty"`
+	Rejected       []string       `json:"rejected,omitempty"`
+	Depth          int            `json:"depth"`
+	StopReason     string         `json:"stop_reason,omitempty"`
+	Truncated      int            `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxPerRun 被截断的续跳任务数
 }
 
 // Fingerprint 续跳去重指纹：归一化目标+动作+工具+证据集。
@@ -201,6 +202,10 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 	cands, err := f.llmFollowup(ctx, task, in)
 	if err != nil {
 		res.Degraded = true
+		res.DegradedReason = Redact(err.Error())
+		if f.Logger != nil {
+			f.Logger.WithCategory(LogAgent).Warn(ctx, "followup LLM degraded", "task", task.ID, "error", res.DegradedReason)
+		}
 		cands = f.ruleFollowup(task, in)
 	}
 	toolRisk := map[string]RiskLevel{}
@@ -337,19 +342,16 @@ func (f *Followup) llmFollowup(ctx context.Context, task *Task, in FollowupInput
 	}
 	ctxJSON, _ := json.Marshal(in)
 	resp, err := f.LLM.Complete(ctx, Request{
-		Capability: "json", Model: f.Model, Purpose: string(AgentFollowup), TaskID: task.ID,
+		Capability: "json", Model: f.Model, MaxTokens: 8192, Purpose: string(AgentFollowup), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动续跳。根据结果生成待审批后续任务，输出 JSON 对象 tasks，锚定输入证据，禁止编造。")},
+			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动续跳。根据结果生成后续任务，输出 JSON 对象 tasks，锚定输入证据，禁止编造。")},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(resp.Text)
-	text = strings.TrimPrefix(text, "```json")
-	text = strings.TrimSuffix(strings.TrimSpace(text), "```")
-	text = strings.TrimSpace(text)
+	text := extractJSONText(resp.Text)
 	var wrap struct {
 		Tasks []FollowupTask `json:"tasks"`
 	}
@@ -371,7 +373,7 @@ func (f *Followup) ruleFollowup(task *Task, in FollowupInput) []FollowupTask {
 			break
 		}
 		out = append(out, FollowupTask{
-			Reason:       "LLM 不可用，规则降级：finding 需受控复核影响面，待审批后执行",
+			Reason:       "LLM 不可用，规则降级：finding 需复核影响面后执行",
 			EvidenceRefs: []string{fd.ID}, Confidence: ConfInsufficient,
 			Plan: PlanTask{
 				Action: fmt.Sprintf("复核 finding 影响面：%s", fd.Title), Target: fd.Target,
@@ -389,7 +391,7 @@ func (f *Followup) ruleFollowup(task *Task, in FollowupInput) []FollowupTask {
 		p := *a.Plan
 		p.TaskID = ""
 		out = append(out, FollowupTask{
-			Reason:       "LLM 不可用，规则降级：承接参谋计划生成待审批任务",
+			Reason:       "LLM 不可用，规则降级：承接参谋计划生成后续任务",
 			EvidenceRefs: []string{a.ID}, Confidence: ConfInsufficient, Plan: p,
 		})
 	}

@@ -128,11 +128,12 @@ func (a *AttackSurface) IsEnabled() bool { return !a.disabled.Load() }
 
 // Result 是一轮分析结果。
 type Result struct {
-	Entries   []SurfaceEntry `json:"entries"`
-	Degraded  bool           `json:"degraded"`           // LLM 不可用，规则降级
-	Rejected  []string       `json:"rejected,omitempty"` // 被拒条目原因（证据缺失等）
-	AssetUsed int            `json:"asset_used"`
-	Truncated int            `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxAssets 被截断的资产数（0=未截断）
+	Entries        []SurfaceEntry `json:"entries"`
+	Degraded       bool           `json:"degraded"`                  // LLM 不可用，规则降级
+	DegradedReason string         `json:"degraded_reason,omitempty"` // 降级原因（脱敏），不再静默
+	Rejected       []string       `json:"rejected,omitempty"`        // 被拒条目原因（证据缺失等）
+	AssetUsed      int            `json:"asset_used"`
+	Truncated      int            `json:"truncated,omitempty"` // 第八轮截断回告：超 MaxAssets 被截断的资产数（0=未截断）
 }
 
 // Analyze 执行完整链：范围校验→去重→探测(可选)→上下文→LLM→证据校验→排序→回写。
@@ -201,6 +202,10 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 	entries, err := a.llmAnalyze(ctx, task, uniq)
 	if err != nil {
 		res.Degraded = true
+		res.DegradedReason = Redact(err.Error())
+		if a.Logger != nil {
+			a.Logger.WithCategory(LogAgent).Warn(ctx, "attack-surface LLM degraded", "task", task.ID, "error", res.DegradedReason)
+		}
 		entries = ruleAnalyze(uniq)
 	}
 	// 6. 回填资产目标（不做证据门控）。
@@ -252,7 +257,7 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 		Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(ctxJSON),
 	}, "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。")
 	resp, err := a.LLM.Complete(ctx, Request{
-		Capability: "json", Model: a.Model,
+		Capability: "json", Model: a.Model, MaxTokens: 8192,
 		Purpose: string(AgentAttackSurface),
 		TaskID:  task.ID,
 		Messages: []Message{
@@ -263,11 +268,8 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(resp.Text)
-	text = strings.TrimPrefix(text, "```json")
-	text = strings.TrimSuffix(strings.TrimSpace(text), "```")
 	var entries []SurfaceEntry
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &entries); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONText(resp.Text)), &entries); err != nil {
 		return nil, fmt.Errorf("next: LLM 输出非结构化 JSON: %w", err)
 	}
 	return entries, nil

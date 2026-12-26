@@ -127,6 +127,7 @@ func (a *Advisor) IsEnabled() bool { return !a.disabled.Load() }
 type AdviceResult struct {
 	Recommendations []Recommendation `json:"recommendations"`
 	Degraded        bool             `json:"degraded"`
+	DegradedReason  string           `json:"degraded_reason,omitempty"`
 	Rejected        []string         `json:"rejected,omitempty"`
 	EntryUsed       int              `json:"entry_used"`
 	FindingUsed     int              `json:"finding_used"`
@@ -155,6 +156,10 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 	recs, err := a.llmAdvise(ctx, task, in)
 	if err != nil {
 		res.Degraded = true
+		res.DegradedReason = Redact(err.Error())
+		if a.Logger != nil {
+			a.Logger.WithCategory(LogAgent).Warn(ctx, "advisor LLM degraded", "task", task.ID, "error", res.DegradedReason)
+		}
 		recs = a.ruleAdvise(task, in)
 	}
 	toolRisk := map[string]RiskLevel{}
@@ -367,19 +372,16 @@ func (a *Advisor) llmAdvise(ctx context.Context, task *Task, in AdvisorInput) ([
 	}
 	ctxJSON, _ := json.Marshal(in)
 	resp, err := a.LLM.Complete(ctx, Request{
-		Capability: "json", Model: a.Model, Purpose: string(AgentAdvisor), TaskID: task.ID,
+		Capability: "json", Model: a.Model, MaxTokens: 8192, Purpose: string(AgentAdvisor), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动参谋，只建议不执行。输出 JSON 对象 recommendations，每条锚定输入证据，HIGH/CRITICAL 必须待审批，禁止编造。")},
+			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是授权安全评估的自动参谋，只建议不执行。输出 JSON 对象 recommendations，每条锚定输入证据，风险等级如实标注，禁止编造。")},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(resp.Text)
-	text = strings.TrimPrefix(text, "```json")
-	text = strings.TrimSuffix(strings.TrimSpace(text), "```")
-	text = strings.TrimSpace(text)
+	text := extractJSONText(resp.Text)
 	var wrap struct {
 		Recommendations []Recommendation `json:"recommendations"`
 	}
