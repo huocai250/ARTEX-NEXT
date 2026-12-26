@@ -1,0 +1,55 @@
+# ARTEX-NEXT CI（作者：火柴(huocai250)，AGPL-3.0）
+# push / PR 时跑后端 go vet + go test、前端 tsc + 测试，如实汇报结果。
+# 注意：前端 test:i18n 当前有 9 个既有失败（49 个测试中 40 过 / 9 败，
+# 本地基线实测），CI 里照实运行、不跳过、不设 continue-on-error，
+# 因此 frontend job 在这 9 个失败修好之前会是红的——这是预期状态，
+# 不是 CI 配置问题。修好后该 job 自动变绿，无需改本文件。
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (go vet + go test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+  frontend:
+    name: Frontend (tsc + tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check (tsc)
+        run: npx tsc --noEmit
+      - name: Frontend tests
+        run: npm run test:i18n
