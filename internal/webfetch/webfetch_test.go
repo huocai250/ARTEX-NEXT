@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/internal/toolguard"
 	actool "github.com/Autumn-27/norma/tool"
@@ -222,4 +223,125 @@ func TestWebFetchLegacyGate(t *testing.T) {
 func resultText(r actool.Result) string {
 	raw, _ := json.Marshal(r)
 	return string(raw)
+}
+
+// 第一批修复：配置错误不静默——坏代理不静默直连、坏 CA 可见，且不发出请求。
+func TestConfigErrorsAreVisibleAndBlockFetch(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, "should-not-be-fetched")
+	}))
+	defer target.Close()
+	badCA := filepath.Join(t.TempDir(), "bad.pem")
+	if err := os.WriteFile(badCA, []byte("not a pem"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		cfg  actool.WebFetchConfig
+		want string
+	}{
+		{"proxy unparseable", actool.WebFetchConfig{Proxy: "http://[::1"}, "代理"},
+		{"proxy no scheme", actool.WebFetchConfig{Proxy: "127.0.0.1:8080"}, "代理"},
+		{"proxy bad scheme", actool.WebFetchConfig{Proxy: "ftp://127.0.0.1:21"}, "代理"},
+		{"ca missing", actool.WebFetchConfig{CACert: filepath.Join(t.TempDir(), "nope.pem")}, "CA"},
+		{"ca invalid pem", actool.WebFetchConfig{CACert: badCA}, "CA"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := callFetch(t, New(tc.cfg), target.URL, false)
+			text := result.Flatten()
+			if !result.IsError || !strings.Contains(text, "配置错误") || !strings.Contains(text, tc.want) {
+				t.Fatalf("config error not surfaced: %+v", result)
+			}
+			if strings.Contains(text, "should-not-be-fetched") {
+				t.Fatalf("misconfigured fetch silently went direct: %s", text)
+			}
+		})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("misconfigured client issued %d requests, want 0", hits.Load())
+	}
+}
+
+// 第一批修复：body 读取中断不吞——残缺内容带明确标注。
+func TestBodyReadErrorAnnotated(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj := w.(http.Hijacker)
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npartial-body")
+		buf.Flush()
+		// close mid-body: declared 100 bytes, sent 12
+	}))
+	defer server.Close()
+	result := callFetch(t, New(actool.WebFetchConfig{}), server.URL, false)
+	text := result.Flatten()
+	if !strings.Contains(text, "partial-body") || !strings.Contains(text, "读取不完整") {
+		t.Fatalf("partial body not annotated: %s", text)
+	}
+}
+
+// 第一批修复：超上限截断有标注；恰好上限不误报（+1 哨兵）。
+func TestBodyTruncationAnnotated(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		chunk := strings.Repeat("a", 64<<10)
+		for i := 0; i < (maxFetchBytes/(64<<10))+1; i++ {
+			fmt.Fprint(w, chunk)
+		}
+	}))
+	defer server.Close()
+	result := callFetch(t, New(actool.WebFetchConfig{}), server.URL, false)
+	if !strings.Contains(result.Flatten(), "已截断") {
+		t.Fatalf("over-limit body not annotated as truncated: %.200s", result.Flatten())
+	}
+}
+
+// 第一批修复：代理返回 502/504（HTTP 层失败）触发直连回退并标注。
+func TestProxy502And504Fallback(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, "direct-ok")
+			}))
+			defer target.Close()
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				fmt.Fprint(w, "proxy tunnel failed")
+			}))
+			defer proxy.Close()
+			result := callFetch(t, New(actool.WebFetchConfig{Proxy: proxy.URL}), target.URL, false)
+			text := result.Flatten()
+			if result.IsError || !strings.Contains(text, "direct-ok") || !strings.Contains(text, "直连回退") {
+				t.Fatalf("proxy %d did not fall back: %+v", status, result)
+			}
+		})
+	}
+}
+
+// 第一批修复：回退有独立预算——代理挂死吃掉首试预算后，直连仍有完整预算成功。
+func TestFallbackHasIndependentBudget(t *testing.T) {
+	old := fetchAttemptTimeout
+	fetchAttemptTimeout = 300 * time.Millisecond
+	defer func() { fetchAttemptTimeout = old }()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond) // needs most of a fresh budget
+		fmt.Fprint(w, "direct-ok")
+	}))
+	defer target.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second) // hanging proxy: eats the whole first budget
+	}))
+	defer proxy.Close()
+	start := time.Now()
+	result := callFetch(t, New(actool.WebFetchConfig{Proxy: proxy.URL}), target.URL, false)
+	text := result.Flatten()
+	if result.IsError || !strings.Contains(text, "direct-ok") {
+		t.Fatalf("fallback starved by shared budget: %+v (elapsed %v)", result, time.Since(start))
+	}
 }

@@ -314,9 +314,23 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	return s
 }
 
-// Close waits for proxy pool supervision to stop and stops running sandboxes before DB close.
+// engineShutdownWaitTimeout bounds how long Close waits for engine routines
+// (planner/worker loops, detached intent runs) to settle after the root
+// context is cancelled. Long enough for shutdown-cancelled intents to write
+// their state back to open; bounded so a routine ignoring cancellation
+// cannot hang process exit.
+const engineShutdownWaitTimeout = 15 * time.Second
+
+// Close waits (with a timeout) for engine routines to settle, waits for proxy
+// pool supervision to stop and stops running sandboxes before DB close. The
+// caller cancels the root context first (signal/restart path in main), so
+// in-flight runs observe the shutdown cause and return their intents to open
+// instead of racing DB close / process exit and landing as blocked.
 func (s *Server) Close() {
 	if s != nil {
+		if s.engine != nil {
+			s.engine.waitForRoutines(engineShutdownWaitTimeout)
+		}
 		s.proxyPoolWG.Wait()
 		if s.proxyRoutes != nil {
 			s.proxyRoutes.mu.Lock()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -254,11 +255,56 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	return rt
 }
 
+// runTaskRoutine is the last panic boundary for every long-lived task
+// goroutine (planner loop, worker loops, deadline coordinator, detached
+// intent runs): a panic in one routine must not crash the whole process and
+// take every other task down with it. Intent-level panics are settled into a
+// failed state by runIntent's own recover before they can reach here; this
+// layer only logs (with stack) and lets the routine exit.
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	go func() {
 		defer rt.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[engine] task routine panic 已恢复，例程退出: %v\n%s", r, debug.Stack())
+			}
+		}()
 		fn(rt.ctx)
 	}()
+}
+
+// waitForRoutines blocks until every registered task routine (planner,
+// workers, deadline coordinators, detached intent runs) has exited, or the
+// timeout elapses. Used by Server.Close so in-flight intents get to settle
+// their state (shutdown-cancelled runs return to open) before the DB closes,
+// instead of racing process exit. A routine that ignores ctx cancellation
+// cannot hang shutdown forever: on timeout it logs and reports false.
+func (e *Engine) waitForRoutines(timeout time.Duration) bool {
+	e.runtimeMu.Lock()
+	rts := make([]*taskRuntime, 0, len(e.runtimes))
+	for _, rt := range e.runtimes {
+		rts = append(rts, rt)
+	}
+	e.runtimeMu.Unlock()
+	if len(rts) == 0 {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		for _, rt := range rts {
+			rt.wg.Wait()
+		}
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		log.Printf("[engine] 等待 %d 个任务例程退出超时(%s)，继续关闭（未退出的例程可能仍在跑）", len(rts), timeout)
+		return false
+	}
 }
 
 // StopTask permanently stops every long-lived goroutine and removes all Engine
@@ -1016,79 +1062,95 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, control *workerSlotRuntime) {
+	for !e.workerLoopOnce(ctx, t, slot, control) {
+	}
+}
+
+// workerLoopOnce runs one claim/execute iteration; it reports true when the
+// loop should exit. A panic anywhere in the iteration (resolver, claim,
+// availability report — runIntent settles its own panics) is recovered here
+// so one bad iteration neither crashes the process nor kills the slot: the
+// loop backs off briefly and continues.
+func (e *Engine) workerLoopOnce(ctx context.Context, t *Task, slot WorkerSlot, control *workerSlotRuntime) (exit bool) {
 	name := slot.Name
 	idleCtx := control.idleCtx
-	for {
-		select {
-		case <-idleCtx.Done():
-			return
-		default:
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[worker %s] task %s 迭代 panic 已恢复，稍后继续领取: %v\n%s", name, t.ID, r, debug.Stack())
+			exit = sleepCtx(idleCtx, 800*time.Millisecond)
 		}
-		var worker *agent.Worker
-		var resolveErr error
-		if slot.ProfileID > 0 {
-			if e.workerResolve == nil {
-				resolveErr = errors.New("pinned worker resolver unavailable")
-			} else {
-				worker, resolveErr = e.workerResolve(t, slot)
-				if worker == nil && resolveErr == nil {
-					resolveErr = errors.New("pinned worker resolver returned no worker")
-				}
-			}
-			e.reportSlotAvailability(t, slot, resolveErr)
-			if resolveErr != nil {
-				worker = nil
-			}
+	}()
+	select {
+	case <-idleCtx.Done():
+		return true
+	default:
+	}
+	var worker *agent.Worker
+	var resolveErr error
+	if slot.ProfileID > 0 {
+		if e.workerResolve == nil {
+			resolveErr = errors.New("pinned worker resolver unavailable")
 		} else {
-			_, worker = e.snapshotFor(t)
-		}
-		if worker == nil {
-			if sleepCtx(idleCtx, 1500*time.Millisecond) {
-				return
+			worker, resolveErr = e.workerResolve(t, slot)
+			if worker == nil && resolveErr == nil {
+				resolveErr = errors.New("pinned worker resolver returned no worker")
 			}
-			continue
 		}
-		if e.IsPaused(t.ID) {
-			if sleepCtx(idleCtx, 1000*time.Millisecond) {
-				return
-			}
-			continue // user-paused: don't claim/execute intents
+		e.reportSlotAvailability(t, slot, resolveErr)
+		if resolveErr != nil {
+			worker = nil
 		}
-		if e.IsDeleting(t.ID) {
-			return
-		}
-		if e.isSettling(t.ID) {
-			if sleepCtx(idleCtx, 1000*time.Millisecond) {
-				return
-			}
-			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
-		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtx(idleCtx, 1000*time.Millisecond) {
-				return
-			}
-			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
-		}
-		if !e.beginTaskOperation(t.ID) {
-			return
-		}
-		// A resize and the next claim share the pool lock. Once retirement is
-		// requested this loop cannot claim again; execution keeps the task context.
-		control.pool.mu.Lock()
-		var intent *db.Node
-		if idleCtx.Err() == nil {
-			intent = e.claimNext(t, name)
-		}
-		control.pool.mu.Unlock()
-		if intent != nil {
-			log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
-			e.runIntent(ctx, t, name, worker, intent, "", "")
-		}
-		e.decInflight(t.ID)
-		if intent == nil && sleepCtx(idleCtx, 800*time.Millisecond) {
-			return
+	} else {
+		_, worker = e.snapshotFor(t)
+	}
+	if worker == nil {
+		return sleepCtx(idleCtx, 1500*time.Millisecond)
+	}
+	if e.IsPaused(t.ID) {
+		return sleepCtx(idleCtx, 1000*time.Millisecond) // user-paused: don't claim/execute intents
+	}
+	if e.IsDeleting(t.ID) {
+		return true
+	}
+	if e.isSettling(t.ID) {
+		return sleepCtx(idleCtx, 1000*time.Millisecond) // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
+	}
+	if isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return sleepCtx(idleCtx, 1000*time.Millisecond) // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
+	}
+	if !e.beginTaskOperation(t.ID) {
+		return true
+	}
+	// The admission must be released on every path out of this iteration,
+	// including a panic in claim/run — but before the idle sleep below, so an
+	// idle slot never counts as in-flight work for the settle drain.
+	admitted := true
+	release := func() {
+		if admitted {
+			admitted = false
+			e.decInflight(t.ID)
 		}
 	}
+	defer release()
+	// A resize and the next claim share the pool lock. Once retirement is
+	// requested this loop cannot claim again; execution keeps the task context.
+	intent := func() *db.Node {
+		control.pool.mu.Lock()
+		defer control.pool.mu.Unlock() // a claim panic must not wedge the pool lock
+		if idleCtx.Err() != nil {
+			return nil
+		}
+		return e.claimNext(t, name)
+	}()
+	if intent != nil {
+		log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
+		e.runIntent(ctx, t, name, worker, intent, "", "")
+	}
+	release()
+	if intent == nil {
+		return sleepCtx(idleCtx, 800*time.Millisecond)
+	}
+	return false
 }
 
 // runIntent executes and fully settles one already-claimed (state=running) intent.
@@ -1099,7 +1161,52 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, contr
 // transcript marker that dedups re-injection across model_error retries. The caller
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
-func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
+// runIntent is the panic boundary for one intent execution: a panic anywhere
+// in the run (Execute pre-assembly, hooks, emit, state writes) is recovered
+// and settled as an intent failure (running -> blocked, unless a terminal
+// state already landed) instead of crashing the process with the intent
+// stuck in running. A waiting ControlWork caller is released with the panic
+// as its error.
+func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) (result bool) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		result = true
+		if t == nil || intent == nil {
+			log.Printf("[worker %s] 意图执行 panic 已恢复（无意图上下文）: %v\n%s", name, r, debug.Stack())
+			return
+		}
+		log.Printf("[worker %s] task %s 意图 #%d 执行 panic 已恢复，落 blocked: %v\n%s", name, t.ID, intent.ID, r, debug.Stack())
+		_, completeWork := e.detachWork(intent.ID)
+		func() {
+			// The settle write itself must not re-panic out of the recovery
+			// path (e.g. a broken store) and take the process down anyway.
+			defer func() {
+				if r2 := recover(); r2 != nil {
+					log.Printf("[worker %s] task %s 意图 #%d panic 后落 blocked 时再次 panic: %v", name, t.ID, intent.ID, r2)
+				}
+			}()
+			if err := transitionIntentState(t.Store, intent.ID, "running", "blocked"); err != nil {
+				if errors.Is(err, db.ErrIntentStateConflict) {
+					log.Printf("[worker %s] task %s 意图 #%d panic 时已落终态，不覆盖", name, t.ID, intent.ID)
+				} else {
+					log.Printf("[worker %s] task %s 意图 #%d panic 后落 blocked 失败: %v", name, t.ID, intent.ID, err)
+				}
+			}
+		}()
+		completeWork(fmt.Errorf("worker panic: %v", r))
+		e.touch(t.ID)
+		func() {
+			defer func() { _ = recover() }() // Notify must not re-panic out of the recovery path
+			t.NotifyDone(intent.ID)
+		}()
+	}()
+	return e.runIntentInner(ctx, t, name, worker, intent, requestID, message)
+}
+
+func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
 	hasChatMessage := message != ""
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
@@ -1142,19 +1249,21 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		label:  label,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	e.BeginLLMCall(t.ID)
-	var reason harness.TerminalReason
-	var wrote agent.WriteCounts
-	var err error
-	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+	// executeOnce keeps the LLM-call counter balanced even when Execute panics
+	// (runIntent's recover settles the intent; a leaked count would pin the
+	// task's "LLM active" indicator on forever).
+	executeOnce := func() (harness.TerminalReason, agent.WriteCounts, error) {
+		e.BeginLLMCall(t.ID)
+		defer e.EndLLMCall(t.ID)
+		if hasChatMessage {
+			return worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		}
+		return worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
+	reason, wrote, err := executeOnce()
 	if err != nil && e.proxyFailure != nil && isProxyFailure(err) {
 		e.proxyFailure(t.ID, err)
 	}
-	e.EndLLMCall(t.ID)
 	// model_error 收场 → 额外重跑几次（退避后再试）。仅在意图仍属本 work、任务
 	// 未暂停/未终止/未取消【且未进入收尾】时重试；否则让位给对应分支处理(收尾期不
 	// 再重试,避免退避挤占其他 worker 的优雅收尾窗口)。
@@ -1167,13 +1276,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if sleepCtx(workCtx, retryBackoff) {
 			break // 退避期间被取消（终止/暂停）→ 交给下方分支处理
 		}
-		e.BeginLLMCall(t.ID)
-		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
-		}
-		e.EndLLMCall(t.ID)
+		reason, wrote, err = executeOnce()
 	}
 	// Capture kill state before detachWork cancels workCtx. kill = this work's
 	// ctx was cancelled (planner kill_work) while the TASK ctx kept running; a
@@ -1347,6 +1450,23 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			return fmt.Errorf("worker 尚未就绪")
 		}
 	}
+	// Register the detached goroutine in the task runtime WaitGroup (under
+	// deleteMu.RLock, like every other routine) so StopTask and shutdown
+	// actually wait for it instead of it running untracked. If deletion won
+	// the race, refuse before touching intent state.
+	e.deleteMu.RLock()
+	if e.IsDeleting(t.ID) {
+		e.deleteMu.RUnlock()
+		return fmt.Errorf("task is being deleted")
+	}
+	rt := e.registerTaskRoutines(ctx, t.ID, 1)
+	e.deleteMu.RUnlock()
+	launched := false
+	defer func() {
+		if !launched {
+			rt.wg.Done() // balance the registration on every early return
+		}
+	}()
 	changed, err := t.Store.CompareAndSetIntentState(intentID, "paused", "running")
 	if err != nil {
 		return err
@@ -1362,13 +1482,19 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	uid := intentID
 	e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "user", Kind: "user", Summary: message, Detail: message})
 	release = false // ownership of the admission passes to the goroutine
-	go func() {
+	launched = true
+	runTaskRoutine(rt, func(loopCtx context.Context) {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, requestID, agentMessage)
-	}()
+		e.runIntent(loopCtx, t, "chat", worker, node, requestID, agentMessage)
+	})
 	return nil
 }
 
+// taskExecutionPaused reports whether a cancelled run should return its
+// intent to open for a later re-claim rather than settle as blocked/stopped.
+// Shutdown belongs here: the run did not fail, the process is going away, and
+// the intent must be re-runnable after restart (previously it raced between
+// blocked and the restart-time running reset).
 func taskExecutionPaused(cause error) bool {
 	var abort *agent.AbortCause
 	if !errors.As(cause, &abort) {
@@ -1376,7 +1502,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_schedule", "paused_by_user", "paused_by_orchestrator", "paused_by_proxy", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "task_deleted", "shutdown":
 		return true
 	default:
 		return false

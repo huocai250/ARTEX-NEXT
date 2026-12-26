@@ -9,8 +9,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,34 +40,66 @@ func New(cfg actool.WebFetchConfig) actool.CoreTool {
 
 const maxFetchBytes = 2 << 20 // 2 MiB
 
+// fetchAttemptTimeout is the per-attempt budget: the proxied attempt and the
+// direct fallback each get a fresh one, so a hanging proxy cannot eat the
+// fallback's budget and make it time out on arrival. A var so tests can
+// shrink it.
+var fetchAttemptTimeout = 30 * time.Second
+
 // newFetchClient returns an HTTP client honoring the proxy / TLS config.
-func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
+// Configuration errors are returned, never silently degraded: a malformed
+// proxy must not quietly become a direct connection (which would also drop
+// the SSRF dial guard), and a bad CA must not quietly become system-roots
+// verification that fails later with a misleading TLS error.
+func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
 	tr := &http.Transport{}
 	if cfg.Proxy == "" {
 		// Direct dial from the control plane: enforce the SSRF policy per
 		// connection (covers redirects and DNS rebinding).
 		tr.DialContext = netguard.DialContext
-	}
-	if cfg.Proxy != "" {
-		if pu, err := url.Parse(cfg.Proxy); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
+	} else {
+		pu, err := url.Parse(cfg.Proxy)
+		if err != nil {
+			return nil, fmt.Errorf("webfetch: 代理 URL 解析失败 %q: %w", cfg.Proxy, err)
 		}
+		switch pu.Scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, fmt.Errorf("webfetch: 代理 URL scheme 不支持 %q（需 http/https/socks5）: %q", pu.Scheme, cfg.Proxy)
+		}
+		if pu.Host == "" {
+			return nil, fmt.Errorf("webfetch: 代理 URL 缺少 host: %q", cfg.Proxy)
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	// Validate the CA whenever one is configured, even under InsecureTLS:
+	// a stale/unreadable CA path is a configuration error the operator
+	// should see, not a silent no-op.
+	var caPool *x509.CertPool
+	if cfg.CACert != "" {
+		pem, err := os.ReadFile(cfg.CACert)
+		if err != nil {
+			return nil, fmt.Errorf("webfetch: 读取 CA 证书失败 %q: %w", cfg.CACert, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			return nil, fmt.Errorf("webfetch: 读取系统证书池失败: %w", err)
+		}
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("webfetch: CA 证书 PEM 解析失败（无有效证书）: %q", cfg.CACert)
+		}
+		caPool = pool
 	}
 	switch {
 	case cfg.InsecureTLS:
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	case cfg.CACert != "":
+	case caPool != nil:
 		// Trust the proxy's CA in addition to the system roots, so certs it
 		// re-signs verify while every other connection stays fully checked.
-		if pem, err := os.ReadFile(cfg.CACert); err == nil {
-			pool, _ := x509.SystemCertPool()
-			if pool == nil {
-				pool = x509.NewCertPool()
-			}
-			if pool.AppendCertsFromPEM(pem) {
-				tr.TLSClientConfig = &tls.Config{RootCAs: pool}
-			}
-		}
+		tr.TLSClientConfig = &tls.Config{RootCAs: caPool}
 	}
 	return &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -73,7 +107,7 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 		}
 		// 每跳重定向目标复查 LegacyGate，防 302 跳出授权范围。
 		return toolguard.CheckGate(req.Context(), "webfetch", "GET "+req.URL.String())
-	}}
+	}}, nil
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -134,15 +168,35 @@ func staticAssetExt(rawURL string) string {
 	return ""
 }
 
+// fetchOutcome is one completed attempt: status/headers plus the body as
+// read. readErr/truncated describe an incomplete body so the caller can
+// annotate it instead of presenting a partial body as a clean success.
+type fetchOutcome struct {
+	statusCode int
+	header     http.Header
+	body       []byte
+	readErr    error // body read failed mid-stream; body holds what arrived
+	truncated  bool  // body exceeded maxFetchBytes and was cut
+	attemptCtx context.Context
+}
+
 func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-	client := newFetchClient(cfg)
+	client, cfgErr := newFetchClient(cfg)
 	// direct is the no-proxy fallback used when a proxied fetch fails for a
-	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2 mismatch):
-	// it bypasses the configured proxy so a recording/MITM hiccup doesn't fail an
-	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
+	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2
+	// mismatch / proxy 502-504 / proxy attempt timeout): it bypasses the
+	// configured proxy so a recording/MITM hiccup doesn't fail an
+	// otherwise-reachable URL. nil when no proxy is configured (nothing to
+	// bypass).
 	var direct *http.Client
-	if cfg.Proxy != "" {
-		direct = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
+	if cfgErr == nil && cfg.Proxy != "" {
+		direct, cfgErr = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
+	}
+	if cfgErr != nil {
+		// Visible in the server log at construction and in every tool result;
+		// no request is ever issued on a misconfigured client (in particular
+		// a bad proxy never degrades into an unguarded direct fetch).
+		log.Printf("[webfetch] 配置错误，抓取已禁用直至修正: %v", cfgErr)
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {
@@ -151,6 +205,9 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		}
 		if err := json.Unmarshal(input, &in); err != nil {
 			return actool.Result{}, err
+		}
+		if cfgErr != nil {
+			return actool.Errorf("Error: webfetch 配置错误，未发出请求: " + cfgErr.Error()), nil
 		}
 		if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
 			return actool.Errorf("Error: url must start with http:// or https://"), nil
@@ -163,61 +220,111 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		if err := toolguard.CheckGate(ctx, "webfetch", "GET "+in.URL); err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
-		if err != nil {
-			return actool.Errorf("Error: " + err.Error()), nil
-		}
 		userAgent := httpidentity.UserAgent()
-		req.Header.Set("User-Agent", userAgent)
-		resp, err := client.Do(req)
-		// One direct retry when the proxied attempt failed for a proxy-caused reason.
-		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
-		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
-		if err != nil && direct != nil && proxyLikelyErr(err) {
-			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
-				r2.Header.Set("User-Agent", userAgent)
-				if resp2, err2 := direct.Do(r2); err2 == nil {
-					resp, err = resp2, nil
-				} else {
-					err = err2 // surface the direct failure (more representative of the target)
-				}
+		// attempt runs one fetch under its OWN fresh budget derived from the
+		// caller's ctx, so the fallback never inherits a nearly-exhausted
+		// deadline from the proxied attempt.
+		attempt := func(c *http.Client) (*fetchOutcome, error) {
+			cctx, cancel := context.WithTimeout(ctx, fetchAttemptTimeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("User-Agent", userAgent)
+			resp, err := c.Do(req)
+			if err != nil {
+				return &fetchOutcome{attemptCtx: cctx}, err
+			}
+			defer resp.Body.Close()
+			// +1 sentinel distinguishes "exactly at the cap" from "cut off".
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+			out := &fetchOutcome{statusCode: resp.StatusCode, header: resp.Header, body: body, readErr: readErr, attemptCtx: cctx}
+			if len(body) > maxFetchBytes {
+				out.body = body[:maxFetchBytes]
+				out.truncated = true
+			}
+			return out, nil
+		}
+		out, err := attempt(client)
+		fellBack := false
+		if direct != nil && shouldFallback(ctx, out, err) {
+			proxyStatus := 0
+			if out != nil {
+				proxyStatus = out.statusCode
+			}
+			if out2, err2 := attempt(direct); err2 == nil {
+				out, err, fellBack = out2, nil, true
+			} else if proxyStatus != 0 {
+				// The proxy answered 502/504 and direct failed too: report
+				// both, not just the direct error.
+				return actool.Errorf(fmt.Sprintf("Error fetching URL: 代理返回 %d，直连回退亦失败: %v", proxyStatus, err2)), nil
+			} else {
+				err = err2 // surface the direct failure (more representative of the target)
 			}
 		}
 		if err != nil {
 			return actool.Errorf("Error fetching URL: " + err.Error()), nil
 		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
-
-		header := fmt.Sprintf("[%d %s] %s\n", resp.StatusCode, http.StatusText(resp.StatusCode), in.URL)
+		body := out.body
+		header := fmt.Sprintf("[%d %s] %s\n", out.statusCode, http.StatusText(out.statusCode), in.URL)
+		if fellBack {
+			header += "（经代理失败，已直连回退；本次抓取未经记录代理）\n"
+		}
+		if out.readErr != nil {
+			header += fmt.Sprintf("（警告：响应体读取不完整，以下为已读到的 %d 字节残缺内容：%v）\n", len(body), out.readErr)
+		}
+		if out.truncated {
+			header += fmt.Sprintf("（警告：响应体超过 %d 字节上限，已截断）\n", maxFetchBytes)
+		}
 		// Cheap fingerprint signal that HTML→Markdown would otherwise hide.
-		if sv := resp.Header.Get("Server"); sv != "" {
+		if sv := out.header.Get("Server"); sv != "" {
 			header += "Server: " + sv + "\n"
 		}
-		if xp := resp.Header.Get("X-Powered-By"); xp != "" {
+		if xp := out.header.Get("X-Powered-By"); xp != "" {
 			header += "X-Powered-By: " + xp + "\n"
 		}
 
-		var out string
-		if strings.Contains(strings.ToLower(resp.Header.Get("content-type")), "html") {
+		var rendered string
+		if strings.Contains(strings.ToLower(out.header.Get("content-type")), "html") {
 			doc, perr := html.Parse(strings.NewReader(string(body)))
 			if perr != nil { // html.Parse is lenient; this is effectively unreachable
-				out = string(body)
+				rendered = string(body)
 			} else {
-				out = htmlToMarkdown(doc)
+				rendered = htmlToMarkdown(doc)
 				if in.Extract {
 					if recon := extractRecon(doc); recon != "" {
-						out += "\n\n" + recon
+						rendered += "\n\n" + recon
 					}
 				}
 			}
 		} else {
-			out = string(body)
+			rendered = string(body)
 		}
-		return actool.Text(truncate(header+strings.TrimSpace(out), 50000)), nil
+		return actool.Text(truncate(header+strings.TrimSpace(rendered), 50000)), nil
 	}
+}
+
+// shouldFallback reports whether a proxied attempt failed in a way a direct
+// retry may fix: a proxy-caused transport error, a proxy HTTP-layer failure
+// (502/504 — how MITM tunnel failures usually surface, as a response rather
+// than a transport error), or the proxied attempt exhausting its own budget
+// while the caller is still alive (a hanging proxy). Caller cancellation /
+// deadline never falls back.
+func shouldFallback(ctx context.Context, out *fetchOutcome, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil {
+		return out != nil && (out.statusCode == http.StatusBadGateway || out.statusCode == http.StatusGatewayTimeout)
+	}
+	if proxyLikelyErr(err) {
+		return true
+	}
+	// Attempt-budget timeout with a live caller: the proxy hung. (A caller
+	// deadline is excluded above; proxyLikelyErr alone would reject every
+	// timeout, including this proxy-side one.)
+	return out != nil && errors.Is(out.attemptCtx.Err(), context.DeadlineExceeded)
 }
 
 var (
