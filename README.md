@@ -4,7 +4,7 @@
 
 **AI 驱动的授权安全测试与内网安全评估平台**
 
-多供应商 · 多网关 · 多模型 · 跨平台
+多供应商 · 多网关 · 多模型 · 跨平台（Windows / Linux / macOS / Docker / Termux）
 
 <p>
   <img src="https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square" alt="Release" />
@@ -16,7 +16,9 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-作者：**火柴 (huocai250)**
+作者：**火柴 (huocai250)** · 当前正式版 **v1.1.0**（2026-12-26）
+
+[English README](README_EN.md) · [更新日志](CHANGELOG.md) · [部署文档](deploy/DEPLOY.md)
 
 </div>
 
@@ -25,23 +27,25 @@
 ## 目录
 
 - [这是什么](#这是什么)
+- [版本状态](#版本状态)
 - [功能总览](#功能总览)
 - [快速开始](#快速开始)
+  - [Docker 部署（推荐）](#docker-部署推荐)
   - [Windows 一键安装](#windows-一键安装)
-  - [Docker 部署](#docker-部署)
   - [Linux / Kali 本地安装](#linux--kali-本地安装)
   - [macOS 安装](#macos-安装)
-  - [Termux（Android）](#termuxandroid)
+  - [Termux（Android 手机）](#termuxandroid-手机)
 - [第一次使用](#第一次使用)
 - [LLM 配置与双向同步](#llm-配置与双向同步)
 - [创建任务与三大 AI 自动下发](#创建任务与三大-ai-自动下发)
-- [执行方式（无审批门控）](#执行方式无审批门控)
+- [执行方式](#执行方式)
 - [工具系统与工具路径](#工具系统与工具路径)
 - [网络搜索来源](#网络搜索来源)
 - [年度总结](#年度总结)
 - [数据与数据库](#数据与数据库)
 - [配置参考（.env 常用项）](#配置参考env-常用项)
 - [常见问题 FAQ](#常见问题-faq)
+- [开发与 CI](#开发与-ci)
 - [安全边界](#安全边界)
 - [技术栈与架构](#技术栈与架构)
 - [参考项目](#参考项目)
@@ -55,9 +59,18 @@ ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 
 一句话：**AI 负责想和做，系统负责记，人负责定目标与授权。**
 
-你只需要在「任务」里建一个任务、填好目标，系统会自动把任务下发给三大 AI（自动攻击面 → 自动参谋 → 自动续跳）和内网拓扑分析，不需要再去 AI 控制中心手动填写任何东西。
+你只需要在「任务」里建一个任务、填好目标，系统会自动把任务下发给三大 AI（自动攻击面 → 自动参谋 → 自动续跳）和内网拓扑分析，不需要再去 AI 控制中心手动填写任何东西。后端是 Go 单二进制（前端静态导出后嵌入），数据存 PostgreSQL，Windows / Linux / macOS / Docker / Termux 都能跑。
 
-> **使用前提**：只对你拥有或已获得明确授权的目标使用。系统不设审批/范围门控，任务与工具直接执行；Scope 仅作为任务范围信息保存、供发现与报表读取，目标是否在授权内由操作者负责确认。
+> **使用前提**：只对你拥有或已获得明确授权的目标使用。任务与工具按设计直接执行，目标是否在授权范围内由操作者在建任务时负责确认；Scope 仅作为任务范围信息保存，供发现、上下文与报表读取。
+
+## 版本状态
+
+| 项 | 状态 |
+|---|---|
+| 最新正式版 | **v1.1.0**（2026-12-26 发布，见 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) 与 [CHANGELOG](CHANGELOG.md)） |
+| v1.1.0 内容 | 四批优化收官：文档与代码对齐、API 错误信封与 request_id、列表截断标注、前端首包瘦身、server.go 拆分、LLM 统一记账、部署收敛、CI 全绿（后端含 PostgreSQL 16 真库、前端全量测试） |
+| main 分支 | 在 v1.1.0 之上继续优化：巨型页面拆分、全站统一 `usePolling` 轮询、40 页动态标题与加载/错误边界、DB 查询带请求 context、SSE 丢弃计数、健康检查真查数据库、Docker 基础镜像钉版本、Homebrew 补齐前端、配置错误不再被吞、环境变量注册表、findings 流式导出。想用最新代码就 clone main 自行构建 |
+| 本地构建版本号 | 显示 `next-local` 是正常的：正式版本号只在打 `v*` 标签发布 Release 时产生，推送代码不会变版本号 |
 
 ## 功能总览
 
@@ -75,13 +88,42 @@ ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 | 任务详情（NEXT 增强） | NEXT 任务详情、迁移状态、自动下发状态 |
 | 网络搜索 | 12 个搜索来源，免 Key 与需 Key 都有 |
 | 年度总结 | 仪表盘一键打开，年份自动取当前年，含三大 AI 下发统计 |
-| 发现 / 资产 / 报告 | 漏洞发现、资产节点、报告生成与导出 |
+| 发现 / 资产 / 报告 | 漏洞发现、资产节点、报告生成与导出（findings 支持流式导出，大数据量不吃内存） |
 
 侧栏分两组：「ARTEX-NEXT」组是 NEXT 八页（AI 控制中心、攻击面、参谋、续跳、内网拓扑、LLM 管理中心、工具系统、任务详情增强），系统组是原有功能（仪表盘、任务、发现、资产、模型接入、工具配置、系统配置等）。
 
 ## 快速开始
 
 共同前提：需要一个 PostgreSQL 数据库（Docker 部署会自动带；本地部署需自备或用 Docker 起一个 PG）。默认访问地址 `http://127.0.0.1:8787`（端口可用 `ARTEX_PORT` 改）。
+
+### Docker 部署（推荐）
+
+前提：Docker + Docker Compose。
+
+```bash
+git clone https://github.com/huocai250/ARTEX-NEXT.git
+cd ARTEX-NEXT
+bash install.sh          # 选 1) Docker 部署
+```
+
+或手动：
+
+```bash
+cp .env.example .env     # 改数据库密码等
+docker compose up -d --build
+docker compose ps        # 等服务 healthy
+```
+
+镜像全部由本地代码构建（主服务内嵌前端），不拉上游镜像；只拉第三方基础镜像 `postgres`。基础镜像已钉版本/digest，构建可复现。浏览器打开 `http://127.0.0.1:8787`（宿主机端口在 `.env` 用 `ARTEX_PORT` 改，默认 8787）。
+
+部署入口只有一个口径（详见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)）：安装用根目录 `install.sh`（Windows 用 `deploy\install.ps1`），手动 Docker 与它选 Docker 等价；`docker-compose.yml` 是唯一基础编排，`docker-compose.dev.yml` / `docker-compose.prod.yml` 只是开发/生产覆盖层（须与基础一起 `-f`，不能单独 up；prod 默认只绑回环 `ARTEX_BIND=127.0.0.1` 且尊重 `ARTEX_PORT`）；四个 Dockerfile 是主服务/Worker/网关/沙箱分工、不是四选一。`deploy/install.sh` 是旧兼容入口，`build.sh` 只构建、`update.sh` 只升级，别与安装入口混用。
+
+```bash
+# 生产覆盖（回环绑定 + 日志轮转，需 Compose ≥2.24）
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# 开发覆盖（暴露 PG 端口、前端热更新 profile）
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
 
 ### Windows 一键安装
 
@@ -106,35 +148,6 @@ powershell -ExecutionPolicy Bypass -File deploy\install.ps1
 
 > GOPROXY 不用手动设：安装/构建脚本会自动检测，先试官方 `proxy.golang.org`，不通依次换 `goproxy.cn`、`goproxy.io`，选第一个通的。你自己设过 `GOPROXY` 则不覆盖。
 
-### Docker 部署
-
-前提：Docker + Docker Compose。
-
-```bash
-git clone https://github.com/huocai250/ARTEX-NEXT.git
-cd ARTEX-NEXT
-bash install.sh          # 选 1) Docker 部署
-```
-
-或手动：
-
-```bash
-cp .env.example .env     # 改数据库密码等
-docker compose up -d --build
-docker compose ps        # 等服务 healthy
-```
-
-镜像全部由本地代码构建（主服务内嵌前端），不拉上游镜像；只拉第三方基础镜像 `postgres`。浏览器打开 `http://127.0.0.1:8787`（宿主机端口在 `.env` 用 `ARTEX_PORT` 改，默认 8787）。
-
-部署入口只有一个口径（详见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)）：安装用根目录 `install.sh`（Windows 用 `deploy\install.ps1`），手动 Docker 与它选 Docker 等价；`docker-compose.yml` 是唯一基础编排，`docker-compose.dev.yml` / `docker-compose.prod.yml` 只是开发/生产覆盖层（须与基础一起 `-f`，不能单独 up；prod 默认只绑回环 `ARTEX_BIND=127.0.0.1` 且尊重 `ARTEX_PORT`）；四个 Dockerfile 是主服务/Worker/网关/沙箱分工、不是四选一。`deploy/install.sh` 是旧兼容入口（等价原生 `deploy/artex-next.sh install`），`build.sh` 只构建、`update.sh` 只升级，别与安装入口混用。
-
-```bash
-# 生产覆盖（回环绑定 + 日志轮转，需 Compose ≥2.24）
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# 开发覆盖（暴露 PG 端口、前端热更新 profile）
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
-```
-
 ### Linux / Kali 本地安装
 
 前提：Go、Node.js、PostgreSQL（Kali 上 `apt install postgresql` 后启动服务并建库，见[数据与数据库](#数据与数据库)）。
@@ -153,7 +166,7 @@ bash install.sh          # 选 2) 本地编译，或选 1) Docker
 
 ### macOS 安装
 
-Apple Silicon（M 系列，`uname -m` 显示 `arm64`）和 Intel（`x86_64`）都支持，安装步骤一样，脚本会自动按本机架构编译。两种方式：本地编译（推荐，不用 Docker）或 Docker Desktop 跑 [Docker 部署](#docker-部署)。
+Apple Silicon（M 系列，`uname -m` 显示 `arm64`）和 Intel（`x86_64`）都支持，安装步骤一样，脚本会自动按本机架构编译。两种方式：本地编译（推荐，不用 Docker）或 Docker Desktop 跑 [Docker 部署](#docker-部署推荐)。也可以用仓库自带的 Homebrew formula（已包含前端 UI 与 prompts/skills）。
 
 **1. 用 Homebrew 装依赖**
 
@@ -228,7 +241,9 @@ rm ~/Library/LaunchAgents/com.artex.next.plist
 
 `git pull` 后重新跑 `bash install.sh` 选本地编译重新构建；自检 `bash deploy/selfcheck.sh`。工具路径在 macOS 上填 Homebrew 的位置，如 `ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/opt/homebrew/bin/nmap`（Intel 是 `/usr/local/bin/nmap`）。
 
-### Termux（Android）
+### Termux（Android 手机）
+
+ARTEX-NEXT 可以在 Android 手机的 Termux 里完整运行（后端、前端、PostgreSQL 都在本机），手机浏览器打开 `http://localhost:8787` 使用。
 
 ```bash
 pkg install git golang nodejs postgresql
@@ -237,21 +252,47 @@ cd ARTEX-NEXT
 bash install.sh          # 选 2) 本地编译，数据库选已有 PostgreSQL
 ```
 
-注意：
+**数据库**：Termux 的 PostgreSQL 默认端口 **5432**，超级用户是当前用户名（`$(whoami)`，如 `u0_a460`），没有 `postgres` 角色。先建用户和库：
 
-- Termux 的 PostgreSQL 默认端口 **5432**，超级用户是当前用户名（`$(whoami)`，如 `u0_a460`），没有 `postgres` 角色。先建用户和库：
+```bash
+psql -h 127.0.0.1 -p 5432 -U $(whoami) -d postgres
+```
 
-  ```bash
-  psql -h 127.0.0.1 -p 5432 -U $(whoami) -d postgres
-  ```
-  ```sql
-  CREATE USER artex WITH PASSWORD '你的密码';
-  CREATE DATABASE artex OWNER artex;
-  ```
-  （两条分开执行，`CREATE DATABASE` 不能放在事务块里。）
+```sql
+CREATE USER artex WITH PASSWORD '你的密码';
+CREATE DATABASE artex OWNER artex;
+```
 
-- 前端构建在 Termux 上自动改用 `--webpack`（Turbopack 不支持 android/arm64），看到 webpack 日志是正常现象，不用手动改 `package.json`。手机上构建约几分钟。
-- 本地改过文件导致 `git pull` 被拒时，先 `git stash` 再 `git pull`。
+（两条分开执行，`CREATE DATABASE` 不能放在事务块里。）
+
+**前端构建**：在 Termux 上自动改用 `--webpack`（Turbopack 不支持 android/arm64），看到 webpack 日志是正常现象，不用手动改 `package.json`。手机上构建约几分钟，属正常。
+
+**本地改过文件导致 `git pull` 被拒时**，先 `git stash` 再 `git pull`，拉完 `git stash pop` 恢复。
+
+#### ⚠️ Termux 已知限制：browser MCP 工具为 0 个（正常现象，不用修）
+
+在 Termux 上启动时，你会看到类似日志：
+
+```text
+[mcp] 启动预初始化 browser 未完成（降级：设好任务目标后自动重试启用）: mcp: connection closed
+Error: Unsupported platform: android
+    at computeDefaultCacheDirectory (.../playwright-core/lib/coreBundle.js)
+```
+
+系统配置 → MCP → browser 的「工具列表」显示 **0 个工具 / 尚未发现工具**，点「刷新」也刷不出来。
+
+**这是正常现象，不是配置错误，也不是程序坏了**，原因如下：
+
+- browser MCP 底层是 Playwright（`npx playwright-mcp --browser chromium`），而 **Playwright 官方不支持 Android 平台**，在 Termux 里启动会直接报 `Unsupported platform: android` 并退出，MCP 连接随之关闭，所以工具列表必然是 0 个。
+- 程序对此做了降级处理：启动日志明确标注「降级」，后端照常监听 8787、egress 代理、内网发现、工具执行器、任务流水线等其他功能**全部不受影响**，只有「AI 操作浏览器」这一项能力在 Termux 本机不可用。
+- 不要为了它去装 Termux 的 chromium 包硬凑：Playwright 的平台检测在更前面就拦住了，装了也过不去，只会白折腾。
+
+**想要浏览器能力，二选一：**
+
+1. **关掉 browser MCP（推荐，日志干净）**：在系统配置的 MCP 里禁用 browser 服务即可，其他功能照常。手机上跑评估、看报告完全够用。
+2. **远程浏览器（http 模式）**：browser MCP 支持 `http`（远程 Streamable HTTP）模式。在一台电脑/服务器上运行 playwright-mcp 服务，Termux 这边在 browser 的配置里把类型从 `stdio`（本地起进程）改成 `http`，填远程服务地址，即可远程使用浏览器工具，工具列表会正常显示。
+
+一句话：**Termux 上 browser 工具 0 个是平台限制导致的预期状态，关掉或走远程 http 即可，不需要也不用改代码。**
 
 ## 第一次使用
 
@@ -276,6 +317,7 @@ bash install.sh          # 选 2) 本地编译，数据库选已有 PostgreSQL
 - 管理中心页面每 15 秒自动刷新，模型接入切了激活，默认模型自动跟随，不用手动刷新。
 - 出厂默认的 deepseek 配置只在你真设了 `DEEPSEEK_API_KEY` 环境变量时才出现；`.env` 里留着占位符（如 `sk-your-api-key`）视为未配置，不会冒出一个用不了的默认项。
 - 连接测试走真 Key，结果显示在按钮旁边（含延迟毫秒）。
+- 用量记账已统一：三套 LLM 栈共用 `llmcore` 记账口径，缓存 token、思考 token 都计入，不再漏记。
 
 推荐做法：只在「模型接入」填 Key 并激活，其余不用管。
 
@@ -284,27 +326,26 @@ bash install.sh          # 选 2) 本地编译，数据库选已有 PostgreSQL
 **不用在 AI 控制中心填任何东西。** 流程是全自动的：
 
 1. 你在「任务」里建任务、填目标并开始。
-2. 系统自动从任务目标（URL / IP / CIDR / 域名）推导范围信息（Scope），精确到主机、不扩大后缀，LLM 网关地址自动排除；Scope 供任务、发现与报表读取，不作执行拦截。
+2. 系统自动从任务目标（URL / IP / CIDR / 域名）推导范围信息（Scope），精确到主机、不扩大后缀，LLM 网关地址自动排除；Scope 供任务、发现与报表读取。
 3. 自动创建 NEXT 任务并下发流水线：**攻击面 → 参谋 → 续跳**，内网拓扑一并分析。没有资产数据时，先用推导出的目标合成资产喂给攻击面。
 4. 「AI 控制中心」的「自动下发」列表实时显示每条下发的状态（下发中 / 已下发 / 失败）、目标、当前阶段；15 秒自动刷新。
-5. MCP 浏览器等组件在程序启动时预初始化，任务目标一设自动启用，不用在 `.env` 里手填 Scope，启动日志也不会因为没设目标报红。
+5. MCP 浏览器等组件在程序启动时预初始化，任务目标一设自动启用，不用在 `.env` 里手填 Scope。（Termux 上 browser MCP 因 Playwright 不支持 Android 恒为 0 个工具，见 [Termux 一节](#-termux-已知限制browser-mcp-工具为-0-个正常现象不用修)。）
 
 三大 AI 各自的约束：
 
 - **攻击面**：结论必须锚定证据（资产/发现），无据条目拒绝并记录；LLM 不可用时规则降级，置信度强制标为不足，不编造。
-- **参谋**：只产出建议（计划/风险/工具/调度/假设五类），工具风险等级以注册表为准如实标注（仅作风险提示，不拦截执行）。
-- **续跳**：基于发现生成后续任务，三重防循环（配额、指纹去重、深度上限默认 3），生成的任务由流水线直接执行，不等待人工确认。
+- **参谋**：只产出建议（计划/风险/工具/调度/假设五类），工具风险等级以注册表为准如实标注。
+- **续跳**：基于发现生成后续任务，三重防循环（配额、指纹去重、深度上限默认 3），生成的任务由流水线直接执行。
 
 「任务」和「任务详情（NEXT 增强）」的区别：前者是建任务跑评估的主入口；后者是 NEXT 任务的详情/迁移/下发状态页，只看状态，不用在那里建。
 
-## 执行方式（无审批门控）
+## 执行方式
 
-当前设计不设审批、风险等级或 Scope 范围门控：三大 AI、内网、工具执行器与旧路径（Bash / 自定义工具 / MCP）提交后直接执行，不逐项等待人工确认，也不会因风险等级高或目标不在 Scope 内被拒绝。
-
-- 风险等级（LOW / MEDIUM / HIGH / CRITICAL）只作标注与排序提示，以工具注册表为准，不拦截执行。
-- Scope 是任务范围信息：随任务保存，供资产发现、上下文与报表读取；填得准有助于发现与报告质量，但不作执行校验。目标是否在授权内，由操作者在建任务时负责。
-- 仍可整体开关子系统：「AI 控制中心」的五项开关（真实工具执行、session/隧道、资产探测、内网发现、egress 出口代理）默认开，可运行时切换、`=off` 显式关，重启后以 `.env` 为准。
-- 旧的执行模式 / 最高危开关等兼容变量与接口已不再门控执行，配置里留着也不会拦截（见 `.env.example` 注释）。
+- Worker / 旧工具路径（Bash / 自定义工具 / MCP / webfetch）提交后直接执行，不逐项等待人工确认；风险等级（LOW / MEDIUM / HIGH / CRITICAL）只作标注与排序提示，以工具注册表为准。
+- Scope 是任务范围信息：随任务保存，供资产发现、上下文与报表读取；填得准有助于发现与报告质量。目标是否在授权内，由操作者在建任务时负责。
+- 子系统可整体开关：「AI 控制中心」的五项开关（真实工具执行、session/隧道、资产探测、内网发现、egress 出口代理）默认开，可运行时切换、`=off` 显式关，重启后以 `.env` 为准。
+- 工具参数做注入校验：命令以 argv 数组执行、不拼 shell，拒绝 shell 注入与目标参数注入。
+- 全量审计：工具执行、调度与开关切换都有记录，结论区分 confirmed / suspected / insufficient 并锚定证据。
 
 ## 工具系统与工具路径
 
@@ -324,7 +365,7 @@ ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/usr/bin/nmap
 ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 ```
 
-全部 10 个变量见 `.env.example`。真实执行总开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关）；执行不设审批/范围门控，参数校验拒绝 shell 注入与目标参数注入，命令以 argv 数组执行、不拼 shell。
+全部 10 个变量见 `.env.example`。真实执行总开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关）。
 
 ## 网络搜索来源
 
@@ -347,7 +388,8 @@ ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 ## 数据与数据库
 
 - 所有数据（任务、发现、LLM 配置、账号）都存在 PostgreSQL 里。**删代码、重新 clone 不会清数据**，LLM 配置还在是正常的。
-- 本地构建版本号显示 `next-local` 是正常的：正式版本号只在打 `v*` 标签发布 Release 时产生，推送代码不会变版本号。检查更新指向本仓库 `huocai250/ARTEX-NEXT`；还没发布正式 Release 时提示「尚未发布正式版本」属预期。
+- 数据库迁移版本化（版本 + 校验和，可回滚），升级时自动执行。
+- 健康检查会真查数据库：DB 不可用时健康接口返回 503，不会假装正常。
 - 署名行在「系统配置」页底部。
 
 ### 清除数据库（全部数据清零）
@@ -363,11 +405,11 @@ DROP DATABASE artex;
 CREATE DATABASE artex OWNER artex;
 ```
 
-重启程序会自动建表，回到全新状态。用 `artex` 用户连会提示权限不足（没有建库权限），必须用 `postgres` 超级用户；Termux 上超级用户是 `$(whoami)`。
+重启程序会自动建表，回到全新状态。用 `artex` 用户连会提示权限不足（没有建库权限），必须用 `postgres` 超级用户；Termux 上超级用户是 `$(whoami)`，macOS Homebrew 上是你的 macOS 用户名。
 
 ## 配置参考（.env 常用项）
 
-完整模板见 `.env.example`。常用项：
+完整模板见 `.env.example`（全部变量有注册表登记，含防漂移测试；密钥类变量无默认值）。常用项：
 
 | 变量 | 说明 |
 |---|---|
@@ -378,17 +420,20 @@ CREATE DATABASE artex OWNER artex;
 | `DEEPSEEK_API_KEY` 等 | 可选。页面里填的 Key 优先；环境变量只作默认配置来源，占位符视为未配置 |
 | `ARTEX_NEXT_TOOL_EXEC` | 真实工具执行 `on`（默认）/ `off` |
 | `ARTEX_NEXT_TOOL_<工具名>_PATH` | 外部工具二进制路径，见工具系统一节 |
-| `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | 可选的全局范围信息。任务目标会自动推导，一般不用填；不作执行拦截 |
+| `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | 可选的全局范围信息。任务目标会自动推导，一般不用填 |
 
-> `.env` 里有真实密码和 Key，**不要提交到仓库、不要截图外发**。截图里露出过数据库密码的，装完请改掉。
+> `.env` 里有真实密码和 Key，**不要提交到仓库、不要截图外发**。截图里露出过数据库密码的，装完请改掉。配置文件写坏（JSON 语法错误）时程序会启动报错并指出问题，不会装没事用默认值蒙混。
 
 ## 常见问题 FAQ
+
+**Termux 上 browser MCP 显示 0 个工具 / 日志报 `Unsupported platform: android`？**
+正常现象：Playwright 不支持 Android，browser MCP 在 Termux 本机起不来，其他功能不受影响。关掉 browser MCP 或改远程 http 模式，详见 [Termux 一节](#-termux-已知限制browser-mcp-工具为-0-个正常现象不用修)。
 
 **双击 exe 闪退 / 打不开？**
 新版不会闪退：数据库没配好或端口被占时窗口停住打印原因。先确认 PostgreSQL 在跑、`config.json` / `.env` 里的密码一致、8787 没被占用。
 
 **启动日志有红字 / 橙字？**
-橙字一般是 Docker 没开（本地模式不用管）。MCP 浏览器相关提示在新版已降级：启动预初始化、设任务目标后自动启用，不再报红。
+橙字一般是 Docker 没开（本地模式不用管）。MCP 浏览器相关提示已降级：启动预初始化、设任务目标后自动启用（Termux 例外，见上）。
 
 **连接测试 401 Authentication Fails？**
 Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中心和模型接入是同步的，只改一处即可。
@@ -403,7 +448,7 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 内置适配器不用装；需要外部二进制的工具按[工具路径](#工具系统与工具路径)填 `.env` 后重启。
 
 **`git pull` 提示本地修改会被覆盖？**
-`git stash` 后再 `git pull`。
+`git stash` 后再 `git pull`，拉完 `git stash pop`。
 
 **PowerShell 脚本中文乱码 / 解析错误？**
 脚本已带 UTF-8 BOM 修复；拉最新代码。自己改 `.ps1` 时保持 UTF-8 BOM。
@@ -411,16 +456,24 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 **Go 下载依赖失败（proxy.golang.org 连不上）？**
 脚本自动检测换镜像；仍失败手动设 `go env -w GOPROXY=https://goproxy.cn,direct` 后重试。
 
-**版本显示 `next-local`、检查更新说没有正式版本？**
-本地构建的正常状态。打 `v*` 标签（如 `v1.0.0`）推送后，Release 工作流自动发布正式版。
+**版本显示 `next-local`？**
+本地构建的正常状态。正式版看 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases)（当前 v1.1.0）。
 
 **数据删了代码还在 / 删了代码数据还在？**
 数据在 PostgreSQL。清数据见[清除数据库](#清除数据库全部数据清零)。
 
+## 开发与 CI
+
+- 后端：`go vet ./...`、`go test ./...`（含 PostgreSQL 真库测试，CI 用 postgres:16 service）。
+- 前端：`cd web && npm ci && npx tsc --noEmit && npm test`。
+- CI：push / PR 自动触发，后端（go vet + go test，带 PG 真库）与前端（tsc + 全量测试）双 job，见仓库 Actions 页。
+- 发布：打 `v*` 标签推送，Release 工作流自动抽取 CHANGELOG 对应段落作为 Release Notes 并发布多平台 zip。
+- 开发与验收文档在 [`docs/upgrade/`](docs/upgrade/)：最终报告、用户指南、故障排查、验收清单；自检脚本 `deploy/selfcheck.sh` / `deploy/selfcheck.ps1`。
+
 ## 安全边界
 
-- 只测你拥有或已获明确授权的目标；系统不设审批/范围门控，执行前由操作者确认目标授权
-- 风险等级只作标注，不拦截执行；Scope 只作任务范围信息，不作执行校验
+- 只测你拥有或已获明确授权的目标；执行前由操作者确认目标授权
+- 风险等级作标注与排序提示；Scope 作任务范围信息
 - 真实凭据最小化处理：Key 只存模型接入一处、不回显、不外传、不硬编码，日志自动脱敏
 - 不做隐蔽持久化，不做未授权接管
 - 所有结论区分 confirmed / suspected / insufficient，证据锚定，不编造漏洞
@@ -438,13 +491,11 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
     │             │
     │        Coordinator（攻击面 / 参谋 / 续跳 / 内网统一调度）
     │
-    ├── LLM Gateway：多供应商 · 多网关 · 选路 / 熔断 / 故障转移 / 成本统计
+    ├── LLM Gateway：多供应商 · 多网关 · 选路 / 熔断 / 故障转移 / 成本统计（llmcore 统一记账）
     ├── Tool Registry：工具注册 · 风险等级标注 · 执行审计
     ├── 审计：工具执行与调度全量记录
     └── PostgreSQL：版本化迁移 · 配额落库 · 全量审计
 ```
-
-开发与验收文档在 [`docs/upgrade/`](docs/upgrade/)：最终报告、用户指南、故障排查、验收清单、自检脚本（`deploy/selfcheck.sh` / `deploy/selfcheck.ps1`）。
 
 ## 参考项目
 
@@ -463,7 +514,7 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
 
 <div align="center">
 
-**ARTEX-NEXT · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
+**ARTEX-NEXT v1.1.0 · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
 
 仅限授权目标使用，违者自负
 
