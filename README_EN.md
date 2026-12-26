@@ -9,6 +9,8 @@ Multi-provider · Multi-gateway · Multi-model · Cross-platform
 [简体中文](README.md) | **English**
 
 <p>
+  <img src="https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square" alt="Release" />
+  <img src="https://github.com/huocai250/ARTEX-NEXT/actions/workflows/ci.yml/badge.svg" alt="CI" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL" />

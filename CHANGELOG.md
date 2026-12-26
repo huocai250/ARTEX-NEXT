@@ -4,6 +4,39 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
+ARTEX-NEXT v1.1.0：四批优化收官——文档与代码对齐、API 规范化、前端瘦身、代码重组、CI 全绿。
+
+### 📚 文档对齐
+- README / .env.example / compose / deploy 文档 / USER-GUIDE / prompts / selfcheck 全面清理过期审批描述，与直接执行设计对齐
+- 英文 README 从中文完整重译，链接全部指向本仓库，删除上游死链
+
+### 🐛 后端修复
+- CORS 补 PATCH，17 条 PATCH 路由跨域预检恢复
+- /api/gc 不再假成功，改返回 501
+- stats 改 COUNT 查询，不再把 10 万行载入内存计数
+- 错误信封统一：request_id 全链路、500 脱敏、404/405 规范化
+- 列表截断标注 truncated/total，不再静默截断
+
+### ⚡ 前端瘦身
+- 年度总结弹窗、i18n 英文包、任务详情 10 个 Tab 全部懒加载，首包大幅减小
+- 删除 FullCalendar、flags.css 等死代码，fmtBytes 十一份去重
+- 字体修复：删除 15 个假别名字体，只留真实 Geist 三款
+
+### 🏗️ 代码重组
+- server.go 5311 行拆为 17 个文件，repair*.go 40 个文件按领域改名
+- LLM 三栈统一 llmcore 记账，补缓存/思考 token 漏记
+- 部署收敛：删 bench compose、env 透传补齐 16 变量、默认值统一
+
+### ✅ 质量与 CI
+- 新增 GitHub Actions CI：后端 go vet/test（含 PostgreSQL 16 service 真库）+ 前端 tsc/npm test，双绿
+- PG 真库 11 败修复（llm_usage 并入主 schema、deadlock 有界重试等），28 包全绿
+- 前端测试 142/142 全绿
+
+### 📦 安装
+下载附件五平台 zip 之一解压运行，或按 README 快速开始 Docker 部署。仅供授权安全测试使用。
+
 ## [1.0.0] - 2026-12-26
 
 ARTEX-NEXT 首个正式版（作者：火柴(huocai250)，参考 RuoJi6/ARTEX、huocai250/ARTEX-Pro、
