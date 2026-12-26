@@ -351,13 +351,15 @@ func TestRepair6ScopeIntersectionEvidence(t *testing.T) {
 		t.Fatal("无共同目标交集应为空")
 	}
 	// 证据锚定已改为非阻断统计：无 evidence_refs 的建议不再被拒绝。
+	// 目标用 localhost（/etc/hosts 解析），不依赖外部 DNS：a.example.com
+	// 在无 fake-DNS 的 CI 环境会真实查询失败，与本用例意图无关。
 	sys := NewToolSystem(NewToolRegistry())
 	if err := sys.RegisterBuiltins(); err != nil {
 		t.Fatal(err)
 	}
 	running := &Task{ID: "t1", State: TaskRunning, Scope: local}
 	if _, err := sys.ExecuteSuggestion(context.Background(), running, ToolSuggestion{
-		Tool: "dns_lookup", Target: "a.example.com"}); err != nil {
+		Tool: "dns_lookup", Target: "localhost"}); err != nil {
 		t.Fatalf("无证据建议不应被拒绝: %v", err)
 	}
 }

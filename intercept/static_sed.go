@@ -135,6 +135,23 @@ func applyStaticSed(content string, subs []staticSedSubstitution) (string, bool)
 	return content, true
 }
 
+// systemExecutable reports whether name resolves through PATH (or an explicit
+// system path) to the system copy of base. The PATH entry itself must be
+// /bin/<base> or /usr/bin/<base>; the symlink target may live elsewhere
+// (merged-usr, uutils coreutils multicall, busybox) as long as it is a native
+// binary, so distro layout differences do not reject known commands.
+func systemExecutable(name, base string) bool {
+	executable, err := exec.LookPath(name)
+	if err != nil {
+		return false
+	}
+	if executable != "/bin/"+base && executable != "/usr/bin/"+base {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(executable)
+	return err == nil && nativeInterpreterFile(resolved)
+}
+
 func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target string, generated map[string]scriptReference) (string, string, bool) {
 	if len(args) != 3 {
 		return "", "", false
@@ -143,12 +160,7 @@ func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target st
 	if !known || (name != "sed" && name != "/bin/sed" && name != "/usr/bin/sed") {
 		return "", "", false
 	}
-	executable, err := exec.LookPath(name)
-	if err != nil {
-		return "", "", false
-	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil || (executable != "/bin/sed" && executable != "/usr/bin/sed") || !nativeInterpreterFile(executable) {
+	if !systemExecutable(name, "sed") {
 		return "", "", false
 	}
 	program, known := staticWord(args[1])
@@ -306,13 +318,7 @@ func staticSedPrefixKnown(tree *syntax.File, target *syntax.Stmt, remaining *int
 					safe = false
 				}
 			case "cat", "mkdir", "chmod", "sed":
-				executable, err := exec.LookPath(name)
-				if err != nil {
-					safe = false
-					break
-				}
-				executable, err = filepath.EvalSymlinks(executable)
-				if err != nil || (executable != "/bin/"+base && executable != "/usr/bin/"+base) || !nativeInterpreterFile(executable) {
+				if !systemExecutable(name, base) {
 					safe = false
 					break
 				}
