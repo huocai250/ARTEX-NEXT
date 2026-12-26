@@ -51,6 +51,8 @@ var (
 		"用户暂停了正在运行的 Worker。本次调用被取消，意图转为 paused；已经登记的意图、事实、漏洞和活动记录全部保留，恢复后从头重新执行")
 	AbortWorkCancelledByUser = cause("work_cancelled_by_user", "用户删除了这条 Worker 意图",
 		"用户删除了正在运行的 Worker。本次调用被取消；Worker 退出写入区后，服务端按用户选择的删除模式处理该意图——假删除仅标记为已删除并保留全部产出，真删除会级联移除该意图及仅由它支撑的下游节点")
+	AbortWorkStaleReaped = cause("work_stale_reaped", "Worker 意图长时间无活动，僵死回收",
+		"该意图在僵死阈值内没有任何活动（无工具调用、无活动记录），引擎判定其挂死并取消本次运行；意图退回 frontier(open) 等待重新领取，已写入的事实和资产保留。阈值默认与单次运行预算挂钩（预算+宽限，无预算时 2 小时），可用 ARTEX_WORKER_STALE_SECONDS 覆盖，设为负数关闭回收")
 	AbortWorkFinished = cause("work_finished", "Worker 已正常结束并释放 context",
 		"Worker 已正常结束，引擎在 detachWork 中释放其 context 资源。这不是运行中断；若它出现在中断消息中，说明取消与收场事件发生了竞态")
 	AbortPausedRaceGuard = cause("paused_race_guard", "任务暂停期间拒绝启动新运行",

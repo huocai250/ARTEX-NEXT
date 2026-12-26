@@ -1175,10 +1175,17 @@ func (s *ExplorationStore) FindingIntentsTerminal() (map[int64]int64, error) {
 
 // Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
 func (s *ExplorationStore) Frontier(limit int) ([]*Node, error) {
+	return s.FrontierContext(context.Background(), limit)
+}
+
+// FrontierContext is Frontier with caller cancellation/deadline. The claim
+// path runs under the worker-pool lock, so it passes a bounded ctx: a hung
+// DB must not wedge pool resize/delete behind an unbounded query (M2).
+func (s *ExplorationStore) FrontierContext(ctx context.Context, limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+	rows, err := s.db.QueryContext(ctxOrBackground(ctx), `SELECT `+nodeCols+` FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='intent' AND state='open'
 ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	if err != nil {
@@ -1212,7 +1219,13 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
+	return s.ClaimIntentContext(context.Background(), id, owner)
+}
+
+// ClaimIntentContext is ClaimIntent with caller cancellation/deadline; see
+// FrontierContext for why the claim path needs a bounded ctx (M2).
+func (s *ExplorationStore) ClaimIntentContext(ctx context.Context, id int64, owner string) (bool, error) {
+	res, err := s.db.ExecContext(ctxOrBackground(ctx), `UPDATE exploration_nodes SET state='running', owner=$1
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID)
 	if err != nil {
 		return false, err

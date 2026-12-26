@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -74,6 +75,35 @@ const (
 	modelErrorRetries      = 2               // model_error 收场后额外重试的次数
 	modelErrorRetryBackoff = 3 * time.Second // 每次重试前的退避
 	workControlWaitTimeout = 30 * time.Second
+
+	// H4 僵死回收的保守阈值。心跳只在活动记录/工具边界刷新，长工具执行期间
+	// 本来就长时间不动（Bash 默认上限 600s），所以阈值必须远大于最长工具
+	// 时长：有 run 预算时取「预算 + max(15min, 预算/2)」——SDK 本应在预算
+	// 到点时打断并收尾，超过预算+宽限仍零活动才判定挂死；无预算
+	// (run_seconds=0) 时取 2 小时。ARTEX_WORKER_STALE_SECONDS 可覆盖
+	// （>0 显式秒数，负数关闭回收，0/未设走上述推导）。
+	defaultStaleNoBudget = 2 * time.Hour
+	staleGraceMin        = 15 * time.Minute
+)
+
+// 有界等待/重试的旋钮。做成 var 是为了测试能把它们缩到毫秒级；生产取值
+// 见各注释，改动前先想清楚上界。
+var (
+	// StopTask 等任务例程退出的上界（H4）：一个不响应 ctx 取消的挂死
+	// worker 不能无限拖住删除收尾，超时打日志后继续清理。
+	stopTaskWaitTimeout = 30 * time.Second
+	// 领取路径持 pool 锁做 DB 查询的整体上界（M2）：Frontier+ClaimIntent
+	// 共享这一个预算，DB 挂起时扩缩容/删除收尾最多被拖住这么久。
+	claimQueryTimeout = 5 * time.Second
+	// 领取遇 DB 错误后的退避（M2）：与「无意图」的 800ms 空转区分开，
+	// 故障 DB 不被每槽高频打。
+	claimErrorBackoff = 3 * time.Second
+	// 意图终态落库的有界重试（M1）：总尝试次数与首退避（逐次翻倍，
+	// 默认总等待约 1.5s）。CAS 冲突不重试——那是别人已落终态。
+	intentStateWriteAttempts = 5
+	intentStateWriteBackoff  = 100 * time.Millisecond
+	// 僵死看门狗的巡检间隔上界（实际取 min(此值, 阈值/4)）。
+	staleWatchdogInterval = 30 * time.Second
 )
 
 var errWorkControlConflict = errors.New("work control conflict")
@@ -130,6 +160,12 @@ type Engine struct {
 	// runWorkerStep has stopped writing and committed its final state.
 	workMu sync.Mutex
 	work   map[int64]*workExecution
+
+	// intentBeat is the per-intent heartbeat behind stale-work reaping (H4):
+	// intentID -> *intentHeartbeat, refreshed on every activity record and
+	// tool boundary of that intent's run. Unlike lastAct (task-level, UI
+	// only) this one is consumed by the watchdog in runIntentInner.
+	intentBeat sync.Map
 
 	// steerBox queues planner course-corrections for a running work (keyed by intent
 	// id). The worker's PreToolUse hook drains it before its next tool call and hands
@@ -307,6 +343,26 @@ func (e *Engine) waitForRoutines(timeout time.Duration) bool {
 	}
 }
 
+// waitGroupTimeout waits for wg up to timeout, reporting whether it drained.
+// The helper goroutine it spawns exits whenever wg eventually drains; on
+// timeout it stays parked on wg.Wait (one goroutine per timed-out wait,
+// bounded by the number of StopTask/shutdown calls, not by work volume).
+func waitGroupTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // StopTask permanently stops every long-lived goroutine and removes all Engine
 // state for a successfully deleted task. The delete barrier remains installed
 // until cleanup finishes, so no new task operation can race the teardown.
@@ -322,8 +378,11 @@ func (e *Engine) StopTask(taskID string) {
 		rt.cancel()
 	}
 	e.runtimeMu.Unlock()
-	if rt != nil {
-		rt.wg.Wait()
+	if rt != nil && !waitGroupTimeout(&rt.wg, stopTaskWaitTimeout) {
+		// H4: a routine that ignores ctx cancellation (hung worker) must not
+		// hang task deletion forever. Its ctx is already cancelled; proceed
+		// with cleanup and leave a loud trace instead of blocking the caller.
+		log.Printf("[engine] task %s StopTask 等待例程退出超时(%s)，继续清理（挂死例程 ctx 已取消，可能仍在跑）", taskID, stopTaskWaitTimeout)
 	}
 
 	e.execMu.Lock()
@@ -357,6 +416,12 @@ func (e *Engine) StopTask(taskID string) {
 		keyText, ok := key.(string)
 		if ok && strings.HasPrefix(keyText, taskID+"/") {
 			e.slotState.Delete(key)
+		}
+		return true
+	})
+	e.intentBeat.Range(func(key, value any) bool {
+		if beat, ok := value.(*intentHeartbeat); ok && beat.taskID == taskID {
+			e.intentBeat.Delete(key)
 		}
 		return true
 	})
@@ -480,11 +545,135 @@ func NewEngine(m *Manager) *Engine {
 	return e
 }
 
+// intentHeartbeat is one running intent's liveness signal (H4). lastAct is
+// refreshed on every activity record the run emits and on every tool
+// boundary (Pre/PostToolUse), so a healthy run — including one inside a
+// long tool call, whose silence is bounded by the tool timeout — keeps it
+// moving. Only a run that produces nothing at all for staleAfter is reaped.
+type intentHeartbeat struct {
+	taskID     string
+	name       string // worker slot, for logs
+	startedAt  time.Time
+	staleAfter time.Duration // 0 = reaping disabled for this run
+	lastAct    atomic.Int64  // unix nano of last activity
+}
+
+func (b *intentHeartbeat) touch() { b.lastAct.Store(time.Now().UnixNano()) }
+
+func (b *intentHeartbeat) idle(now time.Time) time.Duration {
+	return now.Sub(time.Unix(0, b.lastAct.Load()))
+}
+
+// resolveStaleThreshold derives the stale-reaping threshold for one run.
+// env is ARTEX_WORKER_STALE_SECONDS: empty/0 = derive from the run budget,
+// >0 = explicit seconds, <0 = disabled. An unparseable value falls back to
+// the derived threshold and reports err so the caller can log it — a typo
+// must neither silently disable reaping nor silently shrink the threshold
+// into long-tool territory.
+func resolveStaleThreshold(runTimeout time.Duration, env string) (threshold time.Duration, enabled bool, err error) {
+	derived := defaultStaleNoBudget
+	if runTimeout > 0 {
+		grace := runTimeout / 2
+		if grace < staleGraceMin {
+			grace = staleGraceMin
+		}
+		derived = runTimeout + grace
+	}
+	env = strings.TrimSpace(env)
+	if env == "" {
+		return derived, true, nil
+	}
+	secs, perr := strconv.ParseInt(env, 10, 64)
+	if perr != nil {
+		return derived, true, fmt.Errorf("ARTEX_WORKER_STALE_SECONDS=%q 不是整数秒，已回退推导阈值 %s", env, derived)
+	}
+	switch {
+	case secs < 0:
+		return 0, false, nil
+	case secs == 0:
+		return derived, true, nil
+	default:
+		return time.Duration(secs) * time.Second, true, nil
+	}
+}
+
+// watchStaleWork is the per-intent watchdog goroutine (H4). When the run has
+// produced no activity for staleAfter it cancels the work context with
+// AbortWorkStaleReaped; runIntentInner's settlement then returns the intent
+// to open for re-claim. It deliberately does NOT flip the DB state itself:
+// while the old Execute may still be running, requeueing in the DB would
+// let a second worker claim the same intent concurrently. If Execute
+// ignores cancellation the slot stays occupied, but the watchdog keeps
+// logging escalations so the loss is visible instead of silent. Exits when
+// done closes (runIntentInner returned, normally or via panic unwind).
+func (e *Engine) watchStaleWork(done <-chan struct{}, intentID int64, beat *intentHeartbeat, cancel context.CancelCauseFunc) {
+	interval := beat.staleAfter / 4
+	if interval > staleWatchdogInterval {
+		interval = staleWatchdogInterval
+	}
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var reapedAt, nextEscalation time.Time
+	for {
+		select {
+		case <-done:
+			return
+		case now := <-ticker.C:
+			if reapedAt.IsZero() {
+				if beat.idle(now) <= beat.staleAfter {
+					continue
+				}
+				reapedAt = now
+				esc := beat.staleAfter
+				if esc > 5*time.Minute {
+					esc = 5 * time.Minute
+				}
+				nextEscalation = now.Add(esc)
+				log.Printf("[worker %s] task %s 意图 #%d 僵死回收: %s 无活动（阈值 %s，run 始于 %s），取消本次运行，收场后退回 open 重领",
+					beat.name, beat.taskID, intentID, beat.idle(now).Round(time.Second), beat.staleAfter, beat.startedAt.Format(time.RFC3339))
+				cancel(agent.AbortWorkStaleReaped)
+				continue
+			}
+			if !now.Before(nextEscalation) {
+				log.Printf("[worker %s] task %s 意图 #%d 僵死回收后 %s 仍未退出（不响应 ctx 取消），槽位仍被占用",
+					beat.name, beat.taskID, intentID, now.Sub(reapedAt).Round(time.Second))
+				esc := beat.staleAfter
+				if esc > 5*time.Minute {
+					esc = 5 * time.Minute
+				}
+				nextEscalation = now.Add(esc)
+			}
+		}
+	}
+}
+
 // registerWork records the cancel for the work currently running intentID.
 func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
+	e.registerWorkTracked(intentID, "", "", 0, cancel)
+}
+
+// registerWorkTracked is registerWork plus the per-intent heartbeat the
+// stale watchdog consumes. Returns the heartbeat so the caller can start
+// the watchdog and touch it on activity.
+func (e *Engine) registerWorkTracked(intentID int64, taskID, name string, staleAfter time.Duration, cancel context.CancelCauseFunc) *intentHeartbeat {
+	beat := &intentHeartbeat{taskID: taskID, name: name, startedAt: time.Now(), staleAfter: staleAfter}
+	beat.touch()
 	e.workMu.Lock()
 	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
 	e.workMu.Unlock()
+	e.intentBeat.Store(intentID, beat)
+	return beat
+}
+
+// touchIntentBeat refreshes one intent's heartbeat (activity record or tool
+// boundary). No-op when the intent has no registered work (already settled).
+func (e *Engine) touchIntentBeat(intentID int64) {
+	if v, ok := e.intentBeat.Load(intentID); ok {
+		v.(*intentHeartbeat).touch()
+	}
 }
 
 // detachWork removes the live control handle once Execute has returned. complete
@@ -499,6 +688,7 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
 	}
 	e.workMu.Unlock()
+	e.intentBeat.Delete(intentID)
 	e.steerMu.Lock()
 	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
 	e.steerMu.Unlock()
@@ -563,15 +753,47 @@ func (e *Engine) releaseWorkControl(intentID int64, run *workExecution, action s
 	e.workMu.Unlock()
 }
 
+// boundedWriteRetry runs one intent state write with bounded retries (M1).
+// A transient DB failure used to leave the intent in running for the whole
+// process lifetime (only a restart's ResetRunningIntents recovered it);
+// now it gets intentStateWriteAttempts tries with doubling backoff. A CAS
+// conflict is NOT retried: another path already settled the intent, and
+// retrying would only delay the caller. Intermediate failures are logged
+// here; the final error is the caller's to log with its context.
+func boundedWriteRetry(label string, fn func() error) error {
+	backoff := intentStateWriteBackoff
+	var err error
+	for attempt := 1; attempt <= intentStateWriteAttempts; attempt++ {
+		if err = fn(); err == nil {
+			if attempt > 1 {
+				log.Printf("[engine] %s 第 %d 次尝试落库成功", label, attempt)
+			}
+			return nil
+		}
+		if errors.Is(err, db.ErrIntentStateConflict) {
+			return err
+		}
+		if attempt == intentStateWriteAttempts {
+			break
+		}
+		log.Printf("[engine] %s 落库失败（第 %d/%d 次，%s 后重试）: %v", label, attempt, intentStateWriteAttempts, backoff, err)
+		time.Sleep(backoff)
+		backoff *= 2
+	}
+	return err
+}
+
 func transitionIntentState(store *db.ExplorationStore, intentID int64, expected, state string) error {
-	changed, err := store.CompareAndSetIntentState(intentID, expected, state)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		return fmt.Errorf("%w: 意图 %d 不再是 %s 状态", db.ErrIntentStateConflict, intentID, expected)
-	}
-	return nil
+	return boundedWriteRetry(fmt.Sprintf("意图 #%d 状态 %s->%s", intentID, expected, state), func() error {
+		changed, err := store.CompareAndSetIntentState(intentID, expected, state)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return fmt.Errorf("%w: 意图 %d 不再是 %s 状态", db.ErrIntentStateConflict, intentID, expected)
+		}
+		return nil
+	})
 }
 
 // SteerWork queues a mid-run course-correction for the work running intentID (the
@@ -626,6 +848,10 @@ type steerHooks struct {
 	limit int
 	// label 形如 "worker-1 · #42"，只用于日志。
 	label string
+	// onActivity refreshes the intent heartbeat at tool boundaries (H4):
+	// PreToolUse marks a tool starting, PostToolUse it returning, so the
+	// watchdog's silence window for a long tool is exactly its duration.
+	onActivity func()
 }
 
 // 空转回合(只有思考、既无正文也无工具调用)续跑次数的默认值，与 SDK 空响应重试的
@@ -663,6 +889,9 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	if h.onActivity != nil {
+		h.onActivity()
+	}
 	if msg, ok := h.drain(); ok {
 		return true, "【规划者实时纠偏】" + msg +
 			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
@@ -674,6 +903,9 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 }
 
 func (h steerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.onActivity != nil {
+		h.onActivity()
+	}
 	if h.inner != nil {
 		h.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
@@ -1134,19 +1366,31 @@ func (e *Engine) workerLoopOnce(ctx context.Context, t *Task, slot WorkerSlot, c
 	defer release()
 	// A resize and the next claim share the pool lock. Once retirement is
 	// requested this loop cannot claim again; execution keeps the task context.
-	intent := func() *db.Node {
+	// The claim queries run under idleCtx (retire/shutdown cancels them) with
+	// claimQueryTimeout as the overall bound, so a hung DB cannot wedge the
+	// pool lock — and with it resize and delete teardown — indefinitely (M2).
+	intent, claimErr := func() (*db.Node, error) {
 		control.pool.mu.Lock()
 		defer control.pool.mu.Unlock() // a claim panic must not wedge the pool lock
 		if idleCtx.Err() != nil {
-			return nil
+			return nil, nil
 		}
-		return e.claimNext(t, name)
+		return e.claimNext(idleCtx, t, name)
 	}()
 	if intent != nil {
 		log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
 		e.runIntent(ctx, t, name, worker, intent, "", "")
 	}
 	release()
+	if claimErr != nil {
+		if idleCtx.Err() != nil {
+			return true // retired/shutting down mid-claim: not a DB fault
+		}
+		// M2: a DB failure is not "no intents". Log it and back off longer
+		// than the idle poll so a faulting DB is not hammered per slot.
+		log.Printf("[worker %s] task %s 领取意图失败（DB 错误，%s 后重试）: %v", name, t.ID, claimErrorBackoff, claimErr)
+		return sleepCtx(idleCtx, claimErrorBackoff)
+	}
 	if intent == nil {
 		return sleepCtx(idleCtx, 800*time.Millisecond)
 	}
@@ -1211,6 +1455,7 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
 	emit := func(r db.Activity) {
+		e.touchIntentBeat(intent.ID) // per-intent heartbeat (H4)
 		if r.Kind == "tool_result" && r.IsError && e.proxyFailure != nil && isGlobalProxyDialFailure(errors.New(r.Detail+" "+r.Summary)) {
 			e.proxyFailure(t.ID, errors.New(r.Detail+" "+r.Summary))
 		}
@@ -1228,7 +1473,23 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 	}
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
-	e.registerWork(intent.ID, workCancel)
+	// H4: per-intent heartbeat + stale watchdog. The threshold is derived
+	// from this worker's own run budget (see resolveStaleThreshold) so a
+	// long tool call — silent by design, bounded by the tool timeout —
+	// cannot trip it; only a run silent past budget+grace is reaped.
+	staleAfter, staleEnabled, staleErr := resolveStaleThreshold(worker.RunTimeout(), os.Getenv("ARTEX_WORKER_STALE_SECONDS"))
+	if staleErr != nil {
+		log.Printf("[worker %s] task %s 意图 #%d %v", name, t.ID, intent.ID, staleErr)
+	}
+	if !staleEnabled {
+		staleAfter = 0
+	}
+	beat := e.registerWorkTracked(intent.ID, t.ID, name, staleAfter, workCancel)
+	watchDone := make(chan struct{})
+	defer close(watchDone) // stops the watchdog on return and on panic unwind
+	if staleEnabled && staleAfter > 0 {
+		go e.watchStaleWork(watchDone, intent.ID, beat, workCancel)
+	}
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -1242,17 +1503,19 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
-		inner:  t.Guard.Hooks(),
-		drain:  func() (string, bool) { return e.drainSteer(iid) },
-		nudges: &atomic.Int64{},
-		limit:  e.emptyTurnNudgeLimit(),
-		label:  label,
+		inner:      t.Guard.Hooks(),
+		drain:      func() (string, bool) { return e.drainSteer(iid) },
+		nudges:     &atomic.Int64{},
+		limit:      e.emptyTurnNudgeLimit(),
+		label:      label,
+		onActivity: func() { e.touchIntentBeat(iid) },
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	// executeOnce keeps the LLM-call counter balanced even when Execute panics
 	// (runIntent's recover settles the intent; a leaked count would pin the
 	// task's "LLM active" indicator on forever).
 	executeOnce := func() (harness.TerminalReason, agent.WriteCounts, error) {
+		e.touchIntentBeat(intent.ID)
 		e.BeginLLMCall(t.ID)
 		defer e.EndLLMCall(t.ID)
 		if hasChatMessage {
@@ -1336,8 +1599,10 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 	if ectx.Err() != nil && e.isSettling(t.ID) {
 		if err := transitionIntentState(t.Store, intent.ID, "running", "exhausted"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 超时收尾状态落库失败: %v", name, t.ID, intent.ID, err)
-		} else {
-			_ = t.Store.SetIntentExhaustedReason(intent.ID, "task_settling")
+		} else if rerr := boundedWriteRetry(fmt.Sprintf("意图 #%d exhausted 原因落库", intent.ID), func() error {
+			return t.Store.SetIntentExhaustedReason(intent.ID, "task_settling")
+		}); rerr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d exhausted 原因 task_settling 落库失败: %v", name, t.ID, intent.ID, rerr)
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 因任务超时收尾结束(exhausted)，写回 %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
@@ -1351,6 +1616,20 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 		}
 		log.Printf("[worker %s] task %s 意图 #%d 因任务已完成而取消(stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
+		return true
+	}
+	// H4 stale reaping: the watchdog cancelled this run for producing no
+	// activity past its threshold. That is not a failure and not a planner
+	// kill — return the intent to open so it is re-claimed (transcript
+	// resume continues where it left off) instead of stranding it stopped.
+	if errors.Is(workCause, agent.AbortWorkStaleReaped) {
+		if err := transitionIntentState(t.Store, intent.ID, "running", "open"); err != nil {
+			log.Printf("[worker %s] task %s 意图 #%d 僵死回收退回 open 落库失败: %v", name, t.ID, intent.ID, err)
+		} else {
+			log.Printf("[worker %s] task %s 意图 #%d 僵死回收完成，已退回 open 等待重领", name, t.ID, intent.ID)
+		}
+		e.touch(t.ID)
+		t.Notify()
 		return true
 	}
 	// killed by the planner: mark stopped (don't write back results, don't auto-reclaim).
@@ -1382,16 +1661,34 @@ func (e *Engine) runIntentInner(ctx context.Context, t *Task, name string, worke
 		log.Printf("[worker %s] intent %d 运行超时(exhausted)，收尾后写回 %s", name, intent.ID, wrote)
 		exhaustReason = "timeout"
 	}
+	// M1: terminal writes retry with bounds (transitionIntentState /
+	// boundedWriteRetry) and a final failure is reported as such — the
+	// closing log must not claim "结束: blocked" when nothing landed.
+	var stateWriteErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
-		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
+		stateWriteErr = boundedWriteRetry(fmt.Sprintf("意图 #%d 配额 blocked 落库", intent.ID), func() error {
+			return t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
+		})
+		if stateWriteErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d 配额 blocked 落库失败: %v", name, t.ID, intent.ID, stateWriteErr)
+		}
 	} else {
-		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
-			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)
+		stateWriteErr = transitionIntentState(t.Store, intent.ID, "running", state)
+		if stateWriteErr != nil {
+			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateWriteErr)
 		} else if exhaustReason != "" {
-			_ = t.Store.SetIntentExhaustedReason(intent.ID, exhaustReason)
+			if rerr := boundedWriteRetry(fmt.Sprintf("意图 #%d exhausted 原因落库", intent.ID), func() error {
+				return t.Store.SetIntentExhaustedReason(intent.ID, exhaustReason)
+			}); rerr != nil {
+				log.Printf("[worker %s] task %s 意图 #%d exhausted 原因 %s 落库失败: %v", name, t.ID, intent.ID, exhaustReason, rerr)
+			}
 		}
 	}
-	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
+	if stateWriteErr != nil {
+		log.Printf("[worker %s] task %s 意图 #%d 结束: %s（终态落库失败，意图可能仍为 running，写回 %s）", name, t.ID, intent.ID, state, wrote)
+	} else {
+		log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
+	}
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
@@ -1518,12 +1815,26 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
-func (e *Engine) claimNext(t *Task, name string) *db.Node {
-	fr, _ := t.Store.Frontier(20)
+// claimNext claims the highest-priority open intent for slot name. Caller
+// holds the pool lock, so both queries share one claimQueryTimeout budget
+// derived from ctx (M2). (nil, nil) means the frontier is empty or every
+// candidate was claimed by someone else; a non-nil error is a DB failure
+// the caller logs and backs off on — the two used to be indistinguishable.
+func (e *Engine) claimNext(ctx context.Context, t *Task, name string) (*db.Node, error) {
+	cctx, cancel := context.WithTimeout(ctx, claimQueryTimeout)
+	defer cancel()
+	fr, err := t.Store.FrontierContext(cctx, 20)
+	if err != nil {
+		return nil, fmt.Errorf("frontier 查询: %w", err)
+	}
 	for _, in := range fr {
-		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
-			return in
+		ok, err := t.Store.ClaimIntentContext(cctx, in.ID, name)
+		if err != nil {
+			return nil, fmt.Errorf("领取意图 #%d: %w", in.ID, err)
+		}
+		if ok {
+			return in, nil
 		}
 	}
-	return nil
+	return nil, nil
 }

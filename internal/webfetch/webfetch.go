@@ -29,13 +29,25 @@ import (
 
 // New keeps the SDK's schema, permission checks and tool metadata.
 func New(cfg actool.WebFetchConfig) actool.CoreTool {
+	tool, _ := NewSessionTool(cfg)
+	return tool
+}
+
+// NewSessionTool is New plus the idle-connection closer for the tool's
+// HTTP clients. A fresh tool (and 1–2 Transports) is built per agent
+// session; the session owner must call closeIdle when the session ends so
+// pooled sockets/goroutines do not accumulate for the process lifetime.
+// IdleConnTimeout bounds the leak for callers that cannot close, but
+// explicit close releases them immediately at session end.
+func NewSessionTool(cfg actool.WebFetchConfig) (actool.CoreTool, func()) {
 	base := actool.NewWebFetch(cfg)
+	run, closeIdle := webFetchRunner(cfg)
 	return actool.Build(actool.Spec{
 		Name: base.Name(), Description: base.Description(), Prompt: base.Prompt(),
 		Schema: base.InputSchema(), Permissions: base.CheckPermissions,
 		ReadOnly: base.IsReadOnly, Concurrent: base.IsConcurrencySafe,
-		Run: webFetchRunner(cfg),
-	})
+		Run: run,
+	}), closeIdle
 }
 
 const maxFetchBytes = 2 << 20 // 2 MiB
@@ -52,7 +64,17 @@ var fetchAttemptTimeout = 30 * time.Second
 // the SSRF dial guard), and a bad CA must not quietly become system-roots
 // verification that fails later with a misleading TLS error.
 func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
-	tr := &http.Transport{}
+	// Not a zero-value Transport: idle connections must expire (the zero
+	// value keeps them forever), and HTTP/2 must be attempted explicitly —
+	// a custom DialContext/TLSClientConfig otherwise disables it silently
+	// and h2-only sites fail in a way the direct fallback cannot fix.
+	// Values mirror http.DefaultTransport where they overlap.
+	tr := &http.Transport{
+		ForceAttemptHTTP2:     true,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	if cfg.Proxy == "" {
 		// Direct dial from the control plane: enforce the SSRF policy per
 		// connection (covers redirects and DNS rebinding).
@@ -180,7 +202,29 @@ type fetchOutcome struct {
 	attemptCtx context.Context
 }
 
-func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+// logHost extracts just the host for server logs: full URLs can carry
+// signed query strings/tokens that do not belong in the log file.
+func logHost(rawURL string) string {
+	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "(unparseable)"
+}
+
+// loggableErr strips the *url.Error wrapper (which embeds the full URL)
+// for server logs, keeping the underlying transport cause.
+func loggableErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err
+	}
+	return err
+}
+
+// webFetchRunner builds the fetch closure plus closeIdle, which closes the
+// pooled idle connections of both clients (proxied + direct fallback) at
+// session end. Safe to call more than once and when cfgErr != nil.
+func webFetchRunner(cfg actool.WebFetchConfig) (func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error), func()) {
 	client, cfgErr := newFetchClient(cfg)
 	// direct is the no-proxy fallback used when a proxied fetch fails for a
 	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2
@@ -197,6 +241,21 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		// no request is ever issued on a misconfigured client (in particular
 		// a bad proxy never degrades into an unguarded direct fetch).
 		log.Printf("[webfetch] 配置错误，抓取已禁用直至修正: %v", cfgErr)
+	}
+	closeIdle := func() {
+		closed := 0
+		for _, c := range []*http.Client{client, direct} {
+			if c == nil {
+				continue
+			}
+			if tr, ok := c.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+				closed++
+			}
+		}
+		if closed > 0 {
+			log.Printf("[webfetch] session 结束，关闭 %d 个 client 的空闲连接", closed)
+		}
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {
@@ -253,18 +312,32 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 			if out != nil {
 				proxyStatus = out.statusCode
 			}
+			// Server-side trace of the bypass (host only): a fetch that
+			// skipped the recording proxy must not be an audit blind spot.
+			if proxyStatus != 0 {
+				log.Printf("[webfetch] host=%s 代理返回 %d，尝试直连回退", logHost(in.URL), proxyStatus)
+			} else {
+				log.Printf("[webfetch] host=%s 经代理失败，尝试直连回退: %v", logHost(in.URL), loggableErr(err))
+			}
 			if out2, err2 := attempt(direct); err2 == nil {
 				out, err, fellBack = out2, nil, true
+				log.Printf("[webfetch] host=%s 直连回退成功 status=%d（本次未经记录代理）", logHost(in.URL), out.statusCode)
 			} else if proxyStatus != 0 {
 				// The proxy answered 502/504 and direct failed too: report
 				// both, not just the direct error.
+				log.Printf("[webfetch] host=%s 代理返回 %d 且直连回退失败: %v", logHost(in.URL), proxyStatus, loggableErr(err2))
 				return actool.Errorf(fmt.Sprintf("Error fetching URL: 代理返回 %d，直连回退亦失败: %v", proxyStatus, err2)), nil
 			} else {
+				log.Printf("[webfetch] host=%s 直连回退亦失败: %v", logHost(in.URL), loggableErr(err2))
 				err = err2 // surface the direct failure (more representative of the target)
 			}
 		}
 		if err != nil {
+			log.Printf("[webfetch] host=%s 抓取失败: %v", logHost(in.URL), loggableErr(err))
 			return actool.Errorf("Error fetching URL: " + err.Error()), nil
+		}
+		if out.readErr != nil {
+			log.Printf("[webfetch] host=%s 响应体读取不完整（已读 %d 字节）: %v", logHost(in.URL), len(out.body), loggableErr(out.readErr))
 		}
 		body := out.body
 		header := fmt.Sprintf("[%d %s] %s\n", out.statusCode, http.StatusText(out.statusCode), in.URL)
@@ -302,7 +375,7 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 			rendered = string(body)
 		}
 		return actool.Text(truncate(header+strings.TrimSpace(rendered), 50000)), nil
-	}
+	}, closeIdle
 }
 
 // shouldFallback reports whether a proxied attempt failed in a way a direct

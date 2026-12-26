@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -343,5 +346,80 @@ func TestFallbackHasIndependentBudget(t *testing.T) {
 	text := result.Flatten()
 	if result.IsError || !strings.Contains(text, "direct-ok") {
 		t.Fatalf("fallback starved by shared budget: %+v (elapsed %v)", result, time.Since(start))
+	}
+}
+
+// 第二批：Transport 不再零值——空闲连接有过期、HTTP/2 显式尝试。
+func TestTransportIdleTimeoutAndHTTP2(t *testing.T) {
+	client, err := newFetchClient(actool.WebFetchConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type %T", client.Transport)
+	}
+	if tr.IdleConnTimeout != 90*time.Second {
+		t.Errorf("IdleConnTimeout = %s, want 90s", tr.IdleConnTimeout)
+	}
+	if !tr.ForceAttemptHTTP2 {
+		t.Error("ForceAttemptHTTP2 = false, want true (custom dial/TLS otherwise disables h2)")
+	}
+	if tr.DialContext == nil {
+		t.Error("direct client lost the SSRF dial guard")
+	}
+	proxied, err := newFetchClient(actool.WebFetchConfig{Proxy: "http://127.0.0.1:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptr := proxied.Transport.(*http.Transport)
+	if ptr.IdleConnTimeout == 0 || !ptr.ForceAttemptHTTP2 || ptr.Proxy == nil {
+		t.Errorf("proxied transport = idle %s h2 %v proxy %v", ptr.IdleConnTimeout, ptr.ForceAttemptHTTP2, ptr.Proxy != nil)
+	}
+}
+
+// 第二批：session 结束关空闲连接——closeIdle 后下一次抓取必须新建连接，
+// 且工具在关闭后仍可用（新 session 复用同一工具对象时不坏）。
+func TestCloseIdleConnections(t *testing.T) {
+	var newConns atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	tool, closeIdle := NewSessionTool(actool.WebFetchConfig{})
+	if result := callFetch(t, tool, server.URL, false); result.IsError {
+		t.Fatal(result.Flatten())
+	}
+	if result := callFetch(t, tool, server.URL, false); result.IsError {
+		t.Fatal(result.Flatten())
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("keep-alive reuse: new conns = %d, want 1", got)
+	}
+	closeIdle()
+	closeIdle() // idempotent
+	if result := callFetch(t, tool, server.URL, false); result.IsError {
+		t.Fatal(result.Flatten())
+	}
+	if got := newConns.Load(); got != 2 {
+		t.Fatalf("after closeIdle: new conns = %d, want 2 (idle conn was closed)", got)
+	}
+}
+
+// 第二批：日志脱敏——只记 host，错误剥掉带完整 URL 的 url.Error 包装。
+func TestLogSanitization(t *testing.T) {
+	if got := logHost("https://example.com:8443/path?token=secret"); got != "example.com:8443" {
+		t.Errorf("logHost = %q", got)
+	}
+	err := &url.Error{Op: "Get", URL: "https://example.com/?token=secret", Err: errors.New("connection refused")}
+	if got := loggableErr(err).Error(); strings.Contains(got, "secret") || !strings.Contains(got, "connection refused") {
+		t.Errorf("loggableErr = %q, want cause without URL/token", got)
 	}
 }

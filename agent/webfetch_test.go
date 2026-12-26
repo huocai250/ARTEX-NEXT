@@ -68,3 +68,16 @@ func TestAgentSessionUsesConfiguredWebFetch(t *testing.T) {
 		})
 	}
 }
+
+// 第二批：session Close 释放 WebFetch 空闲连接且幂等。
+func TestAgentSessionCloseReleasesIdleOnce(t *testing.T) {
+	closed := 0
+	s := &agentSession{closeIdle: func() { closed++ }}
+	s.Close()
+	s.Close()
+	if closed != 1 {
+		t.Fatalf("closeIdle called %d times, want 1", closed)
+	}
+	// No WebFetch installed: Close must still be safe.
+	(&agentSession{}).Close()
+}

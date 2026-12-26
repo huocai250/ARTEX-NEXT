@@ -145,6 +145,16 @@ func (w *Worker) SetRunTimeout(run time.Duration) {
 	w.runTimeout = run
 }
 
+// RunTimeout reports the per-intent wall-clock budget set by SetRunTimeout
+// (0 = unlimited). The engine's stale-work watchdog derives its threshold
+// from it, so the value must be the one this instance actually runs with.
+func (w *Worker) RunTimeout() time.Duration {
+	if w == nil {
+		return 0
+	}
+	return w.runTimeout
+}
+
 // settleWrapUpPrompt is injected by the SDK settlement phase when a worker hits its
 // turn/time budget: stop probing, write back what was found, then end with a
 // plain-text one-liner (which becomes this run's displayed result).
