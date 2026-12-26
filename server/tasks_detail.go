@@ -15,6 +15,26 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
 	dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(t)
+	// 与任务列表同口径填 findings/tokens/goals 计数，此前单任务
+	// 接口恒为 0，详情页与列表对不上（本地靶场实测发现）。
+	if metrics, err := s.m.PG().TaskListMetricsFor([]int64{t.ExpID}); err == nil {
+		metric := metrics[t.ExpID]
+		dto.Tokens = tokenTotalDTO(metric.Tokens)
+		dto.GoalsTotal = metric.Goals.Total
+		dto.GoalsMet = metric.Goals.Met
+		dto.InFlight = metric.RunningIntents
+		dto.Findings = FindingSeverityDTO{
+			Critical: metric.Findings.Critical,
+			High:     metric.Findings.High,
+			Medium:   metric.Findings.Medium,
+			Low:      metric.Findings.Low,
+		}
+	}
+	if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+		if distinct, err := s.m.pg.DistinctFindingStatsByTasks([]int64{tid}); err == nil {
+			dto.DistinctFindings = distinct[t.ID]
+		}
+	}
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)
 	s.applyTaskProxyDTO(&dto)

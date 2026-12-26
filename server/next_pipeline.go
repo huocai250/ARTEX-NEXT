@@ -186,7 +186,7 @@ func (s *Server) setAutoStatus(st autoPipelineStatus) {
 
 func (s *Server) autoStatuses() []autoPipelineStatus {
 	if s.nextSys == nil {
-		return nil
+		return []autoPipelineStatus{} // 非 nil：前端按数组 length 判空
 	}
 	s.nextSys.autoMu.Lock()
 	defer s.nextSys.autoMu.Unlock()
@@ -229,7 +229,14 @@ func (s *Server) deriveTargetsFromText(text string) (hosts, cidrs, targets []str
 		if host == "" || seen[host] {
 			return
 		}
-		if gw := s.llmHost(); gw != "" && host == gw {
+		// LLM 网关排除按 host:port：同主机不同端口的本地靶场不误伤。
+		port := 0
+		if u, err := url.Parse(target); err == nil && u.Hostname() != "" {
+			port = portOr(u.Port(), defaultPort(u.Scheme))
+		} else if i := strings.LastIndex(target, ":"); i > 0 {
+			port, _ = strconv.Atoi(target[i+1:])
+		}
+		if s.isLLMGateway(host, port) {
 			return
 		}
 		seen[host] = true
@@ -527,6 +534,12 @@ func (s *Server) handleLegacyPipeline(w http.ResponseWriter, r *http.Request) {
 
 // maybeAutoPipeline 自动流水线（第十一轮 M4 默认开，=off 关）旧任务创建后自动跑闭环。
 func (s *Server) maybeAutoPipeline(legacyID int64) {
+	// 入口先落 running 记录：runLegacyPipeline 前段（子系统检查/
+	// 读任务/推导 Scope）失败时也要有记录，不能只剩日志。
+	s.setAutoStatus(autoPipelineStatus{
+		LegacyTaskID: legacyID, Status: "running",
+		StartedAt: time.Now().Format(time.RFC3339),
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	res, err := s.runLegacyPipeline(ctx, legacyID)

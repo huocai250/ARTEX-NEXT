@@ -332,16 +332,38 @@ func schemeForPort(p int) string {
 
 // llmHost returns the host of the configured LLM endpoint (to keep it out of scope).
 func (s *Server) llmHost() string {
+	host, _ := s.llmHostPort()
+	return host
+}
+
+// llmHostPort returns host and explicit port of the LLM endpoint.
+// 网关排除按 host:port 精确匹配：本地 LLM（如 127.0.0.1:18098）
+// 不能连带吞掉同主机不同端口的本地靶场目标（如 127.0.0.1:18099）。
+func (s *Server) llmHostPort() (string, string) {
 	s.cfgMu.Lock()
 	base := s.llmCfg.BaseURL
 	s.cfgMu.Unlock()
 	if base == "" {
-		return ""
+		return "", ""
 	}
 	if u, err := url.Parse(base); err == nil {
-		return strings.ToLower(u.Hostname())
+		return strings.ToLower(u.Hostname()), u.Port()
 	}
-	return ""
+	return "", ""
+}
+
+// isLLMGateway 目标是否就是 LLM 网关本身（同 host 且同端口；
+// 网关无显式端口时按默认端口口径，调用方传解析后的目标端口）。
+func (s *Server) isLLMGateway(host string, port int) bool {
+	gw, gwPort := s.llmHostPort()
+	if gw == "" || !strings.EqualFold(host, gw) {
+		return false
+	}
+	if gwPort == "" {
+		return port == 80 || port == 443 || port == 0
+	}
+	p, err := strconv.Atoi(gwPort)
+	return err == nil && port == p
 }
 
 func (s *Server) seed(t *Task, text string) {
@@ -351,7 +373,7 @@ func (s *Server) seed(t *Task, text string) {
 		return
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
+	if s.isLLMGateway(host, port) {
 		log.Printf("[seed] task %s: 目标 %q 是 LLM 网关，拒绝作为渗透目标", t.ID, host)
 		return
 	}

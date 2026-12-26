@@ -415,21 +415,45 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			log.Printf("[next] egress 启动失败（开关为开但代理未运行）: %v", err)
 		}
 	}
+	// nextSys 先于任务创建回调赋值：回调里 setAutoStatus/
+	// maybeAutoPipeline 都读 s.nextSys，赋值晚于回调注册时
+	// 若任务恰在接线窗口内创建，下发记录会被静默丢弃。
+	s.nextSys = &nextSystem{
+		store: store, tasks: tasks, coord: coord, tools: tools,
+		llmAdmin: llmAdmin, hub: hub, approvals: approvals,
+		sessions: sessions, followup: followup, cluster: cluster, queue: queue,
+		projects: projects, logger: logger, unified: unified,
+		egress: egressProxy, strategy: strategy,
+	}
 	// 自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
 	// 旧任务创建后自动进 AI 主闭环（攻击面→参谋→内网拓扑→续跳）。
 	if s.m != nil {
 		autoPipeline := next.AutoPipelineEnabledFromEnv(os.Getenv)
 		s.m.SetOnTaskCreated(func(legacyID int64) {
-			// 设好目标直接能用：任务目标写入 Scope 信息+egress
-			// 白名单，MCP browser 预初始化补齐工具缓存。
+			// 先落一条 running 下发记录，AI 控制中心立刻可见；
+			// 此前记录要等流水线跑到中段才生成，中间任何一步
+			// 慢/挂都表现为「暂无自动下发记录」。
+			if autoPipeline {
+				s.setAutoStatus(autoPipelineStatus{
+					LegacyTaskID: legacyID, Status: "running",
+					StartedAt: time.Now().Format(time.RFC3339),
+				})
+			}
+			// 设好目标直接能用：任务目标写入 Scope 信息+egress 白名单。
 			s.authorizeTaskScope(legacyID)
-			s.discoverEmptyMCPsOnStartup()
+			// MCP browser 预初始化补齐工具缓存：异步跑，绝不串行
+			// 挡在流水线前面——browser MCP 工具为 0 时（如 Termux
+			// Playwright 不支持 Android）每次建任务都要先等它失败
+			// （单 MCP 最长 90s），下发记录迟迟不生成。
+			go s.discoverEmptyMCPsOnStartup()
 			if autoPipeline {
 				s.maybeAutoPipeline(legacyID)
 			}
 		})
 		if autoPipeline {
 			log.Printf("[next] 自动流水线已开启（默认开，旧任务创建后自动跑三大 AI 闭环）")
+		} else {
+			log.Printf("[next] 自动流水线已关闭（ARTEX_NEXT_AUTO_PIPELINE=off，旧任务创建后不自动下发三大 AI）")
 		}
 	}
 	// 五项开关初始状态一行报全（开/关都报），凭启动日志即可
@@ -442,14 +466,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		"egress_wanted", egressWanted, "tool_exec_external", toolExecOn,
 		"session_always_on", true, "probe", surface.IsProbeEnabled(),
 		"discovery", discoveryOn)
-
-	s.nextSys = &nextSystem{
-		store: store, tasks: tasks, coord: coord, tools: tools,
-		llmAdmin: llmAdmin, hub: hub, approvals: approvals,
-		sessions: sessions, followup: followup, cluster: cluster, queue: queue,
-		projects: projects, logger: logger, unified: unified,
-		egress: egressProxy, strategy: strategy,
-	}
 
 	inner := http.NewServeMux()
 	inner.Handle("/api/next/attack-surface", (&next.AttackSurfaceAPI{Analyzer: surface, Tasks: tasks, Coord: coord}).Handler())

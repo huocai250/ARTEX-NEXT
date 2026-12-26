@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -160,7 +161,15 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 // yet (notably the seeded browser MCP on first run). Runs sequentially in one
 // goroutine so we never spawn many stdio servers (npx) at once, and never blocks
 // startup. Best-effort: a failure leaves the cache empty to retry next start.
+var discoverEmptyMu sync.Mutex
+
 func (s *Server) discoverEmptyMCPsOnStartup() {
+	// 启动预初始化与任务创建回调都会触发：TryLock 防并发重复
+	// spawn 同一 stdio MCP（如 npx playwright-mcp）。
+	if !discoverEmptyMu.TryLock() {
+		return
+	}
+	defer discoverEmptyMu.Unlock()
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
 		log.Printf("[mcp] 启动预初始化: 读取列表未完成（降级）: %v", err)
