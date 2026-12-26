@@ -9,6 +9,6 @@
 | dns_lookup | 内置 | 内置 | 内置 |
 | http_probe / tls_check | 内置 | 内置 | 内置 |
 
-真实执行第九轮默认开（ARTEX_NEXT_TOOL_EXEC=off 显式关），且仍受授权范围、HIGH+ 审批、CRITICAL 默认关门控。
+真实执行默认开（ARTEX_NEXT_TOOL_EXEC=off 显式关）；执行不设审批/风险/Scope 门控，风险等级仅作标注。
 
 变量名规则：`ARTEX_NEXT_TOOL_<工具名大写>_PATH`（全部 10 个内置工具见 `.env.example`），由 `next/tool_paths.go` 解析并有单元测试；主服务接线消费修复中/待验证，终核前单填 Path 不保证 Health 变为可用。

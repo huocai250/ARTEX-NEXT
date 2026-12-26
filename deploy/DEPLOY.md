@@ -61,7 +61,7 @@ Termux / android-arm64：前端构建自动 `--webpack`（`deploy/build-frontend
 - `.env` 见 `.env.example`：数据库、沙箱、NEXT 开关（迁移/工具执行）、工具 Path、集群令牌。
   Compose 会把 `ARTEX_NEXT_*` / `ARTEX_CLUSTER_TOKEN` 透传进主服务与 Worker。
 - LLM：在旧系统 LLM profile 里配供应商与 Key，NEXT 三大 AI 经 llmpool 复用故障转移；无 profile 时规则降级。
-- 工具真实执行第九轮默认开（`ARTEX_NEXT_TOOL_EXEC=off` 显式关）+ 填工具 Path，仍受授权范围/审批/CRITICAL 门控；session/探测/发现/egress 同默认开，CRITICAL 仍默认关。
+- 工具真实执行默认开（`ARTEX_NEXT_TOOL_EXEC=off` 显式关）+ 填工具 Path；执行不设审批/风险/Scope 门控，提交后直接运行。session/探测/发现/egress 同默认开。
 
 ## 升级 / 回滚 / 备份
 - Docker：`./update.sh --upgrade`（快照 + 本地重 build + 健康检查，失败自动回滚）；
@@ -72,5 +72,5 @@ Termux / android-arm64：前端构建自动 `--webpack`（`deploy/build-frontend
   另备份 `./data`（jwt.key 等）与 `.env`；恢复即灌回 dump + 还原 data/ 后重启。
 
 ## 安全边界
-只测授权范围目标；高风险审批；CRITICAL 默认关；凭据不落明文；日志脱敏；
+只测已获授权的目标，执行前由操作者确认授权（系统不设审批/范围门控）；凭据不落明文；日志脱敏；
 控制面非 root、沙箱隔离、docker-socket-proxy 最小权限（见 compose 内注释）。

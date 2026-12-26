@@ -26,15 +26,8 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
 import type { SandboxContainerInfo, SandboxGlobalStatus } from "@/lib/types";
-
-function fmtBytes(n?: number): string {
-  if (!n || n <= 0) return "0 B";
-  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(2)} GiB`;
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KiB`;
-  return `${n} B`;
-}
 
 function ownerHref(c: SandboxContainerInfo): string | null {
   if (c.scope === "task" && c.owner_id) {
@@ -449,7 +442,7 @@ export function SandboxCard() {
                           <div className="truncate font-mono text-[11px] text-muted-foreground">
                             {c.image} · {c.status_text || c.state}
                             {c.state === "running"
-                              ? ` · CPU ${(c.cpu_percent ?? 0).toFixed(1)}% · MEM ${fmtBytes(c.mem_usage_bytes)}`
+                              ? ` · CPU ${(c.cpu_percent ?? 0).toFixed(1)}% · MEM ${fmtBytes(c.mem_usage_bytes, "memory")}`
                               : ""}
                             {` · active=${c.active_runs}`}
                           </div>

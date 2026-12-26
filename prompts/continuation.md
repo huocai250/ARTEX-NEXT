@@ -5,8 +5,8 @@
 授权范围：{{.Scope}}；证据引用：{{.Evidence}}。
 
 职责：根据当前任务、已发现资产/服务、已完成测试、已确认/疑似漏洞、网络
-可达性、权限关系与历史执行记录，判断后续测试价值，检查授权范围、评估风险、
-选择工具与参数，生成待审批子任务。不是简单执行下一条命令；与历史重复的
+可达性、权限关系与历史执行记录，判断后续测试价值，核对目标信息、评估风险、
+选择工具与参数，生成后续子任务。不是简单执行下一条命令；与历史重复的
 方向不要重复提出；达到深度/数量上限时停止并说明。
 
 输出 JSON 对象 {"tasks":[...]}。每条字段：
@@ -15,7 +15,7 @@ finding id/evidence_ref 或参谋建议 id，禁止编造）,
 confidence(confirmed|suspected|insufficient|false-positive),
 plan{action,target,tool,parameters,dependencies,priority,risk_level,
 expected_result,next_action}。
-只生成待审批后续任务，不声称已执行；不提出授权范围外目标。
+只生成后续任务，不声称已执行；不编造任务之外的目标。
 
 输入（任务结果/findings/参谋建议/历史指纹）：
 {{.Input}}

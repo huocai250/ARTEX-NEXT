@@ -102,11 +102,11 @@ case "$code" in
   *) bad "集群接口异常 (HTTP $code)";;
 esac
 
-# ---- 六项开关明示（第九轮 M2：五项默认开、=off 关；CRITICAL 默认关、=on 开）----
-echo "-- 六项开关（.env 当前值；五项未写=开，CRITICAL 未写=关。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
+# ---- 五项开关明示（默认开、=off 关）----
+echo "-- 五项开关（.env 当前值；未写=开。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
 for kv in "ARTEX_NEXT_TOOL_EXEC 真实工具执行 on" "ARTEX_NEXT_SESSION session/隧道 on" \
           "ARTEX_NEXT_PROBE 资产探测 on" "ARTEX_NEXT_DISCOVERY 内网发现 on" \
-          "ARTEX_NEXT_ENABLE_CRITICAL CRITICAL工具 off" "ARTEX_NEXT_EGRESS egress出口代理 on"; do
+          "ARTEX_NEXT_EGRESS egress出口代理 on"; do
   set -- $kv; var=$1; name=$2; def=$3
   val=""
   [ -f .env ] && val=$(grep -E "^${var}=" .env | tail -1 | cut -d= -f2-)
@@ -118,8 +118,8 @@ for kv in "ARTEX_NEXT_TOOL_EXEC 真实工具执行 on" "ARTEX_NEXT_SESSION sessi
 done
 code=$(http_code "$BASE/api/next/systems")
 case "$code" in
-  200|401|403) ok "六项开关状态接口 /api/next/systems 已挂载 (HTTP $code，default_off 明示六项)";;
-  *) bad "六项开关状态接口 /api/next/systems 异常 (HTTP $code)";;
+  200|401|403) ok "五项开关状态接口 /api/next/systems 已挂载 (HTTP $code，default_off 明示五项)";;
+  *) bad "五项开关状态接口 /api/next/systems 异常 (HTTP $code)";;
 esac
 
 echo "== 汇总：绿 $PASS / 红 $FAIL =="

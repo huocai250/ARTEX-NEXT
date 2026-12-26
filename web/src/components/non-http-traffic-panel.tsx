@@ -25,6 +25,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
 import type { TrafficDNSQuery, TrafficNetFlow } from "@/lib/types";
 
 function fmtUnix(ts: number, locale?: string) {
@@ -36,14 +37,6 @@ function fmtUnix(ts: number, locale?: string) {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-function fmtBytes(n: number) {
-  if (!n || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
-  const v = n / 1024 ** i;
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
 function FlowSourceBadge({
@@ -419,7 +412,7 @@ export function NonHTTPTrafficPanel({
                       ) : null}
                     </TableCell>
                     <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
-                      ↑ {fmtBytes(f.bytes_tx)} / ↓ {fmtBytes(f.bytes_rx)}
+                      ↑ {fmtBytes(f.bytes_tx, "traffic")} / ↓ {fmtBytes(f.bytes_rx, "traffic")}
                     </TableCell>
                     <TableCell className="whitespace-nowrap font-mono text-muted-foreground text-xs tabular-nums">
                       {f.duration_ms} ms
@@ -572,11 +565,11 @@ export function NonHTTPTrafficPanel({
                   </div>
                   <div>
                     <span className="text-muted-foreground">{L("发送：", "TX: ")}</span>
-                    {fmtBytes(selectedFlow.bytes_tx)}
+                    {fmtBytes(selectedFlow.bytes_tx, "traffic")}
                   </div>
                   <div>
                     <span className="text-muted-foreground">{L("接收：", "RX: ")}</span>
-                    {fmtBytes(selectedFlow.bytes_rx)}
+                    {fmtBytes(selectedFlow.bytes_rx, "traffic")}
                   </div>
                   <div className="col-span-2">
                     <span className="text-muted-foreground">{L("出口代理：", "Upstream: ")}</span>

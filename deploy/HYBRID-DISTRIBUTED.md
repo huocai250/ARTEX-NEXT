@@ -50,7 +50,7 @@ docker run -d --name artex-worker --restart unless-stopped \
 - `ARTEX_WORKER_ADDR` 必须是控制面能回连的地址（分发结果按此返回）。
 - 远程连中心 PG 时务必 `sslmode=require` 并用非超级用户 `artex_app`；
   PG 不要裸曝公网，走 VPN/内网或只放行 Worker 源 IP。
-- `ARTEX_NEXT_TOOL_EXEC=on` 才启用真实工具执行，仍受授权范围/审批/CRITICAL 门控；
+- `ARTEX_NEXT_TOOL_EXEC=on` 才启用真实工具执行；执行不设审批/风险/Scope 门控，Worker 领取后直接运行；
   工具 Path 见 `deploy/tool-paths.md`，缺工具 Health 报 unavailable。
 - 原生远程节点：`bash deploy/build-matrix.sh` 后把对应平台二进制拷到远程机，
   同样设上述环境变量后 `bash deploy/artex-next.sh start`（注册/心跳由
@@ -73,10 +73,10 @@ curl -X POST http://localhost:8787/api/next/cluster/heartbeat \
   -d '{"id":"zone-lan-1","load":1}'
 # 节点列表（含 alive 存活标记）
 curl http://localhost:8787/api/next/cluster/nodes -H "X-Cluster-Token: $ARTEX_CLUSTER_TOKEN"
-# 任务提交/领取/回报：提交是控制面职责（admin，任务须带 scope）；
+# 任务提交/领取/回报：提交是控制面职责（admin）；
 # claim/complete 限 Worker 身份（X-Cluster-Token）或 admin，
-# 普通 operator API token 不可冒领/伪造回报。Worker 本地 Scope
-# 与任务 scope 取交集执行，载荷须带 evidence_refs（不自动补）。
+# 普通 operator API token 不可冒领/伪造回报。载荷带任务
+# scope 信息与 evidence_refs（不自动补）。
 # /api/next/v1/cluster/* 与 /api/next/cluster/* 等价。
 # 按标签+负载分发（选存活、标签匹配、未满载、负载最低的节点；无可用节点 503）
 curl -X POST http://localhost:8787/api/next/cluster/dispatch \

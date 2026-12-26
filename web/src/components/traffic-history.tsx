@@ -51,6 +51,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { TrafficDetail, TrafficExchange, TrafficHost, TrafficResp } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
@@ -63,16 +64,6 @@ function fmtTime(ts: string, ui: UITranslate) {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-function fmtBytes(n: number) {
-  if (n <= 0) return "0 B";
-  // GB matters for the reclaimed-space figure a full purge reports; a capture-heavy
-  // instance can hand back several.
-  const units = ["B", "KB", "MB", "GB"];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
-  const v = n / 1024 ** i;
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
 function statusTone(status: number) {
@@ -462,7 +453,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
         if (mode === "all") {
           // Reclaimed space is the whole point of compacting an emptied index, so say so.
           const reclaimed = r.reclaimed ?? 0;
-          const freed = reclaimed > 0 ? ui("screen.6960a3f6384445", { v0: fmtBytes(reclaimed) }) : "";
+          const freed = reclaimed > 0 ? ui("screen.6960a3f6384445", { v0: fmtBytes(reclaimed, "traffic") }) : "";
           toast.success(ui("screen.38496069e0a73b", { v0: r.deleted, v1: freed }));
         }
         setPage(0);
@@ -1027,7 +1018,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len, "traffic")}</TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (

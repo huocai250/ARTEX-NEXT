@@ -48,17 +48,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
 import type { SandboxContainerInfo, SandboxGlobalStatus } from "@/lib/types";
 
 import { buildHostUpgradeCommands, resolveUpgradeTag } from "../../_components/docker-proxy-upgrade-dialog";
-
-function fmtBytes(n?: number): string {
-  if (!n || n <= 0) return "0 B";
-  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(2)} GiB`;
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KiB`;
-  return `${n} B`;
-}
 
 function ownerHref(c: SandboxContainerInfo): string | null {
   if (c.scope === "task" && c.owner_id) {
@@ -621,7 +614,7 @@ export default function SandboxPage() {
                 <HardDriveIcon className="size-3.5 shrink-0 text-blue-500" />
                 <span className="truncate">{L("运行容器总内存", "Active Memory Usage")}</span>
               </CardDescription>
-              <CardTitle className="text-2xl tabular-nums">{fmtBytes(totalMemUsage)}</CardTitle>
+              <CardTitle className="text-2xl tabular-nums">{fmtBytes(totalMemUsage, "memory")}</CardTitle>
               <div className="truncate text-[11px] text-muted-foreground">
                 {L(`单容器上限 ${status.memory_mb} MiB`, `Cap ${status.memory_mb} MiB / container`)}
               </div>
@@ -800,7 +793,7 @@ export default function SandboxPage() {
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="text-muted-foreground">MEM</span>
                                     <span>
-                                      {fmtBytes(c.mem_usage_bytes)} / {fmtBytes(memLimit)}
+                                      {fmtBytes(c.mem_usage_bytes, "memory")} / {fmtBytes(memLimit, "memory")}
                                     </span>
                                   </div>
                                   <Progress value={memPct} className="h-1.5" />

@@ -74,20 +74,20 @@ if ($code -in 200,401,403) { Ok "集群接口 /api/next/cluster/nodes 已挂载 
 elseif ($code -eq 404) { Bad "集群接口 404：cluster 路由未接线（见 deploy/HYBRID-DISTRIBUTED.md）" }
 else { Bad "集群接口异常 (HTTP $code)" }
 
-# ---- 默认关六项明示（第八轮：与 UI 开关同口径，默认关、=on 才开）----
-Write-Host "-- 默认关六项（.env 当前值；未写=关。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
+# ---- 五项开关明示（与 UI 开关同口径）----
+Write-Host "-- 五项开关（.env 当前值。UI: AI 控制中心可运行时切换，重启以 .env 为准）--"
 $envText = if (Test-Path .env) { Get-Content .env -Raw } else { "" }
 foreach ($kv in @(@("ARTEX_NEXT_TOOL_EXEC","真实工具执行"),@("ARTEX_NEXT_SESSION","session/隧道"),
                   @("ARTEX_NEXT_PROBE","资产探测"),@("ARTEX_NEXT_DISCOVERY","内网发现"),
-                  @("ARTEX_NEXT_ENABLE_CRITICAL","CRITICAL工具"),@("ARTEX_NEXT_EGRESS","egress出口代理"))) {
+                  @("ARTEX_NEXT_EGRESS","egress出口代理"))) {
   $val = ""
   if ($envText -match "(?m)^$($kv[0])=(.*)$") { $val = $Matches[1].Trim() }
   if ($val.ToLower() -in @("on","true","1","yes")) { Write-Host "    [开] $($kv[1]) ($($kv[0])=$val)" }
   else { Write-Host "    [关·默认] $($kv[1]) ($($kv[0])=$(if ($val) { $val } else { '未写' }))" }
 }
 $code = HttpCode "$Base/api/next/systems"
-if ($code -in 200,401,403) { Ok "默认关六项状态接口 /api/next/systems 已挂载 (HTTP $code，default_off 明示六项)" }
-else { Bad "默认关六项状态接口 /api/next/systems 异常 (HTTP $code)" }
+if ($code -in 200,401,403) { Ok "五项开关状态接口 /api/next/systems 已挂载 (HTTP $code，default_off 明示五项)" }
+else { Bad "五项开关状态接口 /api/next/systems 异常 (HTTP $code)" }
 
 Write-Host "== 汇总：绿 $script:Pass / 红 $script:Fail =="
 if ($script:Fail -eq 0) { Write-Host "全部通过，可以按验收清单跑三大 AI。" } else { Write-Host "有红项，把上面完整输出截图发作者。" }

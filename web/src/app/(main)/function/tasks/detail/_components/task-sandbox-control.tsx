@@ -40,15 +40,8 @@ import {
 } from "@/components/ui/popover";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
 import type { SandboxContainerInfo, Task } from "@/lib/types";
-
-function fmtBytes(n?: number): string {
-  if (!n || n <= 0) return "0 B";
-  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(2)} GiB`;
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KiB`;
-  return `${n} B`;
-}
 
 function fmtUptime(startedAt?: string): string {
   if (!startedAt) return "-";
@@ -311,8 +304,8 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
                 <div className="flex justify-between gap-2">
                   <span className="text-muted-foreground">{L("内存", "Memory")}</span>
                   <span>
-                    {fmtBytes(info.mem_usage_bytes)}
-                    {info.mem_limit_bytes ? ` / ${fmtBytes(info.mem_limit_bytes)}` : ""}
+                    {fmtBytes(info.mem_usage_bytes, "memory")}
+                    {info.mem_limit_bytes ? ` / ${fmtBytes(info.mem_limit_bytes, "memory")}` : ""}
                   </span>
                 </div>
                 {info.pids_current != null ? (
