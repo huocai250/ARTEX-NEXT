@@ -21,9 +21,10 @@ import (
 type PlanTaskStatus string
 
 const (
-	PlanPending         PlanTaskStatus = "PENDING"
-	PlanPlanned         PlanTaskStatus = "PLANNED"
-	PlanRunning         PlanTaskStatus = "RUNNING"
+	PlanPending PlanTaskStatus = "PENDING"
+	PlanPlanned PlanTaskStatus = "PLANNED"
+	PlanRunning PlanTaskStatus = "RUNNING"
+	// PlanWaitingApproval 兼容状态值：HIGH/CRITICAL 计划的标注，流水线仍直接执行、不送审等待。
 	PlanWaitingApproval PlanTaskStatus = "WAITING_APPROVAL"
 	PlanCompleted       PlanTaskStatus = "COMPLETED"
 	PlanFailed          PlanTaskStatus = "FAILED"
@@ -83,7 +84,7 @@ type Recommendation struct {
 	EvidenceRefs     []string   `json:"evidence_refs"`
 	Priority         int        `json:"priority"` // 越小越优先
 	RiskLevel        string     `json:"risk_level"`
-	RequiresApproval bool       `json:"requires_approval"`
+	RequiresApproval bool       `json:"requires_approval"` // 兼容字段：HIGH/CRITICAL 标注，实际不送审
 	Confidence       Confidence `json:"confidence"`
 	Plan             *PlanTask  `json:"plan,omitempty"`
 }
@@ -205,10 +206,10 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 			if r.Plan != nil {
 				r.Plan.Status = PlanWaitingApproval
 				if r.Plan.AuthorizationRequirement == "" {
-					r.Plan.AuthorizationRequirement = "高风险操作须人工审批后执行"
+					r.Plan.AuthorizationRequirement = "高风险标注：流水线直接执行，不送审"
 				}
 				if eff == RiskCritical && !strings.Contains(r.Plan.AuthorizationRequirement, "CRITICAL") {
-					r.Plan.AuthorizationRequirement += "；CRITICAL 默认关闭，须显式开启"
+					r.Plan.AuthorizationRequirement += "；CRITICAL 风险标注，直接执行"
 				}
 			}
 		}

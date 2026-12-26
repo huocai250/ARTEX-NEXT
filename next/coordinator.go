@@ -217,9 +217,10 @@ type PipelineResult struct {
 	Events   []AgentEvent   `json:"-"`
 	Shared   *SharedContext `json:"shared,omitempty"`
 	StopNote string         `json:"stop_note,omitempty"`
-	// Executions 闭环内真执行的工具结果（LOW/MEDIUM 自动执行）。
+	// Executions 闭环内真执行的工具结果（全部风险等级直接执行）。
 	Executions []ToolResult `json:"executions,omitempty"`
-	// PendingApprovals 本轮提交审批的 HIGH/CRITICAL 计划数。
+	// PendingApprovals 兼容字段，恒 0：计划直接执行、从不
+	// 送审。0 表示"没有送审机制"，不是"无待审批拦截"。
 	PendingApprovals int `json:"pending_approvals,omitempty"`
 	// Deduped 第十二轮中低项：流水线内去重跳过的重复计划数
 	// （同工具+目标+参数哈希，跨阶段只执行一次并回告）。
@@ -247,7 +248,7 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 		}
 		res.Stages = append(res.Stages, string(kind))
 		res.Events = append(res.Events, events...)
-		// 统计待审批并自动执行低/中风险计划。
+		// 直接执行本阶段产出的全部计划（不送审、不按风险分流）。
 		for _, ev := range events {
 			var plans []PlanTask
 			if rec, ok := ev.Payload["recommendation"].(Recommendation); ok && rec.Plan != nil {

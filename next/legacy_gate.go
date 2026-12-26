@@ -21,6 +21,10 @@
 //     （internal/webfetch 接入）。
 //   - CRITICAL 模式审批绑定到 kind+目标+命令哈希且一次性消费，任意一条
 //     已批准记录不再解锁全部 CRITICAL 命令。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

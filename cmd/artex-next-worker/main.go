@@ -1,7 +1,9 @@
 // artex-next-worker 原生 Worker（作者：火柴(huocai250)，AGPL-3.0）：
-// 注册/心跳 -> 领取集群任务 -> 本地 ToolSystem 全门控执行 -> 回报结果。
-// 环境：ARTEX_CLUSTER_CONTROL_URL / ARTEX_CLUSTER_TOKEN / ARTEX_WORKER_ID /
-// ARTEX_NEXT_SCOPE_DOMAINS 等（本地 Scope 门控，凭据只传引用不下发）。
+// 本地工具就绪 -> 注册/心跳 -> 领取集群任务 -> 本地 ToolSystem
+// 参数校验后直接执行（无范围/审批门控）-> 回报结果。
+// 环境：ARTEX_CLUSTER_CONTROL_URL / ARTEX_CLUSTER_TOKEN /
+// ARTEX_WORKER_ID / ARTEX_WORKER_CAPACITY（注册容量，默认 2；
+// 本进程领取循环为串行执行，容量是控制面分发上限）等。
 package main
 
 import (
@@ -12,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,46 +58,51 @@ func main() {
 			labels[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	// 注册失败处理（第五轮低项）：addr 缺省用 workerID（控制面要求
-	// addr 必填，空 addr 必然 400）；注册非 200/网络错误退避重试
-	// 直至成功，不带病进领取循环假装在线（未注册节点 TryAssign
-	// 恒失败、永远领不到任务）。
+	// 先备好本地工具再注册：注册 ok 必须意味着能领任务执行，
+	// 不能先报注册成功再因工具注册失败退出。
+	reg := next.NewToolRegistry()
+	tools := next.NewToolSystem(reg)
+	// 外部二进制执行器默认开（ARTEX_NEXT_TOOL_EXEC=off 关）；
+	// 关时无适配器的外部工具报 unavailable，内置适配器照常执行。
+	if next.ExecEnabledFromEnv(os.Getenv) {
+		tools.Runner = next.ExecRunner{}
+		fmt.Println("[worker] 外部工具执行器已开启（外部命令优先于内置适配器）")
+	} else {
+		fmt.Println("[worker] ARTEX_NEXT_TOOL_EXEC=off：外部命令工具将报 unavailable，内置适配器照常执行")
+	}
+	if err := tools.RegisterBuiltinsFromEnv(os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "register tools:", err)
+		os.Exit(1)
+	}
+	for _, d := range tools.Defs() {
+		if ok, msg := tools.Health(d.Name); !ok {
+			fmt.Printf("[worker] 警告: 工具 %s 健康检查不通过: %s\n", d.Name, msg)
+		}
+	}
+	capacity := workerCapacity(os.Getenv("ARTEX_WORKER_CAPACITY"))
+	// 注册失败处理：addr 缺省用 workerID（控制面要求 addr 必填，
+	// 空 addr 必然 400）；注册非 200/网络错误退避重试直至成功，
+	// 不带病进领取循环假装在线。
 	addr := os.Getenv("ARTEX_WORKER_ADDR")
 	if addr == "" {
 		addr = workerID
 	}
 	register := func() bool {
 		code, data, err := post(client, base, token, "/api/next/cluster/register", map[string]any{
-			"id": workerID, "addr": addr, "capacity": 2, "labels": labels,
+			"id": workerID, "addr": addr, "capacity": capacity, "labels": labels,
 		})
 		if err != nil || code != http.StatusOK {
 			fmt.Printf("[worker] register %s 失败 -> %d %v %s，5s 后重试\n",
 				workerID, code, err, strings.TrimSpace(string(data)))
 			return false
 		}
-		fmt.Printf("[worker] register %s ok\n", workerID)
+		fmt.Printf("[worker] register %s ok (capacity=%d, tools=%d)\n", workerID, capacity, len(tools.Defs()))
 		return true
 	}
 	for !register() {
 		time.Sleep(5 * time.Second)
 	}
 
-	// 本地工具系统（直接执行，无审批门控）。
-	reg := next.NewToolRegistry()
-	tools := next.NewToolSystem(reg)
-	// 真实执行器：与控制面同口径，第九轮 M2 默认开
-	// （ARTEX_NEXT_TOOL_EXEC=off 显式关）；关时外部命令工具
-	// 明确 unavailable，不假装执行。
-	if next.ExecEnabledFromEnv(os.Getenv) {
-		tools.Runner = next.ExecRunner{}
-		fmt.Println("[worker] 真实工具执行器已开启（默认开）")
-	} else {
-		fmt.Println("[worker] ARTEX_NEXT_TOOL_EXEC=off：外部命令工具将报 unavailable")
-	}
-	if err := tools.RegisterBuiltinsFromEnv(os.Getenv); err != nil {
-		fmt.Fprintln(os.Stderr, "register tools:", err)
-		os.Exit(1)
-	}
 	scope := next.ScopeFromEnv(os.Getenv)
 	tasks := next.NewTaskManager(nil)
 
@@ -120,8 +128,14 @@ func main() {
 		var claim struct {
 			Task *next.ClusterTask `json:"task"`
 		}
-		if json.Unmarshal(data, &claim) != nil || claim.Task == nil {
-			time.Sleep(3 * time.Second)
+		if err := json.Unmarshal(data, &claim); err != nil {
+			// 响应损坏与无任务不可混为一谈：明示并退避重试。
+			fmt.Printf("[worker] claim 响应 JSON 损坏（非空闲）: %v，5s 后重试\n", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		if claim.Task == nil {
+			time.Sleep(3 * time.Second) // 无任务，空闲等待
 			continue
 		}
 		t := claim.Task
@@ -151,16 +165,34 @@ func execute(ctx context.Context, tools *next.ToolSystem, tasks *next.TaskManage
 	}
 	_ = tasks.Transition(task.ID, next.TaskRunning)
 	running, _ := tasks.Get(task.ID)
-	// 审批绑定任务 ID 用控制面任务 ID（第六轮 H2），不用本地随机 ID。
+	// 任务 ID 用控制面任务 ID（结果/审计归属一致），不用本地随机 ID。
 	running.ID = t.TaskID
 	var sug next.ToolSuggestion
 	if err := json.Unmarshal(t.Payload, &sug); err != nil {
 		return nil, fmt.Errorf("载荷非 ToolSuggestion: %w", err)
 	}
-	// 第六轮 H3：证据不自动伪造——载荷无 evidence_refs 时由
-	// ExecuteSuggestion 以 ErrEvidenceMissing 拒绝，不再补
-	// cluster:<id> 冒充证据锚定。
+	// 证据不自动伪造：载荷无 evidence_refs 时如实为空，
+	// 不补 cluster:<id> 冒充证据锚定。
 	res, err := tools.ExecuteSuggestion(ctx, running, sug)
 	raw, _ := json.Marshal(res)
 	return raw, err
+}
+
+// workerCapacity 解析 ARTEX_WORKER_CAPACITY（注册容量）：
+// 缺省 2；填了无效值回 2 并警告，不静默忽略配置。
+func workerCapacity(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 2
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		fmt.Printf("[worker] 警告: ARTEX_WORKER_CAPACITY=%q 无效，已按默认值 2 注册\n", raw)
+		return 2
+	}
+	if n > 64 {
+		fmt.Printf("[worker] 警告: ARTEX_WORKER_CAPACITY=%d 过大，已截断为 64\n", n)
+		return 64
+	}
+	return n
 }

@@ -82,7 +82,7 @@ type SessionConfig struct {
 	Scope           Scope                   // 兼容保留：仅 ctx 透传，不做范围拒绝
 	MaxSessions     int                     // <=0 时默认 16
 	SessionTTL      time.Duration           // <=0 时默认 30 分钟；显式设置不硬编码截断
-	Audit           func(SessionAuditEvent) // 兼容保留：不再回调
+	Audit           func(SessionAuditEvent) // 会话审计回调（每次 audit 事件触发；生产接线写结构化日志）
 	Approver        Approver                // 兼容保留：不再调用
 	LateralExecutor LateralExecutorFunc
 	Now             func() time.Time // 测试注入时钟，nil 用 time.Now
@@ -145,11 +145,11 @@ type CreateSessionRequest struct {
 	// CredentialPlaintext 仅用于显式拒绝：非空即拒绝，且不存储、不入审计。
 	CredentialPlaintext string `json:"credential_plaintext,omitempty"`
 	ApprovedBy          string `json:"approved_by,omitempty"`
-	// ApprovalID 已批准审批记录 ID（HIGH/CRITICAL 透传校验+消费）。
+	// ApprovalID 兼容字段：审批门控已移除，不校验不消费。
 	ApprovalID string `json:"approval_id,omitempty"`
 }
 
-// LateralValidationPlan 待审批的横向受控验证计划（锚定证据、目标在 Scope 内）。
+// LateralValidationPlan 横向验证计划（直接执行，不送审）。
 type LateralValidationPlan struct {
 	ID           string    `json:"id"`
 	SessionID    string    `json:"session_id"`
@@ -162,8 +162,7 @@ type LateralValidationPlan struct {
 	State        string    `json:"state"` // pending_approval / executed / unavailable / denied
 	CreatedAt    time.Time `json:"created_at"`
 	ApprovedBy   string    `json:"approved_by,omitempty"`
-	// ApprovalID 审批记录 ID（第四轮 H3：计划生成时真提交审批，
-	// 执行时透传校验+一次性消费，不再只靠 approved_by 字符串）。
+	// ApprovalID 兼容字段：审批门控已移除，不校验。
 	ApprovalID string `json:"approval_id,omitempty"`
 	// TestAccount 专用测试账户认证验证（第十一轮 M2，可空）：
 	// 凭据只存 env:/keyring: 引用，执行时解析不落明文。
@@ -231,8 +230,17 @@ func (m *SessionManager) CriticalEnabled() bool { return true }
 
 func (m *SessionManager) now() time.Time { return m.cfg.Now() }
 
-// audit 兼容空实现：会话专属审计已移除，不再回调也不记录。
-func (m *SessionManager) audit(SessionAuditEvent) {}
+// audit 会话审计：回调 cfg.Audit（生产接线写结构化日志）。
+// 此前为空实现，README 宣称的审计实际从不触发；现如实接线。
+func (m *SessionManager) audit(ev SessionAuditEvent) {
+	if m.cfg.Audit == nil {
+		return
+	}
+	if ev.Time.IsZero() {
+		ev.Time = m.now()
+	}
+	m.cfg.Audit(ev)
+}
 
 func newID(prefix string) string {
 	b := make([]byte, 16)
@@ -310,6 +318,10 @@ func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionReq
 	m.sess[s.ID] = s
 	cp := *s
 	m.mu.Unlock()
+	m.audit(SessionAuditEvent{
+		Action: "session.create", SessionID: cp.ID, Target: cp.Target,
+		Risk: cp.RiskLabel, Actor: cp.ApprovedBy, Outcome: "allowed",
+	})
 	return &cp, nil
 }
 
@@ -807,8 +819,12 @@ func (api *SessionAPI) setEnabled(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return
 	}
+	// session 恒开不可关：如实回报，不假装已切换。
 	api.Manager.SetEnabled(body.Enabled)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": api.Manager.Enabled()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": body.Enabled, "enabled": api.Manager.Enabled(), "toggleable": false,
+		"note": "session 恒开，不可关闭（ARTEX_NEXT_SESSION 与运行时切换均无效）",
+	})
 }
 
 func (api *SessionAPI) openTunnel(w http.ResponseWriter, r *http.Request) {

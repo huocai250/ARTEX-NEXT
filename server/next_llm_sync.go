@@ -84,6 +84,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 
 	profiles, err := s.m.pg.ListProfiles()
 	if err != nil {
+		log.Printf("[next] 警告: 读取模型接入 profile 失败，LLM 配置未镜像（管理中心可能显示旧值）: %v", err)
 		return
 	}
 	if len(profiles) == 0 {

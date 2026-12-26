@@ -18,7 +18,7 @@ Multi-provider · Multi-gateway · Multi-model · Cross-platform
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-Author: **火柴 (huocai250)**
+Author: **火柴 (huocai250)** · Current release **v1.1.0** (2026-12-26)
 
 </div>
 
@@ -53,7 +53,7 @@ Author: **火柴 (huocai250)**
 
 ## What Is This
 
-ARTEX-NEXT combines the strengths of four projects into one platform: it takes ARTEX as the baseline, absorbs the three-AI system from ARTEX-Pro, the internal-network assessment capabilities of the internal-network edition, and the proxy/interception features of wpsec, upgraded into a multi-model, fully auditable autonomous security assessment system.
+ARTEX-NEXT combines the strengths of four projects into one platform: it takes ARTEX as the baseline, absorbs the three-AI system from ARTEX-Pro, the internal-network assessment capabilities of the internal-network edition, and the proxy/interception features of wpsec, upgraded into a multi-model autonomous security assessment system with execution audit records.
 
 In one sentence: **the AI thinks and acts, the system records, and the human sets the targets and the authorization.**
 
@@ -126,7 +126,7 @@ docker compose up -d --build
 docker compose ps        # wait until the services are healthy
 ```
 
-All images are built locally from this repository's code (the main service embeds the frontend); no upstream images are pulled — only the third-party base image `postgres` is pulled. Open `http://127.0.0.1:8787` in your browser (change the host port with `ARTEX_PORT` in `.env`; default 8787).
+Application images are built locally from this repository's code (the main service embeds the frontend); no upstream application images are pulled — but building/running still pulls third-party base images: `postgres:16-alpine`, `node:22-bookworm-slim`, `golang:1.26-bookworm`, `debian:bookworm-slim`, and `python:3.12-slim-bookworm` (pre-pull these for offline deployment). Open `http://127.0.0.1:8787` in your browser (change the host port with `ARTEX_PORT` in `.env`; default 8787).
 
 There is a single deployment entry point (see [`deploy/DEPLOY.md`](deploy/DEPLOY.md) for details): install with `install.sh` in the repository root (on Windows, `deploy\install.ps1`); a manual Docker setup is equivalent to choosing Docker in the installer. `docker-compose.yml` is the only base Compose file; `docker-compose.dev.yml` / `docker-compose.prod.yml` are just development/production overlays (they must be combined with the base file via `-f` and cannot be brought up on their own; prod binds only to loopback by default, `ARTEX_BIND=127.0.0.1`, and respects `ARTEX_PORT`). The four Dockerfiles divide the work between the main service / Worker / gateway / sandbox — they are not four alternatives to choose from. `deploy/install.sh` is a legacy compatibility entry point (equivalent to the native `deploy/artex-next.sh install`), `build.sh` only builds, and `update.sh` only upgrades — don't confuse them with the install entry point.
 
@@ -301,12 +301,13 @@ The difference between "Tasks" and "Task Details (NEXT Enhanced)": the former is
 
 ## Execution Model (No Approval Gating)
 
-The current design has no approval, risk-level, or Scope gating: submissions from the three AIs, internal-network features, the tool executor, and legacy paths (Bash / custom tools / MCP) execute directly, without waiting for item-by-item human confirmation, and are never rejected because of a high risk level or because the target falls outside Scope.
+The current design has no approval, risk-level, or Scope gating: submissions from the three AIs, internal-network features, the tool executor, and legacy paths (Bash / custom tools / MCP) execute directly, without waiting for item-by-item human confirmation, and are not rejected merely because of a high risk level or because the target falls outside Scope. That does not mean nothing is ever rejected: parameter-validation failures, disabled subsystems (probing/discovery/egress off), egress restrictions, the catastrophic-command floor, and the legacy-path emergency-stop variable `ARTEX_EMERGENCY_STOP=on` (see `.env.example`) still reject execution.
 
 - Risk levels (LOW / MEDIUM / HIGH / CRITICAL) are annotations and ordering hints only, taken from the tool registry; they do not block execution.
 - Scope is task-scope information: it is saved with the task for asset discovery, context, and reports to read. Filling it in accurately helps discovery and report quality, but it is not used for execution validation. Whether a target is within authorization is the operator's responsibility when creating the task.
-- Subsystems can still be switched as a whole: the five switches in the "AI Control Center" (real tool execution, session/tunneling, asset probing, internal-network discovery, egress proxy) are on by default, can be toggled at runtime, and can be explicitly turned off with `=off`; after a restart, `.env` wins.
-- Legacy compatibility variables and interfaces such as the old execution mode / maximum-risk switch no longer gate execution; leaving them in your configuration will not block anything (see the comments in `.env.example`).
+- Subsystem switches: the five switches in the "AI Control Center" are on by default, with two honest boundaries — the **external tool executor** (`ARTEX_NEXT_TOOL_EXEC`) only controls external-binary commands (the 10 built-in in-process adapters keep running when it is off; it is not a master tool switch), and **session/tunneling is always on and cannot be turned off** (`ARTEX_NEXT_SESSION` and the UI toggle have no effect; status honestly reports always-on). Asset probing, internal-network discovery, and the egress proxy can be toggled at runtime and turned off with `=off`; after a restart, `.env` wins. Boolean values use one dialect everywhere: `on/true/1/yes` = on, `off/false/0/no` = off; unrecognised values log a startup warning and fall back to the default.
+- Legacy compatibility variables such as the old execution mode / maximum-risk switch no longer gate execution and leaving them set blocks nothing — with one exception: `ARTEX_EMERGENCY_STOP=on` still rejects legacy-path execution (Bash / custom tools / MCP / webfetch; the NEXT tool layer does not go through it). See `.env.example`.
+- Audit records: NEXT tool executions (including rejections) are logged and stored in `next_tool_executions`, session/tunnel events go to the audit log, and scheduling/switch toggles are logged. This is not "everything is fully audited": legacy Bash/MCP execution does not go through the NEXT tool-audit store.
 
 ## Tool System and Tool Paths
 
@@ -326,7 +327,7 @@ ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/usr/bin/nmap
 ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 ```
 
-All 10 variables are listed in `.env.example`. The master switch for real execution is `ARTEX_NEXT_TOOL_EXEC=on` (on by default; `=off` turns it off explicitly). Execution has no approval or scope gating; parameter validation rejects shell injection and target-parameter injection, and commands run as argv arrays without shell concatenation.
+All 10 variables are listed in `.env.example`. The external-binary executor switch is `ARTEX_NEXT_TOOL_EXEC=on` (on by default; `=off` turns it off — built-in adapters keep running). A configured-but-missing tool path logs a startup warning, and with the executor on, the external command takes priority with no fallback to the adapter. On Termux/Android the built-in adapters are pure Go and run normally (health is reported on the adapter basis); only external binaries are platform-limited. Execution has no approval or scope gating; parameter validation rejects shell/target-parameter injection. Argv-array execution applies to NEXT external-binary tools only — built-in adapters run in-process (no argv), and the legacy Bash path runs command strings through the platform shell.
 
 ## Web Search Sources
 
@@ -349,7 +350,7 @@ Open it with the "Annual Summary" button at the top-right of the dashboard. The 
 ## Data and Database
 
 - All data (tasks, findings, LLM configurations, accounts) lives in PostgreSQL. **Deleting the code and re-cloning does not clear data** — your LLM configuration still being there is normal.
-- A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number. Update checks point to this repository, [huocai250/ARTEX-NEXT](https://github.com/huocai250/ARTEX-NEXT) ([Releases](https://github.com/huocai250/ARTEX-NEXT/releases)); if no official Release has been published yet, a "no official version published yet" notice is expected.
+- The current official release is **v1.1.0** (2026-12-26, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)); `main` continues on top of it. A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number.
 - The attribution line is at the bottom of the "System Configuration" page.
 
 ### Clearing the Database (Reset All Data)
@@ -378,13 +379,14 @@ See `.env.example` for the full template. Common settings:
 | `ARTEX_MEMORY_LIMIT` | Memory limit for the main service container, default `4g` (lower it on small-memory machines) |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB/SSLMODE` | Database connection (written automatically by the install script; when changing the password, keep this consistent with `config.json`) |
 | `DEEPSEEK_API_KEY`, etc. | Optional. Keys entered in the UI take precedence; environment variables only serve as the source for default configurations, and placeholders count as unconfigured |
-| `ARTEX_NEXT_TOOL_EXEC` | Real tool execution `on` (default) / `off` |
+| `ARTEX_NEXT_TOOL_EXEC` | External-binary tool executor `on` (default) / `off`; built-in adapters keep running when off |
+| `ARTEX_EMERGENCY_STOP` | Legacy-path emergency stop: `on` rejects Bash/custom tools/MCP/webfetch (NEXT tool layer unaffected); default `off` |
 | `ARTEX_NEXT_TOOL_<TOOL>_PATH` | External tool binary path; see the Tool System section |
 | `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | Optional global scope information. Task targets are derived automatically, so this is generally unnecessary; it does not block execution |
 
 Under Docker, Compose passes all variables from `.env` through to the main service, and the NEXT variables also go to the Worker — including all 10 `ARTEX_NEXT_TOOL_*_PATH` tool paths. After changing `.env`, recreate the containers for the changes to take effect: `docker compose up -d` (add the same `-f` overlay files if you use one).
 
-> `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation.
+> `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation. A malformed `config.json` fails startup when it actually needs to be read (no `ARTEX_PG_DSN`/`ARTEX_SKILL_DIR` override); when overridden by env vars the file has no effect and startup logs a warning instead. Unknown/misspelled fields are ignored with a startup warning. An invalid `ARTEX_PORT` (not 1-65535) warns and falls back to 8787.
 
 ## FAQ
 
@@ -415,8 +417,8 @@ The scripts already ship with a UTF-8 BOM fix; pull the latest code. If you edit
 **Go dependency download fails (proxy.golang.org unreachable)?**
 The scripts auto-detect and switch mirrors; if it still fails, set `go env -w GOPROXY=https://goproxy.cn,direct` manually and retry.
 
-**Version shows `next-local` and update check says no official version?**
-That's the normal state of a local build. Push a `v*` tag (e.g. `v1.0.0`) and the Release workflow publishes an official version automatically — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
+**Version shows `next-local`?**
+That's the normal state of a local build. The current official release is v1.1.0 — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
 
 **Data deleted but code remains / code deleted but data remains?**
 The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-the-database-reset-all-data).
@@ -428,7 +430,7 @@ The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-
 - Real credentials are handled minimally: keys are stored only in Model Access, never echoed, never sent out, never hardcoded; logs are redacted automatically
 - No covert persistence, no unauthorized takeover
 - All conclusions distinguish confirmed / suspected / insufficient, anchored to evidence; no fabricated vulnerabilities
-- Full auditing: tool executions, scheduling, and switch toggles are all recorded
+- Audit records: NEXT tool executions are stored, session events and switch toggles go to the audit log (legacy paths do not go through NEXT tool auditing)
 
 ## Tech Stack and Architecture
 
@@ -444,9 +446,14 @@ MainAgent ──► Planner ──► Worker (sandboxed concurrent execution)
     │
     ├── LLM Gateway: multi-provider · multi-gateway · routing / circuit breaking / failover / cost accounting
     ├── Tool Registry: tool registration · risk-level annotation · execution audit
-    ├── Audit: full records of tool execution and scheduling
-    └── PostgreSQL: versioned migrations · quota persistence · full audit
+    ├── Audit: NEXT tool executions stored + scheduling/session logs
+    └── PostgreSQL: versioned migrations · quota and tool-audit persistence
 ```
+
+- Backend: `go vet ./...`, `go test ./...` (includes real-PostgreSQL tests; CI uses a postgres:16 service).
+- Frontend: `cd web && npm ci && npx tsc --noEmit && npm test`.
+- CI: `.github/workflows/ci.yml` runs backend (go vet + go test with real PG) and frontend (tsc + full tests) jobs on push/PR — see the Actions tab (the badge points at that workflow).
+- Releases: pushing a `v*` tag runs the Release workflow, which extracts the matching CHANGELOG section as Release Notes and publishes multi-platform zips.
 
 Development and acceptance documents are in [`docs/upgrade/`](docs/upgrade/): final report, user guide, troubleshooting, acceptance checklist, and self-check scripts (`deploy/selfcheck.sh` / `deploy/selfcheck.ps1`).
 

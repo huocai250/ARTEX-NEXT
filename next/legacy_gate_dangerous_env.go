@@ -17,6 +17,10 @@
 //     （vulners/http-*.nse 无本地文件）维持原口径。
 //   - 未知命令取消纯字母/数据配置免审批（legacy_gate_listener.go
 //     unknownCodeExec 第十三轮口径）。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

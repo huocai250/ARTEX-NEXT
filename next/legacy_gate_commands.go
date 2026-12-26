@@ -14,6 +14,10 @@
 //     重定向，在 Scope 已配置、已提取目标全部在 Scope 内且有绑定
 //     HIGH 审批（kind+目标+命令哈希、一次性消费）时可放行，不再
 //     强制 Contained；无审批仍 fail-closed。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

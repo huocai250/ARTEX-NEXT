@@ -22,10 +22,12 @@ type SystemAPI struct {
 	Sessions  *SessionManager     // 紧急停止时撤销全部会话/隧道
 	Store     *PGStore            // 紧急停止持久化（重启仍停）
 	Secrets   WritableSecretStore // 密钥库写入口（nil 用 OSKeyring）
-	// DefaultOff 六项开关表（第八轮 UI 开关/自检明示；第九轮
-	// M2 五项默认开、CRITICAL 仍默认关）。server 接线注入
-	// 真实状态与切换；为空时按环境变量明示六项且
-	// wired=false（不可切换，不假装可控）。
+	// DefaultOff 五项开关表（UI 开关/自检明示，全部默认开；
+	// CRITICAL 开关已移除，不存在第六项）。server 接线注入
+	// 真实状态与切换；为空时按环境变量明示五项且
+	// wired=false（不可切换，不假装可控）。其中 session
+	// 恒开不可关、tool_exec 只管外部二进制执行器，见
+	// DefaultOffSwitches 的 Note。
 	DefaultOff []DefaultOffSwitch
 	// DiscoveryMaxHosts M1 发现上限 UI 可调接线：Get 读当前值、
 	// Set 运行时调整（server 注入，调整后发现开关重开同值）。
@@ -33,26 +35,32 @@ type SystemAPI struct {
 	DiscoveryMaxHostsSet func(int) int
 }
 
-// DefaultOffSwitch 六项安全开关一项：真实状态 + 运行时切换。
-// 第九轮 M2：DefaultOff=true 仅 CRITICAL（默认关，=on 才开）；
-// 其余五项默认开（=off 显式关）。字段名保留兼容既有 API/UI。
+// DefaultOffSwitch 五项开关一项：真实状态 + 运行时切换，全部
+// 默认开。字段名 DefaultOff 保留兼容既有 API/UI（恒 false）。
 type DefaultOffSwitch struct {
-	ID         string // tool_exec/session/probe/discovery/critical/egress
+	ID         string // tool_exec/session/probe/discovery/egress
 	Name       string
 	Env        string // 对应环境变量
-	DefaultOff bool   // true=默认关（仅 CRITICAL）；false=默认开
-	Enabled    func() bool
-	Toggle     func(on bool) error // nil=不可运行时切换
+	DefaultOff bool   // 兼容字段：五项均默认开，恒 false
+	// Note 如实说明该开关的实际作用范围（假开关/半开关必须
+	// 明示，不让 UI 把它说成总开关）。
+	Note    string
+	Enabled func() bool
+	Toggle  func(on bool) error // nil=不可运行时切换（session 恒开）
 }
 
-// DefaultOffSwitches 六项清单（顺序固定，UI/自检同口径）：
-// 真实工具执行、session/隧道、资产探测、内网发现、egress
-// 出口代理默认开（第九轮 M2，仍受 Scope/审批门控）；
-// CRITICAL 工具仍默认关。
+// DefaultOffSwitches 五项清单（顺序固定，UI/自检同口径），
+// 全部默认开。注意两项名实边界：
+//   - tool_exec 只控制外部二进制执行器（ExecRunner）；关掉后
+//     10 个内置进程内适配器照常执行，不是工具执行总开关。
+//   - session 恒开：开关门控已移除，ARTEX_NEXT_SESSION 与
+//     UI 切换均无效，状态如实回报恒开且不可切换。
 func DefaultOffSwitches() []DefaultOffSwitch {
 	return []DefaultOffSwitch{
-		{ID: "tool_exec", Name: "真实工具执行", Env: "ARTEX_NEXT_TOOL_EXEC"},
-		{ID: "session", Name: "session/隧道", Env: "ARTEX_NEXT_SESSION"},
+		{ID: "tool_exec", Name: "外部工具执行器", Env: "ARTEX_NEXT_TOOL_EXEC",
+			Note: "只控制外部二进制执行器；关掉后内置进程内适配器照常执行"},
+		{ID: "session", Name: "session/隧道", Env: "ARTEX_NEXT_SESSION",
+			Note: "恒开，不可关闭（ARTEX_NEXT_SESSION 与运行时切换均无效）"},
 		{ID: "probe", Name: "资产探测", Env: "ARTEX_NEXT_PROBE"},
 		{ID: "discovery", Name: "内网发现", Env: "ARTEX_NEXT_DISCOVERY"},
 		{ID: "egress", Name: "egress 出口代理", Env: "ARTEX_NEXT_EGRESS"},
@@ -126,8 +134,9 @@ func (api *SystemAPI) pipeline(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// 第十二轮截断/去重回告：执行结果、待审批、去重数与
-	// 停止说明一并返回，不静默丢弃流水线产出。
+	// 截断/去重回告：执行结果、去重数与停止说明一并返回，
+	// 不静默丢弃流水线产出。pending_approvals 兼容字段恒 0
+	// （计划直接执行、从不送审，0 不是"无待审批拦截"）。
 	writeJSON(w, http.StatusOK, map[string]any{
 		"task_id": res.TaskID, "stages": res.Stages, "shared": res.Shared,
 		"executions": res.Executions, "pending_approvals": res.PendingApprovals,
@@ -246,7 +255,7 @@ func (api *SystemAPI) decideApproval(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a)
 }
 
-// executeApproval 批准后执行流转：仅 approved 可执行，执行走工具全门控。
+// executeApproval 批准后执行流转：仅 approved 可执行，执行走工具参数校验后直接运行（无范围/审批门控）。
 func (api *SystemAPI) executeApproval(w http.ResponseWriter, r *http.Request) {
 	a, err := api.Approvals.Get(r.PathValue("id"))
 	if err != nil {
@@ -319,8 +328,9 @@ func (api *SystemAPI) listSystems(w http.ResponseWriter, r *http.Request) {
 		"session_enabled":  api.Sessions != nil && api.Sessions.Enabled(),
 		"followup_enabled": api.Followup != nil && api.Followup.IsEnabled(),
 	}
-	// 六项开关明示：真实状态/环境变量/默认值（第九轮 M2
-	// 五项默认开、CRITICAL 默认关）/可切换，UI 与自检同读。
+	// 五项开关明示：真实状态/环境变量/可切换/作用范围说明，
+	// UI 与自检同读。session 恒开且 toggleable=false；
+	// tool_exec 的 note 说明它只管外部二进制执行器。
 	type offItem struct {
 		ID         string `json:"id"`
 		Name       string `json:"name"`
@@ -329,6 +339,7 @@ func (api *SystemAPI) listSystems(w http.ResponseWriter, r *http.Request) {
 		DefaultOff bool   `json:"default_off"`
 		Wired      bool   `json:"wired"`
 		Toggleable bool   `json:"toggleable"`
+		Note       string `json:"note,omitempty"`
 	}
 	switches := api.DefaultOff
 	if len(switches) == 0 {
@@ -338,9 +349,11 @@ func (api *SystemAPI) listSystems(w http.ResponseWriter, r *http.Request) {
 	for _, sw := range switches {
 		it := offItem{ID: sw.ID, Name: sw.Name, Env: sw.Env,
 			DefaultOff: sw.DefaultOff, Wired: sw.Enabled != nil,
-			Toggleable: sw.Toggle != nil}
+			Toggleable: sw.Toggle != nil, Note: sw.Note}
 		if sw.Enabled != nil {
 			it.Enabled = sw.Enabled()
+		} else if sw.ID == "session" {
+			it.Enabled = true // 恒开：未接线时也不按环境变量假报可关
 		} else if sw.DefaultOff {
 			it.Enabled = envOn(os.Getenv(sw.Env))
 		} else {
@@ -358,8 +371,8 @@ func (api *SystemAPI) listSystems(w http.ResponseWriter, r *http.Request) {
 		"discovery_max_hosts_env": "ARTEX_NEXT_DISCOVERY_MAX_HOSTS"})
 }
 
-// toggleDefaultOff 六项开关运行时切换（admin，requiredRole 强制）：
-// 未接线/不可切换明确 409，不假装已切换。
+// toggleDefaultOff 五项开关运行时切换（admin，requiredRole 强制）：
+// 未接线/不可切换明确 409 并说明原因，不假装已切换。
 func (api *SystemAPI) toggleDefaultOff(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var target *DefaultOffSwitch
@@ -373,8 +386,11 @@ func (api *SystemAPI) toggleDefaultOff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.Toggle == nil {
-		writeAPIError(w, http.StatusConflict, "conflict",
-			"开关 "+id+" 不可运行时切换（改环境变量 "+target.Env+" 后重启）")
+		msg := "开关 " + id + " 不可运行时切换（改环境变量 " + target.Env + " 后重启）"
+		if target.Note != "" {
+			msg = "开关 " + id + " 不可运行时切换：" + target.Note
+		}
+		writeAPIError(w, http.StatusConflict, "conflict", msg)
 		return
 	}
 	var req struct {
@@ -396,7 +412,8 @@ func (api *SystemAPI) toggleDefaultOff(w http.ResponseWriter, r *http.Request) {
 			"default-off switch toggled", "id", id, "enabled", enabled)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id,
-		"enabled": enabled, "default_off": target.DefaultOff, "env": target.Env})
+		"enabled": enabled, "default_off": target.DefaultOff, "env": target.Env,
+		"note": target.Note})
 }
 
 // toggleSystem 三大 AI 开关：POST {enabled} -> {id, enabled}。关闭后对应

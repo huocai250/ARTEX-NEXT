@@ -32,20 +32,27 @@ import (
 const DefaultDiscoveryMaxHosts = 256
 
 // MaxDiscoveryMaxHosts 上限的 sanity 天花板（防误填天文数字
-// 把发现打成全网扫描；仍须 Scope+限速门控）。
+// 把发现打成全网扫描；发现目标来自任务 Scope 信息+限速）。
 const MaxDiscoveryMaxHosts = 65536
 
-// DiscoveryMaxHostsFromEnv M1：env 可调发现上限。
-// ARTEX_NEXT_DISCOVERY_MAX_HOSTS=<n>，无效/缺省回 256。
+// DiscoveryMaxHostsFromEnv env 可调发现上限。
+// ARTEX_NEXT_DISCOVERY_MAX_HOSTS=<n>；缺省回 256，填了无效值
+// 回 256 并打警告，超天花板截断并打警告。
 func DiscoveryMaxHostsFromEnv(getenv func(string) string) int {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(getenv("ARTEX_NEXT_DISCOVERY_MAX_HOSTS")))
+	raw := strings.TrimSpace(getenv("ARTEX_NEXT_DISCOVERY_MAX_HOSTS"))
+	if raw == "" {
+		return DefaultDiscoveryMaxHosts
+	}
+	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
+		warnInvalidEnvOnce("ARTEX_NEXT_DISCOVERY_MAX_HOSTS", raw, "默认值 256")
 		return DefaultDiscoveryMaxHosts
 	}
 	if n > MaxDiscoveryMaxHosts {
+		warnInvalidEnvOnce("ARTEX_NEXT_DISCOVERY_MAX_HOSTS", raw, "上限 65536（已截断）")
 		return MaxDiscoveryMaxHosts
 	}
 	return n
@@ -68,7 +75,7 @@ func AutoPipelineEnabledFromEnv(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return envDefaultOn(getenv("ARTEX_NEXT_AUTO_PIPELINE"))
+	return envBoolOr(getenv, "ARTEX_NEXT_AUTO_PIPELINE", true)
 }
 
 // FollowupMaxDepthFromEnv 低项：续跳深度可配，默认 3，
@@ -77,11 +84,17 @@ func FollowupMaxDepthFromEnv(getenv func(string) string) int {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(getenv("ARTEX_NEXT_FOLLOWUP_MAX_DEPTH")))
+	raw := strings.TrimSpace(getenv("ARTEX_NEXT_FOLLOWUP_MAX_DEPTH"))
+	if raw == "" {
+		return 3
+	}
+	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
+		warnInvalidEnvOnce("ARTEX_NEXT_FOLLOWUP_MAX_DEPTH", raw, "默认值 3")
 		return 3
 	}
 	if n > 32 {
+		warnInvalidEnvOnce("ARTEX_NEXT_FOLLOWUP_MAX_DEPTH", raw, "上限 32（已截断）")
 		return 32
 	}
 	return n

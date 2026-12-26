@@ -13,6 +13,10 @@
 //   - 脚本内容里再调运行器/解释器（shell 脚本内 npm run deploy、
 //     Makefile recipe 内 python3 evil.py）逐行递归扫描（深度上限
 //     与已扫文件去重防环）。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

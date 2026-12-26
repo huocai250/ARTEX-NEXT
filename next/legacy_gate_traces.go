@@ -9,6 +9,9 @@
 // 第八轮 H4：解析失败/无结果 fail-closed 拒绝（此前放行，
 // 解析器被干扰时 rebinding 复查形同虚设）；本地名请写 IP 或
 // 在 Scope Hosts 写 IP 字面并以 IP 为目标。
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

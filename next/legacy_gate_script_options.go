@@ -14,6 +14,10 @@
 //   - 间接文件写方法全检测（PUT/DELETE/PATCH 等，H2）。
 //   - 脚本只读与内联一致（放宽）：脚本内容只读 GET/下载且
 //     目标在 Scope 内时与内联只读同等放行，不强制 Contained。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

@@ -3,13 +3,12 @@ package next
 // 执行模式（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro /
 // 内网扩展版 / wpsec，AGPL-3.0）。
 //
-// 两种模式，后端统一判定（ExecutionModeManager + Policy）：
-//   - approval（审批模式，默认）：HIGH/CRITICAL 逐项人工审批。
-//   - scoped_auto（范围内自动执行）：目标全部在授权 Scope 内时
-//     HIGH 自动批准并审计；CRITICAL 始终人工审批，且仍受
-//     CRITICAL 总开关门控。范围外一律拒绝，不因模式放宽。
-//
-// 不提供无逐项审批模式。
+// 兼容保留的模式名（approval / scoped_auto）：执行门控已
+// 移除，流水线/工具/旧路径均直接执行，本模式不再决定任何
+// 拦截或审批。保留类型与 API 仅为兼容旧配置与旧客户端；
+// Decide/AutoApproveHIGH 仅供历史判定逻辑参考，无执行路径
+// 调用。ARTEX_NEXT_EXECUTION_MODE 填了也只影响本 API 的
+// 回报值，非法值回退 approval 并打警告。
 
 import (
 	"context"
@@ -42,8 +41,7 @@ func ParseExecutionMode(s string) (ExecutionMode, error) {
 	}
 }
 
-// ExecutionModeManager 后端统一模式管理：三大 AI 流水线、内网、
-// 工具执行器、旧路径门控共用同一实例，切换一处全生效。
+// ExecutionModeManager 兼容保留的模式状态（不门控执行，见文件头）。
 type ExecutionModeManager struct {
 	mode   atomic.Value // ExecutionMode
 	mu     sync.Mutex
@@ -61,13 +59,16 @@ func NewExecutionModeManager(initial ExecutionMode) *ExecutionModeManager {
 	return m
 }
 
-// ExecutionModeFromEnv 读 ARTEX_NEXT_EXECUTION_MODE，非法值回退审批模式。
+// ExecutionModeFromEnv 读 ARTEX_NEXT_EXECUTION_MODE（兼容保留，
+// 不门控执行）；非法值回退 approval 并打警告。
 func ExecutionModeFromEnv(getenv func(string) string) *ExecutionModeManager {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	mode, err := ParseExecutionMode(getenv("ARTEX_NEXT_EXECUTION_MODE"))
+	raw := getenv("ARTEX_NEXT_EXECUTION_MODE")
+	mode, err := ParseExecutionMode(raw)
 	if err != nil {
+		warnInvalidEnvOnce("ARTEX_NEXT_EXECUTION_MODE", raw, "approval（兼容值，不门控执行）")
 		mode = ModeApproval
 	}
 	return NewExecutionModeManager(mode)
@@ -110,8 +111,7 @@ type PolicyDecision struct {
 	Reason      string `json:"reason"`
 }
 
-// Decide 统一策略判定：inScope 须由调用方先完成 Scope 全量校验
-// （全部目标在授权范围内）后传入。CRITICAL 永不自动批准。
+// Decide 历史策略判定（兼容保留，无执行路径调用，不拦截任何执行）。
 func (m *ExecutionModeManager) Decide(risk RiskLevel, inScope bool) PolicyDecision {
 	if risk >= RiskCritical {
 		return PolicyDecision{false, "CRITICAL 始终人工审批"}
@@ -142,12 +142,12 @@ type ExecutionModeAPI struct {
 
 func executionModeCatalog() []map[string]any {
 	return []map[string]any{
-		{"id": string(ModeApproval), "name": "审批模式",
-			"description": "HIGH/CRITICAL 操作逐项人工审批后才执行。",
-			"risk":        "最稳妥，自动化程度最低。"},
-		{"id": string(ModeScopedAuto), "name": "范围内自动执行模式",
-			"description": "目标全部在授权范围内时 HIGH 自动批准并审计；CRITICAL 始终人工审批；范围外一律拒绝。",
-			"risk":        "范围内高风险操作不再逐项确认，请确保授权范围准确。"},
+		{"id": string(ModeApproval), "name": "approval（兼容保留）",
+			"description": "兼容保留的模式名：执行门控已移除，计划与工具直接执行，本模式不拦截、不送审。",
+			"risk":        "切换本模式不改变执行行为。"},
+		{"id": string(ModeScopedAuto), "name": "scoped_auto（兼容保留）",
+			"description": "兼容保留的模式名：与 approval 行为一致，均直接执行，不按风险/Scope 拦截。",
+			"risk":        "切换本模式不改变执行行为。"},
 	}
 }
 

@@ -1,6 +1,6 @@
-// Command artex runs the ARTEX backend: the dual SQLite graph stores,
-// the event-driven exploration engine, and the JSON HTTP API consumed by the
-// shadcn/ui frontend.
+// Command artex runs the ARTEX-NEXT backend: PostgreSQL-backed stores,
+// the event-driven exploration engine, and the JSON HTTP API consumed by
+// the embedded frontend.
 package main
 
 import (
@@ -45,7 +45,8 @@ const banner = `
 func printBanner(addr string) {
 	fmt.Print(banner)
 	fmt.Println("  AI 自主渗透测试系统")
-	fmt.Printf("  版本 %s  ·  %s/%s  ·  %s  ·  监听 %s\n\n",
+	// 横幅在连库/绑端口之前打印：只能说计划监听地址，不能宣称已监听。
+	fmt.Printf("  版本 %s  ·  %s/%s  ·  %s  ·  计划监听 %s（启动中）\n\n",
 		version, runtime.GOOS, runtime.GOARCH, runtime.Version(), addr)
 }
 
@@ -66,7 +67,7 @@ func main() {
 func run() int {
 	var (
 		addr    = flag.String("addr", ":8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
+		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for task files/transcripts (default: data/ next to the executable); database is PostgreSQL")
 		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
 		noOpen  = flag.Bool("no-open", false, "do not auto-open the browser on startup")
 	)
@@ -75,9 +76,11 @@ func run() int {
 	// Double-click friendly: load .env next to the executable (and CWD)
 	// before anything reads the environment. Existing env wins.
 	loadDotEnv()
+	dsnFromEnvFile := false
 	if os.Getenv("ARTEX_PG_DSN") == "" {
 		if dsn := dsnFromDotEnv(); dsn != "" {
 			_ = os.Setenv("ARTEX_PG_DSN", dsn)
+			dsnFromEnvFile = true
 		}
 	}
 	addrSet := false
@@ -88,7 +91,13 @@ func run() int {
 	})
 	if !addrSet {
 		if port := strings.TrimSpace(os.Getenv("ARTEX_PORT")); port != "" {
-			*addr = ":" + port
+			if validPort(port) {
+				*addr = ":" + port
+			} else {
+				// 填错端口不静默拼出坏地址再误报"端口占用"：
+				// 明确指出 ARTEX_PORT 无效并回退默认 8787。
+				log.Printf("[config] 警告: ARTEX_PORT=%q 不是有效端口（1-65535），已忽略并使用默认 :8787", port)
+			}
 		}
 	}
 
@@ -118,10 +127,27 @@ func run() int {
 	if abs, e := filepath.Abs(cfgPath); e == nil {
 		cfgPath = abs
 	}
+	// 如实说明配置来源：环境变量覆盖时配置文件 database 不生效，
+	// 不能只报文件路径掩盖实际 DSN 来源。
+	dsnEnv := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")) != ""
+	skillEnv := strings.TrimSpace(os.Getenv("ARTEX_SKILL_DIR")) != ""
 	if _, e := os.Stat(cfgPath); e == nil {
 		log.Printf("[config] 配置文件: %s", cfgPath)
+		if dsnFromEnvFile {
+			log.Printf("[config] 数据库连接由 .env 的 POSTGRES_*/ARTEX_PG_APP_* 拼装（配置文件 database 段被忽略）")
+		} else if dsnEnv {
+			log.Printf("[config] 数据库连接来自环境变量 ARTEX_PG_DSN（配置文件 database 段被忽略）")
+		}
+		if skillEnv {
+			log.Printf("[config] skill 目录来自环境变量 ARTEX_SKILL_DIR（配置文件 skill_dir 被忽略）")
+		}
 	} else {
-		log.Printf("[config] 配置文件: %s (不存在 — 将仅尝试环境变量 ARTEX_PG_DSN)", cfgPath)
+		log.Printf("[config] 配置文件: %s (不存在 — 数据库连接只能来自环境变量 ARTEX_PG_DSN/.env 拼装)", cfgPath)
+	}
+	// 即使环境变量短路了配置文件读取，写坏/拼错字段也要警告，
+	// 不能静默装没事（32/42）。
+	for _, w := range config.FileWarnings() {
+		log.Printf("[config] 警告: %s", w)
 	}
 
 	// 页面「恢复备份」暂存的数据必须在任何组件打开数据目录与数据库之前装好。
@@ -175,7 +201,8 @@ func run() int {
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "\n[启动失败] 端口 %s 监听失败：%v（可能已有一个 ARTEX 在运行）\n", *addr, err)
+		fmt.Fprintf(os.Stderr, "\n[启动失败] 地址 %s 监听失败：%v\n", *addr, err)
+		fmt.Fprintln(os.Stderr, "常见原因：端口已被占用（可能已有一个 ARTEX 在运行）、地址/端口填写无效（检查 -addr 与 ARTEX_PORT）、或无绑定权限。")
 		pauseOnExit()
 		return 1
 	}
@@ -224,6 +251,9 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 
 // loadDotEnv reads KEY=VALUE lines from .env in the CWD and next to the
 // executable. Variables already present in the environment are not overridden.
+// The log reports how many variables actually took effect and how many
+// lines were skipped as malformed — merely opening the file does not prove
+// anything was loaded (empty/misformatted files used to log "已加载" too).
 func loadDotEnv() {
 	seen := map[string]bool{}
 	for _, dir := range []string{".", config.BaseDir()} {
@@ -237,7 +267,11 @@ func loadDotEnv() {
 		if err != nil {
 			continue
 		}
+		applied, skipped, bad := 0, 0, 0
 		sc := bufio.NewScanner(f)
+		// 长行（长 Key/DSN）默认 64K 上限会截断并静默停读：放大缓冲，
+		// 超限仍报错明示，不假装加载成功。
+		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if line == "" || strings.HasPrefix(line, "#") {
@@ -245,18 +279,46 @@ func loadDotEnv() {
 			}
 			line = strings.TrimPrefix(line, "export ")
 			k, v, ok := strings.Cut(line, "=")
-			if !ok {
+			k = strings.TrimSpace(k)
+			if !ok || k == "" || strings.ContainsAny(k, " \t") {
+				bad++
 				continue
 			}
-			k = strings.TrimSpace(k)
 			v = strings.Trim(strings.TrimSpace(v), `"'`)
-			if k != "" && os.Getenv(k) == "" {
+			if os.Getenv(k) == "" {
 				_ = os.Setenv(k, v)
+				applied++
+			} else {
+				skipped++ // 已有环境变量优先，.env 该行未生效
 			}
 		}
+		scanErr := sc.Err()
 		_ = f.Close()
-		log.Printf("[config] 已加载 %s", abs)
+		if scanErr != nil {
+			log.Printf("[config] 警告: 读取 %s 中断（%v），已生效 %d 个变量，其余行未加载", abs, scanErr, applied)
+			continue
+		}
+		if applied == 0 && skipped == 0 && bad == 0 {
+			log.Printf("[config] %s 为空或只有注释，未加载任何变量", abs)
+			continue
+		}
+		log.Printf("[config] 已加载 %s：生效 %d 个变量，%d 个因已有环境变量未覆盖，%d 行格式无效已跳过", abs, applied, skipped, bad)
 	}
+}
+
+// validPort reports whether s is a decimal TCP port in 1..65535.
+func validPort(s string) bool {
+	if s == "" || len(s) > 5 {
+		return false
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n >= 1 && n <= 65535
 }
 
 // dsnFromDotEnv assembles a local PostgreSQL DSN from the POSTGRES_* /
@@ -276,9 +338,12 @@ func dsnFromDotEnv() string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	port := os.Getenv("POSTGRES_PORT")
+	port := strings.TrimSpace(os.Getenv("POSTGRES_PORT"))
 	if port == "" {
 		port = "5432"
+	} else if !validPort(port) {
+		log.Printf("[config] 警告: POSTGRES_PORT=%q 不是有效端口（1-65535），.env 拼装 DSN 已放弃", port)
+		return ""
 	}
 	ssl := os.Getenv("POSTGRES_SSLMODE")
 	if ssl == "" {
@@ -311,7 +376,7 @@ func openBrowser(target string) {
 		log.Printf("[browser] 自动打开失败，请手动访问 %s", target)
 		return
 	}
-	log.Printf("[browser] 已打开 %s（加 -no-open 可关闭）", target)
+	log.Printf("[browser] 已尝试自动打开 %s（仅证明打开命令已启动，不保证页面已显示；打不开请手动访问，加 -no-open 可关闭）", target)
 }
 
 // pauseOnExit keeps a double-clicked console window open long enough to read

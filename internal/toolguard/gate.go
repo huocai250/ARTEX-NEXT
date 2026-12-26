@@ -1,26 +1,31 @@
 package toolguard
 
-// 旧执行路径安全门钩子（第一轮复审 #2）：主 Agent Bash、自定义工具、
-// MCP 启动在执行前经此钩子校验。server/next_wire 注入 next 安全门
-// （Scope/紧急停止/审批）；未注入时仍查环境紧急停止开关。
+// 旧执行路径检查钩子：主 Agent Bash、自定义工具、MCP 启动、
+// webfetch 在执行前经此钩子。注入的 LegacyGate.Check 现恒
+// 放行（无 Scope/审批/风险门控）；唯一仍可能拦截的是
+// ARTEX_EMERGENCY_STOP 环境变量（统一布尔方言，见 CheckGate）。
 
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"sync"
+
+	"github.com/Autumn-27/artex/config"
 )
 
-// GateFunc kind: bash|custom-tool|mcp；detail 为命令/工具名（脱敏前原文，
-// 钩子实现不得落日志明文凭据）。
+// GateFunc kind: bash|custom-tool|custom-tool-http|mcp|webfetch；
+// detail 为命令/工具名/URL（脱敏前原文，钩子实现不得落日志明文凭据）。
 type GateFunc func(ctx context.Context, kind, detail string) error
 
 var (
 	gateMu sync.RWMutex
 	gate   GateFunc
-	// inflightRegistrar 在途执行注册（紧急停止取消在途，第二轮修复 H4）：
+	// inflightRegistrar 在途执行注册（任务取消时取消在途命令；
+	// 紧急停止 API 已移除，不再有"紧急停止取消在途"入口）：
 	// server/next_wire 注入 next.RegisterInflight；未注入时为 no-op。
+	// 覆盖面：本地前台 Bash（bash.go 注册 global）；sandbox 前台、
+	// 后台命令、自定义 script 未注册，取消覆盖不一致。
 	inflightRegistrar func(key string, cancel context.CancelFunc) func()
 )
 
@@ -44,8 +49,8 @@ func RegisterInflight(key string, cancel context.CancelFunc) func() {
 
 type workDirKey struct{}
 
-// WithWorkDir 把命令执行工作目录挂到 ctx（安全门解析脚本/清单
-// 相对路径用，第六轮 S1）。
+// WithWorkDir 把命令执行工作目录挂到 ctx（历史门控解析脚本
+// 相对路径用；现 Check 恒放行，仅保留透传兼容）。
 func WithWorkDir(ctx context.Context, dir string) context.Context {
 	if strings.TrimSpace(dir) == "" {
 		return ctx
@@ -59,17 +64,21 @@ func WorkDirFrom(ctx context.Context) string {
 	return dir
 }
 
-// SetGate 注入安全门（server 启动时调用一次）。
+// SetGate 注入检查钩子（server 启动时调用一次；现注入的
+// LegacyGate.Check 恒放行）。
 func SetGate(f GateFunc) {
 	gateMu.Lock()
 	defer gateMu.Unlock()
 	gate = f
 }
 
-// CheckGate 执行前校验；紧急停止环境开关恒生效。
+// CheckGate 执行前检查：ARTEX_EMERGENCY_STOP 为真（统一布尔
+// 方言 on/true/1/yes）时拒绝旧路径执行；无法识别的值警告并
+// 按未触发处理。除此之外注入钩子恒放行——本函数不做
+// Scope/审批/风险拦截。NEXT 工具层不经此钩子。
 func CheckGate(ctx context.Context, kind, detail string) error {
-	if v := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_EMERGENCY_STOP"))); v == "1" || v == "on" || v == "true" {
-		return errors.New("toolguard: 紧急停止已触发，拒绝执行 " + kind)
+	if config.BoolFromEnv("ARTEX_EMERGENCY_STOP", false) {
+		return errors.New("toolguard: 紧急停止已触发（ARTEX_EMERGENCY_STOP），拒绝执行 " + kind)
 	}
 	gateMu.RLock()
 	f := gate

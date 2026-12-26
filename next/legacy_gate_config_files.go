@@ -22,6 +22,10 @@
 //     (ARTEX_SANDBOX_TRANSPARENT=true)+artex-gateway 心跳
 //     可达；原生部署须 ARTEX_NEXT_LEGACY_CONTAINED=on 显式
 //     声明外部管控（compose 已透传该变量，第十轮补）。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

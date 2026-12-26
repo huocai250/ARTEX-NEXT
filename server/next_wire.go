@@ -1,8 +1,11 @@
 // ARTEX NEXT 生产接线（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro，AGPL-3.0）
-// next/ 子系统挂入旧 server mux：与旧 API 同走 requireAuth JWT 鉴权，
-// 单管理员映射 admin 角色；/api/next/v1/* 与 /api/next/* 等价。
-// LLM 多供应商/多网关/多模型经 next.LLMStack 接线（默认 DeepSeek V4.1
-// Flash 配置，Key 只存环境变量名），旧 llmpool 作兜底故障转移。
+// next/ 子系统挂入旧 server mux：与旧 API 同走 requireAuth 鉴权，
+// 角色按凭据分级（单管理员 JWT=admin，API token=operator/viewer，
+// cluster token 仅集群 API）；/api/next/v1/* 与 /api/next/* 等价。
+// LLM 多供应商/多网关/多模型经 next.LLMStack 接线：默认条目仅在
+// 设了真实 Key 且无「模型接入」profile 镜像时才是 DeepSeek
+// V4.1 Flash，Key 只存环境变量名；旧 llmpool 作兜底故障转移。
+// 执行无范围/审批/风险门控：计划与工具参数校验后直接执行。
 package server
 
 import (
@@ -16,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/next"
@@ -75,10 +79,11 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 
 	prompts := next.NewPromptManager()
 	prompts.RegisterDefaults()
-	if dir, err := next.LoadPromptsFromDirs(prompts, next.PromptDirCandidates()); err != nil {
-		log.Printf("[next] prompts 目录未加载（用内置模板）: %v", err)
+	if dir, loaded, err := next.LoadPromptsFromDirsReport(prompts, next.PromptDirCandidates()); err != nil {
+		// 部分文件可能已覆盖内置模板：如实报已加载数，不说成整体未加载。
+		log.Printf("[next] prompts 目录加载未完成（已覆盖 %d 个模板 %v，其余用内置模板）: %v", len(loaded), loaded, err)
 	} else {
-		log.Printf("[next] prompts 已加载: %s (%v)", dir, prompts.Names())
+		log.Printf("[next] prompts 已加载: %s (文件模板 %v，其余用内置模板)", dir, loaded)
 	}
 
 	var approvalStore next.ApprovalStore
@@ -91,34 +96,49 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	approvals.Logger = logger
 	hub := next.NewContextHub(sharedStore)
 
-	// 执行模式：审批模式（默认）/ 范围内自动执行（HIGH 范围内自动批准，
-	// CRITICAL 始终人工）。后端统一实例，三大 AI/内网/工具/旧路径共用。
+	// 执行模式为兼容保留值，不门控执行：流水线/工具/旧路径
+	// 均直接执行，不按风险/Scope 分流或送审。如实打日志，
+	// 不宣称审批/自动批准。
 	execMode := next.ExecutionModeFromEnv(os.Getenv)
 	execMode.Logger = logger
-	if execMode.Mode() == next.ModeScopedAuto {
-		log.Printf("[next] 执行模式=范围内自动执行（HIGH 范围内自动批准，CRITICAL 仍人工审批）")
-	}
+	log.Printf("[next] 执行模式=%s（兼容保留值，不门控执行；计划与工具直接执行）", execMode.Mode())
+	warnIneffectiveNextEnv()
 	reg := next.NewToolRegistry()
 	reg.Approver = approvals.Approver()
 	reg.Mode = execMode
 	tools := next.NewToolSystem(reg)
 	tools.MaxOutput = next.ToolMaxOutputFromEnv(os.Getenv) // 第十二轮上限可配
 	tools.Logger = logger
+	if store != nil {
+		tools.AuditStore = store // 工具执行审计落库（next_tool_executions）
+	}
 	if err := tools.RegisterBuiltinsFromEnv(os.Getenv); err != nil {
-		log.Printf("[next] register builtin tools: %v", err)
+		log.Printf("[next] 内置工具注册未完成（已注册 %d 个）: %v", len(tools.Defs()), err)
+	} else {
+		log.Printf("[next] 内置工具已注册 %d 个（进程内适配器）", len(tools.Defs()))
 	}
 	if names, err := next.LoadToolPluginsFromDir(os.Getenv("ARTEX_NEXT_TOOL_PLUGINS_DIR"), tools); err != nil {
-		log.Printf("[next] 工具插件加载失败: %v", err)
+		log.Printf("[next] 工具插件加载未完成（已注册 %v，其余未加载）: %v", names, err)
 	} else if len(names) > 0 {
 		log.Printf("[next] 工具插件已注册: %v", names)
 	}
-	if next.ExecEnabledFromEnv(os.Getenv) {
+	toolExecOn := next.ExecEnabledFromEnv(os.Getenv)
+	if toolExecOn {
 		tools.Runner = next.ExecRunner{}
-		log.Printf("[next] 真实工具执行器已开启（仍受范围/审批/CRITICAL 门控）")
+		log.Printf("[next] 外部工具执行器已开启（外部命令优先于内置适配器；无范围/审批/风险门控）")
+	} else {
+		log.Printf("[next] 外部工具执行器已关闭（ARTEX_NEXT_TOOL_EXEC=off）：无适配器的外部工具报 unavailable，内置适配器照常执行")
+	}
+	// 填了坏工具路径启动即警告：执行器开时外部命令优先且
+	// 失败不回退适配器，不能等执行时才发现。
+	for _, d := range tools.Defs() {
+		if ok, msg := tools.Health(d.Name); !ok {
+			log.Printf("[next] 警告: 工具 %s 健康检查不通过: %s", d.Name, msg)
+		}
 	}
 
 	if kinds, err := next.LoadProviderPluginsFromDir(os.Getenv("ARTEX_NEXT_PROVIDER_PLUGINS_DIR")); err != nil {
-		log.Printf("[next] Provider 插件加载失败: %v", err)
+		log.Printf("[next] Provider 插件加载未完成（已注册 %v，其余未加载）: %v", kinds, err)
 	} else if len(kinds) > 0 {
 		log.Printf("[next] Provider 插件已注册: %v", kinds)
 	}
@@ -141,17 +161,26 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	}
 	stack, err := next.BuildLLMStack(cfg, usage, logger, fallback)
 	if err != nil {
-		log.Printf("[next] LLM 栈构建失败（降级默认配置）: %v", err)
-		stack, _ = next.BuildLLMStack(next.DefaultLLMConfig(os.Getenv), usage, logger, fallback)
+		log.Printf("[next] LLM 栈构建失败（尝试降级默认配置）: %v", err)
+		var err2 error
+		stack, err2 = next.BuildLLMStack(next.DefaultLLMConfig(os.Getenv), usage, logger, fallback)
+		if err2 != nil || stack == nil {
+			log.Printf("[next] LLM 栈降级构建也失败（NEXT LLM 不可用，仅旧 llmpool 兜底）: %v", err2)
+			stack = nil
+		} else {
+			log.Printf("[next] LLM 栈已降级为默认配置")
+		}
 	}
 	if stack != nil {
 		stack.TaskResolver = tasks.Get // 任务 Quota/ProjectID 预算来源
 	}
 	// 子系统配额上限可配（不硬编码覆盖部署方设置）。
 	quotaLimit := 100
-	if v := os.Getenv("ARTEX_NEXT_QUOTA_LIMIT"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_NEXT_QUOTA_LIMIT")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			quotaLimit = n
+		} else {
+			config.WarnInvalidEnv("ARTEX_NEXT_QUOTA_LIMIT", v, "默认值 100")
 		}
 	}
 
@@ -159,9 +188,11 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
 		Probe: next.DefaultProbe, ProbeEnabled: next.ProbeEnabledFromEnv(os.Getenv),
 	}
-	if v := os.Getenv("ARTEX_NEXT_MAX_ASSETS"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_NEXT_MAX_ASSETS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			surface.MaxAssets = n
+		} else {
+			config.WarnInvalidEnv("ARTEX_NEXT_MAX_ASSETS", v, "代码默认值")
 		}
 	}
 	advisor := &next.Advisor{Tools: reg, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
@@ -169,17 +200,18 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	followup := &next.Followup{Tools: reg, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
 		MaxDepth:  next.FollowupMaxDepthFromEnv(os.Getenv),
 		MaxPerRun: next.MaxFollowupPerRunFromEnv(os.Getenv)} // 续跳深度/单轮上限可配
-	// 三大 AI 默认开启（第六轮放宽）；ARTEX_NEXT_FOLLOWUP=off/false/0/no 显式关闭。
-	if envOff(os.Getenv("ARTEX_NEXT_FOLLOWUP")) {
+	// 三大 AI 默认开启；ARTEX_NEXT_FOLLOWUP=off 显式关闭（统一布尔方言）。
+	if !config.BoolFromEnv("ARTEX_NEXT_FOLLOWUP", true) {
 		followup.SetEnabled(false)
 		log.Printf("[next] 自动续跳已关闭（环境变量）")
 	}
 	intranet := &next.Intranet{Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger}
 	// M1：发现上限 env/UI 可调（默认 256）。
 	discoveryMaxHosts := next.DiscoveryMaxHostsFromEnv(os.Getenv)
-	if next.DiscoveryEnabledFromEnv(os.Getenv) {
+	discoveryOn := next.DiscoveryEnabledFromEnv(os.Getenv)
+	if discoveryOn {
 		intranet.Discover = next.IntranetDiscoverFromScope(discoveryMaxHosts)
-		log.Printf("[next] 内网发现已开启（授权范围+限速门控，上限 %d）", discoveryMaxHosts)
+		log.Printf("[next] 内网发现已开启（目标来自任务 Scope 信息，探测不按 Scope 拒绝；限速+上限 %d）", discoveryMaxHosts)
 	}
 	strategy := &next.StrategyAgent{Tools: reg, Prompts: prompts, Logger: logger, Quota: quota, QuotaLimit: quotaLimit, ToolExec: tools}
 	evidence := &next.EvidenceAgent{Prompts: prompts, Logger: logger, Quota: quota, QuotaLimit: quotaLimit}
@@ -220,7 +252,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		unified.Persist = func(legacyID, nextID string) error {
 			return store.SaveUnifiedMapping(context.Background(), legacyID, nextID)
 		}
-		if mappings, err := store.LoadUnifiedMappings(context.Background()); err == nil && len(mappings) > 0 {
+		if mappings, err := store.LoadUnifiedMappings(context.Background()); err != nil {
+			log.Printf("[next] 警告: 统一任务映射读取失败（旧/NEXT 任务对应关系未恢复）: %v", err)
+		} else if len(mappings) > 0 {
 			unified.Restore(mappings)
 			log.Printf("[next] 统一任务映射已恢复 %d 条", len(mappings))
 		}
@@ -230,7 +264,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	coord.Approvals = approvals
 	coord.Logger = logger
 	coord.Mode = execMode
-	coord.Tools = tools // RunPipeline LOW/MEDIUM 计划自动真执行（H2）
+	coord.Tools = tools // RunPipeline 全部计划直接真执行（不送审）
 	writeback := &legacyWriteback{s: s, unified: unified}
 	if store != nil {
 		coord.Sink = next.CoordinatorSink(store.SaveEvent, writeback)
@@ -252,8 +286,15 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	// 横向验证执行器：真实受控验证（TCP 可达+横幅），不再是桩（H3）。
 	next.LateralExecutor = next.DefaultLateralExecutor
 
+	if v := strings.TrimSpace(os.Getenv("ARTEX_NEXT_SESSION")); v != "" {
+		if b, ok := config.ParseBoolValue(v); !ok {
+			config.WarnInvalidEnv("ARTEX_NEXT_SESSION", v, "恒开（该开关无效）")
+		} else if !b {
+			log.Printf("[next] 警告: ARTEX_NEXT_SESSION=%s 无效，session 恒开不可关", v)
+		}
+	}
 	sessions := next.NewSessionManager(next.SessionConfig{
-		Enabled:         !envOff(os.Getenv("ARTEX_NEXT_SESSION")), // 第九轮 M2 默认开，=off 显式关
+		Enabled:         true, // 兼容字段：session 恒开，ARTEX_NEXT_SESSION 无效
 		Approver:        approvals.Approver(),
 		Dialer:          next.DefaultDialer,
 		Approvals:       approvals,
@@ -297,12 +338,11 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		projects = store
 		promptDebug = store
 	}
-	// 旧执行路径安全门：Bash/自定义工具/MCP/WebFetch 经 Scope/紧急
-	// 停止/CRITICAL 审批；网络相关解释器/脚本与跟随重定向须真实出口
-	// 管控（第四轮 H2）：显式声明 ARTEX_NEXT_LEGACY_CONTAINED=on
-	// （宿主机防火墙只放行授权范围），或 Docker 沙箱+透明网关实际
-	// 运行（嵌入式网关在位或外部网关 90s 内有心跳）。仅 egress 环境
-	// 代理不算——raw socket 可绕，用户 globalProxy 还会覆盖它。
+	// 旧执行路径检查钩子：LegacyGate.Check 现恒放行（判定代码
+	// 保留未删、执行路径不再调用），Strict/Contained/Scope 等
+	// 配置不影响执行。唯一仍可能拦截旧路径的是
+	// ARTEX_EMERGENCY_STOP 环境变量（toolguard.CheckGate 查，
+	// 统一布尔方言）。以下接线保留兼容，勿据此宣称有门控。
 	var egressProxy *next.EgressProxy
 	legacyGate := &next.LegacyGate{
 		Scope:     next.ScopeFromEnv(os.Getenv),
@@ -334,7 +374,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		proxy, err := next.StartEgressProxy(next.EgressConfig{
 			Enabled:       true,
 			ListenAddr:    listen,
-			WAFEnabled:    envOn(os.Getenv("ARTEX_NEXT_EGRESS_WAF")),
+			WAFEnabled:    config.BoolFromEnv("ARTEX_NEXT_EGRESS_WAF", false),
 			UpstreamProxy: os.Getenv("ARTEX_NEXT_EGRESS_UPSTREAM"),
 		})
 		if err != nil {
@@ -362,21 +402,26 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		if s.m != nil {
 			s.m.SetNextEgressProxy("")
 		}
-		log.Printf("[next] egress 代理已关闭并清除主流量路由")
+		if err != nil {
+			log.Printf("[next] egress 代理关闭出错（主流量路由已清除，监听可能未完全释放）: %v", err)
+		} else {
+			log.Printf("[next] egress 代理已关闭并清除主流量路由")
+		}
 		return err
 	}
-	if !envOff(os.Getenv("ARTEX_NEXT_EGRESS")) { // 第九轮 M2 默认开，=off 显式关
+	egressWanted := config.BoolFromEnv("ARTEX_NEXT_EGRESS", true)
+	if egressWanted { // 默认开，=off 显式关
 		if err := startEgress(); err != nil {
-			log.Printf("[next] egress 启动失败: %v", err)
+			log.Printf("[next] egress 启动失败（开关为开但代理未运行）: %v", err)
 		}
 	}
-	// M4：自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
+	// 自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
 	// 旧任务创建后自动进 AI 主闭环（攻击面→参谋→内网拓扑→续跳）。
 	if s.m != nil {
 		autoPipeline := next.AutoPipelineEnabledFromEnv(os.Getenv)
 		s.m.SetOnTaskCreated(func(legacyID int64) {
-			// 设好目标直接能用：任务目标自动授权（Scope+egress），
-			// MCP browser 预初始化补齐工具缓存。
+			// 设好目标直接能用：任务目标写入 Scope 信息+egress
+			// 白名单，MCP browser 预初始化补齐工具缓存。
 			s.authorizeTaskScope(legacyID)
 			s.discoverEmptyMCPsOnStartup()
 			if autoPipeline {
@@ -387,9 +432,16 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			log.Printf("[next] 自动流水线已开启（默认开，旧任务创建后自动跑三大 AI 闭环）")
 		}
 	}
+	// 五项开关初始状态一行报全（开/关都报），凭启动日志即可
+	// 确认；session 恒开、tool_exec 只管外部执行器，见 Note。
+	log.Printf("[next] 五项开关初始状态: tool_exec(外部执行器)=%v session=%v(恒开不可关) probe=%v discovery=%v egress=%v(期望开=%v)",
+		toolExecOn, sessions.Enabled(), surface.IsProbeEnabled(), discoveryOn,
+		egressProxy != nil, egressWanted)
 	logger.WithCategory(next.LogDeploy).Info(context.Background(),
-		"next subsystem wired", "egress", egressProxy != nil,
-		"strict_gate", legacyGate.Strict)
+		"next subsystem wired", "egress_running", egressProxy != nil,
+		"egress_wanted", egressWanted, "tool_exec_external", toolExecOn,
+		"session_always_on", true, "probe", surface.IsProbeEnabled(),
+		"discovery", discoveryOn)
 
 	s.nextSys = &nextSystem{
 		store: store, tasks: tasks, coord: coord, tools: tools,
@@ -425,8 +477,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	}).Register(inner)
 	(&next.QueryAPI{Store: store, Tasks: tasks, Hub: hub, Projects: projects}).Register(inner)
 	llmAdmin.Register(inner)
-	// 六项开关 UI（第九轮 M2 五项默认开、CRITICAL 默认关）：
-	// 真实状态 + 运行时切换（admin）。
+	// 五项开关 UI（全部默认开，无 CRITICAL 第六项）：真实状态
+	// + 运行时切换（admin）。session 恒开不可切换（Toggle
+	// 留空，API 如实 409）；tool_exec 只管外部执行器。
 	defaultOff := next.DefaultOffSwitches()
 	for i := range defaultOff {
 		switch defaultOff[i].ID {
@@ -435,7 +488,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			defaultOff[i].Toggle = func(on bool) error { tools.SetExecEnabled(on); return nil }
 		case "session":
 			defaultOff[i].Enabled = sessions.Enabled
-			defaultOff[i].Toggle = func(on bool) error { sessions.SetEnabled(on); return nil }
+			// Toggle 留空：恒开不可关，不假装可切换。
 		case "probe":
 			defaultOff[i].Enabled = surface.IsProbeEnabled
 			defaultOff[i].Toggle = func(on bool) error { surface.SetProbeEnabled(on); return nil }
@@ -486,30 +539,46 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/next", handler)
 }
 
+// envOff/envOn 统一布尔方言（config.ParseBoolValue）。
 func envOff(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "off", "false", "0", "no":
-		return true
-	}
-	return false
+	b, ok := config.ParseBoolValue(v)
+	return ok && !b
 }
 
 func envOn(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "on", "true", "1", "yes":
-		return true
-	}
-	return false
+	b, ok := config.ParseBoolValue(v)
+	return ok && b
 }
 
-// legacyContained 真实出口管控判定（第四轮 H2）：
-//   - ARTEX_NEXT_LEGACY_CONTAINED=on：部署方显式声明外部管控；
-//   - Docker 沙箱启用 + 透明网关配置开 + 网关实际运行（嵌入式在位
-//     或外部网关 90 秒内同步过策略/事件心跳）。
-//
-// 仅 egress 白名单环境代理、仅沙箱存在、仅网关配置存在都不算：
-// raw socket 可绕环境代理，Docker bridge 默认有外网出口，
-// globalProxy 还会覆盖 next egress。
+// warnIneffectiveNextEnv 填了但不生效的兼容变量启动警告（41）：
+// 只提示、不改变行为，避免运营以为改了配置就改了执行。
+func warnIneffectiveNextEnv() {
+	for _, kv := range []struct{ key, why string }{
+		{"ARTEX_NEXT_ENABLE_CRITICAL", "CRITICAL 开关已移除，该变量无人读取"},
+		{"ARTEX_NEXT_LEGACY_GATE_STRICT", "旧路径检查恒放行，strict 不影响执行"},
+		{"ARTEX_NEXT_LEGACY_CONTAINED", "旧路径检查恒放行，contained 声明不影响执行"},
+		{"ARTEX_NEXT_SCOPE_MAX_RISK", "风险上限不门控执行，仅兼容保留"},
+		{"ARTEX_NEXT_SCOPE_APPROVAL_FROM", "审批门控已移除，该变量不影响执行"},
+	} {
+		if v := strings.TrimSpace(os.Getenv(kv.key)); v != "" {
+			log.Printf("[next] 警告: %s=%s 不生效：%s", kv.key, v, kv.why)
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("ARTEX_EMERGENCY_STOP")); v != "" {
+		if b, ok := config.ParseBoolValue(v); !ok {
+			config.WarnInvalidEnv("ARTEX_EMERGENCY_STOP", v, "未触发（旧路径不拦截）")
+		} else if b {
+			log.Printf("[next] 警告: ARTEX_EMERGENCY_STOP=%s 已触发，旧路径（Bash/自定义工具/MCP/webfetch）将被拒绝", v)
+		}
+	}
+}
+
+// legacyContained 出口管控状态判定（兼容保留）：旧路径检查
+// 恒放行后本判定不再决定任何拦截，仅供状态展示/历史代码。
+// 口径：ARTEX_NEXT_LEGACY_CONTAINED=on 显式声明，或 Docker
+// 沙箱+透明网关实际运行（嵌入式在位或外部网关 90s 内心跳；
+// 网关策略/iptables 实际状态见 /api/proxy/routes 的
+// gateway.degraded，心跳本身不证明 iptables 已生效）。
 func (s *Server) legacyContained() bool {
 	if envOn(os.Getenv("ARTEX_NEXT_LEGACY_CONTAINED")) {
 		return true

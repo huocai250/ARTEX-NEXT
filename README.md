@@ -114,7 +114,7 @@ docker compose up -d --build
 docker compose ps        # 等服务 healthy
 ```
 
-镜像全部由本地代码构建（主服务内嵌前端），不拉上游镜像；只拉第三方基础镜像 `postgres`。基础镜像已钉版本/digest，构建可复现。浏览器打开 `http://127.0.0.1:8787`（宿主机端口在 `.env` 用 `ARTEX_PORT` 改，默认 8787）。
+应用镜像全部由本地代码构建（主服务内嵌前端），不拉上游应用镜像；但构建/运行仍需拉第三方基础镜像：`postgres:16-alpine`、`node:22-bookworm-slim`、`golang:1.26-bookworm`、`debian:bookworm-slim`、`python:3.12-slim-bookworm`（离线部署请提前 `docker pull` 这几个）。基础镜像已钉版本/digest，构建可复现。浏览器打开 `http://127.0.0.1:8787`（宿主机端口在 `.env` 用 `ARTEX_PORT` 改，默认 8787）。
 
 部署入口只有一个口径（详见 [`deploy/DEPLOY.md`](deploy/DEPLOY.md)）：安装用根目录 `install.sh`（Windows 用 `deploy\install.ps1`），手动 Docker 与它选 Docker 等价；`docker-compose.yml` 是唯一基础编排，`docker-compose.dev.yml` / `docker-compose.prod.yml` 只是开发/生产覆盖层（须与基础一起 `-f`，不能单独 up；prod 默认只绑回环 `ARTEX_BIND=127.0.0.1` 且尊重 `ARTEX_PORT`）；四个 Dockerfile 是主服务/Worker/网关/沙箱分工、不是四选一。`deploy/install.sh` 是旧兼容入口，`build.sh` 只构建、`update.sh` 只升级，别与安装入口混用。
 
@@ -343,9 +343,10 @@ Error: Unsupported platform: android
 
 - Worker / 旧工具路径（Bash / 自定义工具 / MCP / webfetch）提交后直接执行，不逐项等待人工确认；风险等级（LOW / MEDIUM / HIGH / CRITICAL）只作标注与排序提示，以工具注册表为准。
 - Scope 是任务范围信息：随任务保存，供资产发现、上下文与报表读取；填得准有助于发现与报告质量。目标是否在授权内，由操作者在建任务时负责。
-- 子系统可整体开关：「AI 控制中心」的五项开关（真实工具执行、session/隧道、资产探测、内网发现、egress 出口代理）默认开，可运行时切换、`=off` 显式关，重启后以 `.env` 为准。
-- 工具参数做注入校验：命令以 argv 数组执行、不拼 shell，拒绝 shell 注入与目标参数注入。
-- 全量审计：工具执行、调度与开关切换都有记录，结论区分 confirmed / suspected / insufficient 并锚定证据。
+- 子系统开关：「AI 控制中心」五项开关默认开，但名实边界要分清：**外部工具执行器**（`ARTEX_NEXT_TOOL_EXEC`）只控制外部二进制命令，关掉后 10 个内置进程内适配器照常执行，不是工具总开关；**session/隧道恒开不可关**（`ARTEX_NEXT_SESSION` 与 UI 切换均无效，状态如实回报恒开）；资产探测、内网发现、egress 出口代理可运行时切换、`=off` 显式关，重启后以 `.env` 为准。布尔值统一方言：`on/true/1/yes` 开、`off/false/0/no` 关，无法识别的值启动日志会警告并按默认值处理。
+- 不按风险/Scope 拒绝，不等于永不被拒：参数校验失败、子系统开关关闭（如探测/发现/egress 关）、egress 出口限制、灾难命令下限、以及旧路径的 `ARTEX_EMERGENCY_STOP=on`（紧急停止变量，见 `.env.example`）仍会拒绝执行。
+- 工具参数做注入校验。argv 数组执行只适用于 NEXT 外部二进制工具；内置适配器是进程内 Go 实现（无 argv），旧 Bash 路径经平台 shell 执行命令字符串。
+- 审计记录：NEXT 工具执行（含拒绝）写结构化日志并落库 `next_tool_executions`，session/隧道事件写审计日志，调度与开关切换有日志记录；结论区分 confirmed / suspected / insufficient 并锚定证据。这不是"一切操作全量审计"：旧路径 Bash/MCP 等不经 NEXT 工具审计落库。
 
 ## 工具系统与工具路径
 
@@ -365,7 +366,7 @@ ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/usr/bin/nmap
 ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 ```
 
-全部 10 个变量见 `.env.example`。真实执行总开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关）。
+全部 10 个变量见 `.env.example`。外部工具执行器开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关；关掉后内置适配器照常执行）。填了不存在的工具路径时启动日志会警告，且执行器开时外部命令优先、失败不回退适配器——路径填错请修路径或关执行器走适配器。Termux/Android 上内置适配器为纯 Go 实现可正常运行，工具健康检查按适配器口径报健康；只有外部二进制受平台限制。
 
 ## 网络搜索来源
 
@@ -418,11 +419,12 @@ CREATE DATABASE artex OWNER artex;
 | `ARTEX_MEMORY_LIMIT` | 主服务容器内存上限，默认 `4g`（小内存机调小） |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB/SSLMODE` | 数据库连接（安装脚本自动写，改密码时这里和 `config.json` 要一致） |
 | `DEEPSEEK_API_KEY` 等 | 可选。页面里填的 Key 优先；环境变量只作默认配置来源，占位符视为未配置 |
-| `ARTEX_NEXT_TOOL_EXEC` | 真实工具执行 `on`（默认）/ `off` |
+| `ARTEX_NEXT_TOOL_EXEC` | 外部二进制工具执行器 `on`（默认）/ `off`；关掉后内置适配器照常执行 |
+| `ARTEX_EMERGENCY_STOP` | 旧路径紧急停止：`on` 时 Bash/自定义工具/MCP/webfetch 被拒绝（NEXT 工具层不经此变量）；默认 `off` |
 | `ARTEX_NEXT_TOOL_<工具名>_PATH` | 外部工具二进制路径，见工具系统一节 |
 | `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | 可选的全局范围信息。任务目标会自动推导，一般不用填 |
 
-> `.env` 里有真实密码和 Key，**不要提交到仓库、不要截图外发**。截图里露出过数据库密码的，装完请改掉。配置文件写坏（JSON 语法错误）时程序会启动报错并指出问题，不会装没事用默认值蒙混。
+> `.env` 里有真实密码和 Key，**不要提交到仓库、不要截图外发**。截图里露出过数据库密码的，装完请改掉。配置文件写坏（JSON 语法错误）且需要读它时（未设 `ARTEX_PG_DSN`/`ARTEX_SKILL_DIR` 覆盖）程序启动报错；若已被环境变量覆盖，文件内容不生效，启动日志会警告写坏/拼错字段。未知/拼错字段会被忽略并在启动日志警告。`ARTEX_PORT` 填错（非 1-65535）会警告并回退 8787，不会误报端口占用。
 
 ## 常见问题 FAQ
 
@@ -466,7 +468,7 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 
 - 后端：`go vet ./...`、`go test ./...`（含 PostgreSQL 真库测试，CI 用 postgres:16 service）。
 - 前端：`cd web && npm ci && npx tsc --noEmit && npm test`。
-- CI：push / PR 自动触发，后端（go vet + go test，带 PG 真库）与前端（tsc + 全量测试）双 job，见仓库 Actions 页。
+- CI：仓库 `.github/workflows/ci.yml` 定义 push / PR 触发的后端（go vet + go test，带 PG 真库）与前端（tsc + 全量测试）双 job，见仓库 Actions 页（徽章即指向该 workflow）。
 - 发布：打 `v*` 标签推送，Release 工作流自动抽取 CHANGELOG 对应段落作为 Release Notes 并发布多平台 zip。
 - 开发与验收文档在 [`docs/upgrade/`](docs/upgrade/)：最终报告、用户指南、故障排查、验收清单；自检脚本 `deploy/selfcheck.sh` / `deploy/selfcheck.ps1`。
 
@@ -477,7 +479,7 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 - 真实凭据最小化处理：Key 只存模型接入一处、不回显、不外传、不硬编码，日志自动脱敏
 - 不做隐蔽持久化，不做未授权接管
 - 所有结论区分 confirmed / suspected / insufficient，证据锚定，不编造漏洞
-- 全量审计：工具执行、调度与开关切换都有记录
+- 审计记录：NEXT 工具执行落库、session 事件与开关切换写审计日志（旧路径不经 NEXT 工具审计）
 
 ## 技术栈与架构
 
@@ -493,8 +495,8 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
     │
     ├── LLM Gateway：多供应商 · 多网关 · 选路 / 熔断 / 故障转移 / 成本统计（llmcore 统一记账）
     ├── Tool Registry：工具注册 · 风险等级标注 · 执行审计
-    ├── 审计：工具执行与调度全量记录
-    └── PostgreSQL：版本化迁移 · 配额落库 · 全量审计
+    ├── 审计：NEXT 工具执行落库 + 调度/session 日志
+    └── PostgreSQL：版本化迁移 · 配额与工具审计落库
 ```
 
 ## 参考项目

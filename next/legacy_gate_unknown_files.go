@@ -23,9 +23,17 @@
 //     执行处理：须 Contained 或绑定 HIGH 审批，只读豁免不适用；
 //     纯本地包文件（./x.whl、--path .）与显式离线标志不算拉取，
 //     本地文件内容照扫。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Autumn-27/artex/config"
+)
 
 // pkgHeads 包管理命令头（已知命令，不按未知命令处理；拉取
 // 执行判定见 packageFetchExec，本地包文件参数照扫内容）。
@@ -765,15 +773,12 @@ func packageFetchExec(detail string) (string, bool) {
 	return "", false
 }
 
-// envDefaultOn 默认开环境开关（第九轮 M2）：空/on/true/1/yes
-// 为开，off/false/0/no 显式关；未知值按开（默认开五项口径，
-// 写错值不静默关功能——CRITICAL 仍走 envOn 默认关）。
+// envDefaultOn 默认开环境开关：统一布尔方言，off/false/0/no
+// 显式关，其余（含未设/无法识别）按开。带变量名的调用方应
+// 用 envBoolOr 以便无法识别时打警告。
 func envDefaultOn(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "off", "false", "0", "no":
-		return false
-	}
-	return true
+	b, ok := config.ParseBoolValue(v)
+	return !ok || b
 }
 
 // singleLabelAuthorized 单标签内网主机名是否被 Scope 显式授权

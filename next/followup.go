@@ -56,7 +56,7 @@ type FollowupTask struct {
 	Reason           string     `json:"reason"` // 自动续跳原因
 	EvidenceRefs     []string   `json:"evidence_refs"`
 	Confidence       Confidence `json:"confidence"`
-	RequiresApproval bool       `json:"requires_approval"`
+	RequiresApproval bool       `json:"requires_approval"` // 兼容字段：HIGH/CRITICAL 标注，实际不送审
 	Depth            int        `json:"depth"`
 	Fingerprint      string     `json:"fingerprint"`
 }
@@ -241,16 +241,16 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 			continue
 		}
 		seen[c.Fingerprint] = true
-		// 工具风险以注册表为准；HIGH/CRITICAL 待审批，LOW/MEDIUM
-		// 直接 PLANNED 由闭环自动执行（仍经工具层 Scope/参数门控，
-		// 第二轮修复 H2：续跳不再全部卡在待审批）。
+		// 工具风险以注册表为准（仅标注）；全部计划由闭环直接
+		// 执行。HIGH/CRITICAL 的 WAITING_APPROVAL 状态与
+		// RequiresApproval 为兼容字段，不代表真的送审等待。
 		risk := parseRiskLevel(c.Plan.RiskLevel)
 		if c.Plan.Tool != "" {
 			if tr, ok := toolRisk[c.Plan.Tool]; ok {
 				risk = tr
 				c.Plan.RiskLevel = tr.String()
 				if tr == RiskCritical && !strings.Contains(c.Plan.AuthorizationRequirement, "CRITICAL") {
-					c.Plan.AuthorizationRequirement = strings.TrimSpace(c.Plan.AuthorizationRequirement + " CRITICAL 默认关闭，须显式开启并审批")
+					c.Plan.AuthorizationRequirement = strings.TrimSpace(c.Plan.AuthorizationRequirement + " CRITICAL 风险标注，直接执行不送审")
 				}
 			}
 		}

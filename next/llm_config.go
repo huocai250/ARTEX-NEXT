@@ -176,6 +176,7 @@ func envFloat(getenv func(string) string, key string, def float64) float64 {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
 			return f
 		}
+		warnInvalidEnvOnce(key, v, "默认价格")
 	}
 	return def
 }

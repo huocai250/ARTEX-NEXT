@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
 
 const (
@@ -40,15 +43,15 @@ type Config struct {
 // FromEnv reads the active guard configuration from environment variables,
 // falling back to safe defaults on unset or invalid values.
 func FromEnv() Config {
-	memMB := parseNonNegLimit(os.Getenv(EnvToolMemoryLimitMB), DefaultToolMemoryLimitMB)
-	timeoutS := parsePositiveInt(os.Getenv(EnvToolTimeoutS), DefaultToolTimeoutS)
+	memMB := parseNonNegLimitNamed(EnvToolMemoryLimitMB, os.Getenv(EnvToolMemoryLimitMB), DefaultToolMemoryLimitMB)
+	timeoutS := parsePositiveIntNamed(EnvToolTimeoutS, os.Getenv(EnvToolTimeoutS), DefaultToolTimeoutS)
 	if int64(memMB) > math.MaxInt64/(1<<20) {
 		memMB = DefaultToolMemoryLimitMB
 	}
 	if int64(timeoutS) > math.MaxInt64/int64(time.Second) {
 		timeoutS = DefaultToolTimeoutS
 	}
-	pids := parseNonNegLimit(os.Getenv(EnvToolPidsLimit), DefaultToolPidsLimit)
+	pids := parseNonNegLimitNamed(EnvToolPidsLimit, os.Getenv(EnvToolPidsLimit), DefaultToolPidsLimit)
 
 	maxTimeoutS := DefaultMaxToolTimeoutS
 	if timeoutS > maxTimeoutS {
@@ -113,43 +116,60 @@ func (c Config) ResolveTimeout(requestedMS int) time.Duration {
 func (c Config) RSSWatchdogAvailable() bool { return c.MemoryLimitBytes() > 0 && watchdogAvailable() }
 
 // Summary formats the active resource limits for startup logs.
+// It reports enforcement reality, not just configured numbers:
+// pids.max only enforces under Linux cgroup v2, and the memory
+// cap only enforces where an RSS watchdog or cgroup exists —
+// elsewhere the configured value is printed as not enforced.
 func (c Config) Summary() string {
 	c = c.withDefaults()
 	mem := "disabled"
 	if c.MemoryLimitMB > 0 {
-		mem = fmt.Sprintf("%dMiB", c.MemoryLimitMB)
+		if c.RSSWatchdogAvailable() || CgroupV2Available() {
+			mem = fmt.Sprintf("%dMiB", c.MemoryLimitMB)
+		} else {
+			mem = fmt.Sprintf("%dMiB(未执法: %s 无 RSS watchdog/cgroup)", c.MemoryLimitMB, runtime.GOOS)
+		}
 	}
 	pids := "disabled"
 	if c.PidsLimit > 0 {
-		pids = strconv.Itoa(c.PidsLimit)
+		if CgroupV2Available() {
+			pids = strconv.Itoa(c.PidsLimit)
+		} else {
+			pids = fmt.Sprintf("%d(未执法: 无 cgroup v2)", c.PidsLimit)
+		}
 	}
 	return fmt.Sprintf("memory=%s timeout=%ds pids=%s (cgroup_v2=%t, rss_watchdog=%t)",
 		mem, int(c.Timeout/time.Second), pids, CgroupV2Available(), c.RSSWatchdogAvailable())
 }
 
-func parseNonNegLimit(raw string, def int) int {
+// parseNonNegLimitNamed / parsePositiveIntNamed: invalid values
+// fall back to def WITH a warning naming the variable, instead of
+// silently using the default (audit item 40).
+func parseNonNegLimitNamed(key, raw string, def int) int {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	if v == "" {
 		return def
 	}
 	switch v {
-	case "0", "off", "false", "disabled", "none":
+	case "0", "off", "false", "no", "disabled", "none":
 		return 0
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
+		config.WarnInvalidEnv(key, raw, fmt.Sprintf("默认值 %d", def))
 		return def
 	}
 	return n
 }
 
-func parsePositiveInt(raw string, def int) int {
+func parsePositiveIntNamed(key, raw string, def int) int {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return def
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
+		config.WarnInvalidEnv(key, raw, fmt.Sprintf("默认值 %d", def))
 		return def
 	}
 	return n

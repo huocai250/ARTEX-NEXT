@@ -10,6 +10,10 @@
 //   - Scope 内只读联网放宽：字面目标全在 Scope 内、只读方法
 //     （GET/HEAD/下载）不再强制 HIGH 审批；写方法/raw socket/
 //     动态代码/容器/custom-tool 仍走 HIGH 审批或 Contained。
+//
+// 注（文档一致性修复）：LegacyGate.Check 现恒放行（见 legacy_gate.go），
+// 本文件为历史门控判定代码，保留未删但执行路径不再调用；下述审批/Scope/
+// CRITICAL 描述为历史行为，不代表当前执行会被拦截。
 package next
 
 import (

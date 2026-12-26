@@ -53,6 +53,14 @@ type proxyRouteRuntime struct {
 	gwID       string
 	gwLastSeen time.Time
 	embeddedGW *traffic.TransparentGateway
+	// 网关自报真实状态（随 policy 拉取回报）：心跳只证明进程
+	// 活着，policy_synced/iptables_applied 才证明管控生效。
+	gwStatusKnown     bool
+	gwMode            string
+	gwPolicySynced    bool
+	gwApplyIptables   bool
+	gwIptablesApplied bool
+	gwEventsDropped   int64
 }
 
 func (s *Server) ensureRouteRuntime() *proxyRouteRuntime {
@@ -410,6 +418,9 @@ func (s *Server) getProxyRoutes(w http.ResponseWriter, r *http.Request) {
 	gwID := rt.gwID
 	gwLast := rt.gwLastSeen
 	embedded := rt.embeddedGW != nil
+	gwStatusKnown, gwMode := rt.gwStatusKnown, rt.gwMode
+	gwPolicySynced, gwApplyIptables := rt.gwPolicySynced, rt.gwApplyIptables
+	gwIptablesApplied, gwEventsDropped := rt.gwIptablesApplied, rt.gwEventsDropped
 	rt.mu.RUnlock()
 
 	globalRaw := strings.TrimSpace(s.m.GlobalProxy())
@@ -529,6 +540,16 @@ func (s *Server) getProxyRoutes(w http.ResponseWriter, r *http.Request) {
 			"udp_policy":          traffic.NormalizeUDPPolicy(gs.UDPPolicy),
 			"dns_upstream":        gs.DNSUpstream,
 			"store_error_traffic": gs.StoreErrorTraffic,
+			// 网关自报状态：status_known=false 表示旧网关未回报，
+			// connected 只证明心跳，不证明策略/iptables 生效。
+			"status_known":     gwStatusKnown,
+			"mode":             gwMode,
+			"policy_synced":    gwPolicySynced,
+			"apply_iptables":   gwApplyIptables,
+			"iptables_applied": gwIptablesApplied,
+			"events_dropped":   gwEventsDropped,
+			"degraded": connected && !embedded && gwStatusKnown &&
+				(!gwPolicySynced || (gwApplyIptables && !gwIptablesApplied)),
 		},
 	})
 }

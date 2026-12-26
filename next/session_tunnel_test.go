@@ -45,7 +45,7 @@ func enabledManager(audit *sessionAuditLog) *SessionManager {
 	return NewSessionManager(cfg)
 }
 
-// 会话开关、范围、HIGH 审批、CRITICAL 开关、紧急停止和专属审计均已移除。
+// 会话开关、范围、HIGH 审批、CRITICAL 开关、紧急停止门控均已移除；审计回调如实触发。
 func TestSessionGatesRemoved(t *testing.T) {
 	audit := &sessionAuditLog{}
 	approverCalls := 0
@@ -76,8 +76,8 @@ func TestSessionGatesRemoved(t *testing.T) {
 	if approverCalls != 0 {
 		t.Fatalf("审批器不应被调用: %d", approverCalls)
 	}
-	if n := audit.count(); n != 0 {
-		t.Fatalf("会话专属审计应已移除: %d", n)
+	if n := audit.count(); n == 0 {
+		t.Fatalf("会话审计回调应触发（审计第三批接线）: %d", n)
 	}
 	// 紧急停止 no-op，不影响会话
 	if n := m.RevokeForEmergency("global", s.TaskID, "stop"); n != 0 {
@@ -230,8 +230,8 @@ func TestTunnelForwardNetPipe(t *testing.T) {
 	if in, out := tun.Bytes(); in != 4 || out != 4 {
 		t.Fatalf("字节计数错误 in=%d out=%d", in, out)
 	}
-	if audit.count() != 0 {
-		t.Fatalf("隧道专属审计应已移除: %d", audit.count())
+	if audit.count() == 0 {
+		t.Fatalf("隧道审计回调应触发: %d", audit.count())
 	}
 	if got := m.ListSessions(); got[0].OpenTunnels != 0 {
 		t.Fatalf("关闭后 OpenTunnels 应为 0: %+v", got[0])
@@ -320,8 +320,8 @@ func TestLateralPlanAndExecuteMock(t *testing.T) {
 	if _, err := m.ExecuteLateralValidation(context.Background(), plan.ID, "alice"); !errors.Is(err, ErrPlanNotPending) {
 		t.Fatalf("重复执行应拒绝: %v", err)
 	}
-	if audit.count() != 0 {
-		t.Fatalf("横向专属审计应已移除: %d", audit.count())
+	if audit.count() == 0 {
+		t.Fatalf("横向审计回调应触发: %d", audit.count())
 	}
 }
 

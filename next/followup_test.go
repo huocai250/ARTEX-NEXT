@@ -52,7 +52,7 @@ func TestFollowupNormal(t *testing.T) {
 	top := res.Tasks[0]
 	// 待审批不直接执行；CRITICAL 风险以注册表为准并明示默认关闭
 	if top.Plan.Status != PlanWaitingApproval || !top.RequiresApproval || top.Plan.RiskLevel != "CRITICAL" ||
-		!strings.Contains(top.Plan.AuthorizationRequirement, "CRITICAL 默认关闭") || top.Depth != 1 || top.Fingerprint == "" {
+		!strings.Contains(top.Plan.AuthorizationRequirement, "CRITICAL 风险标注") || top.Depth != 1 || top.Fingerprint == "" {
 		t.Fatalf("待审批/风险标注失败: %+v", top)
 	}
 	if len(store.tasks) != 2 {

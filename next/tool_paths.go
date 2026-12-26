@@ -1,10 +1,11 @@
 // 真实工具二进制接线（补完项 B）。作者：火柴(huocai250)，AGPL-3.0。
 // 参考项目：ARTEX（工具路径/执行开关经部署配置注入的思路）。
-// 与 .env.example 对齐：第九轮 M2 真实执行器默认开
-// （ARTEX_NEXT_TOOL_EXEC=off 显式关），
-// ARTEX_NEXT_TOOL_<NAME>_PATH 指定各工具二进制路径（空=未安装）。
-// 本文件只做配置读取与健康发现，不执行任何工具；执行仍走
-// ToolSystem 全部门控（范围/审批/CRITICAL 默认关）。
+// 与 .env.example 对齐：外部二进制执行器默认开
+// （ARTEX_NEXT_TOOL_EXEC=off 显式关；关掉后内置适配器照常
+// 执行），ARTEX_NEXT_TOOL_<NAME>_PATH 指定各工具二进制路径
+// （空=走内置适配器）。
+// 本文件只做配置读取与健康发现，不执行任何工具；执行只做
+// 参数校验后直接运行（无范围/审批/风险门控）。
 package next
 
 import (
@@ -46,14 +47,15 @@ func ApplyToolPathsFromEnv(defs []ToolDef, getenv func(string) string) []ToolDef
 	return out
 }
 
-// ExecEnabledFromEnv 解析真实工具执行开关（第九轮 M2 默认
-// 开）：空/on/true/1/yes 为开，off/false/0/no 显式关。
-// 执行仍走 ToolSystem 全门控（范围/审批/CRITICAL 默认关）。
+// ExecEnabledFromEnv 解析外部二进制执行器开关（默认开）：
+// 统一布尔方言 on/true/1/yes 为开，off/false/0/no 为关；
+// 无法识别的值按默认开并打警告。关掉只停外部命令，内置
+// 进程内适配器照常执行。
 func ExecEnabledFromEnv(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return envDefaultOn(getenv("ARTEX_NEXT_TOOL_EXEC"))
+	return envBoolOr(getenv, "ARTEX_NEXT_TOOL_EXEC", true)
 }
 
 // ToolDiscovery 单个工具的发现/健康状态（提示词第十一章：安装检测、
@@ -73,11 +75,14 @@ type ToolDiscovery struct {
 	Alternative string `json:"alternative,omitempty"`
 }
 
-// DiscoverTools 逐个对工具定义做 Health 检查（平台/架构/路径存在性，
-// 复用 ToolSystem.Health），返回与入参同序的状态清单。
-// 未安装/路径不存在明确报 unavailable，不假装可用；不执行工具。
+// DiscoverTools 逐个对工具定义做 Health 检查（复用
+// ToolSystem.Health，口径为生产默认：外部执行器开），
+// 返回与入参同序的状态清单。不执行工具。
 func DiscoverTools(defs []ToolDef) []ToolDiscovery {
 	sys := NewToolSystem(nil)
+	// 发现口径与生产默认一致：外部执行器开。否则无适配器的
+	// 外部工具会被误报不可用（生产默认能跑）。
+	sys.Runner = ExecRunner{}
 	out := make([]ToolDiscovery, 0, len(defs))
 	for _, d := range defs {
 		item := ToolDiscovery{Name: d.Name, Category: d.Category, Version: d.Version,
@@ -113,9 +118,8 @@ func DiscoverTools(defs []ToolDef) []ToolDiscovery {
 	return out
 }
 
-// DiscoverToolsFromEnv 便捷组合：先按 env 覆盖路径，再做健康发现。
-// 典型接线：defs = ApplyToolPathsFromEnv(BuiltinTools(), os.Getenv)，
-// ExecEnabledFromEnv(os.Getenv) 为 true 时才给 ToolSystem 接 ExecRunner。
+// DiscoverToolsFromEnv 便捷组合：先按 env 覆盖路径，再做健康发现
+// （生产默认口径；实际状态以接线后的 ToolSystem.Health 为准）。
 func DiscoverToolsFromEnv(defs []ToolDef, getenv func(string) string) []ToolDiscovery {
 	return DiscoverTools(ApplyToolPathsFromEnv(defs, getenv))
 }

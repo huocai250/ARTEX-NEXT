@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
 
 // Mode controls whether agent execution runs locally or inside isolated Docker containers.
@@ -162,6 +164,7 @@ func envInt(key string, def, min int) int {
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil || v < min {
+		config.WarnInvalidEnv(key, raw, fmt.Sprintf("默认值 %d", def))
 		return def
 	}
 	return v
@@ -174,21 +177,15 @@ func envFloat(key string, def, min float64) float64 {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil || v < min {
+		config.WarnInvalidEnv(key, raw, fmt.Sprintf("默认值 %v", def))
 		return def
 	}
 	return v
 }
 
+// envBool 统一布尔方言，无法识别的值警告并用默认值。
 func envBool(key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	switch raw {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return def
-	}
+	return config.BoolFromEnv(key, def)
 }
 
 // ContainerInfo describes one sandbox container for API/UI reporting.

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -195,8 +194,8 @@ func Open(dsn string) (*DB, error) {
 		}
 		// ARTEX NEXT Phase 9（作者：火柴(huocai250)）：旧 schema.sql 幂等执行后，
 		// 在同一 advisory lock 内应用 next_ 版本化迁移（只新增 next_ 表，不改旧表）。
-		// ARTEX_NEXT_MIGRATIONS=off 可关闭（回滚/排障开关）。
-		if os.Getenv("ARTEX_NEXT_MIGRATIONS") != "off" {
+		// ARTEX_NEXT_MIGRATIONS=off 可关闭（回滚/排障开关，统一布尔方言）。
+		if config.BoolFromEnv("ARTEX_NEXT_MIGRATIONS", true) {
 			if _, err := next.NewPGStore(sqlDB).Migrate(context.Background()); err != nil {
 				return fmt.Errorf("apply next migrations: %w", err)
 			}

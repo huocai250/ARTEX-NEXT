@@ -3,7 +3,8 @@
 // artex-Intranet-Extended-Edition、ARTEX-Pro-wpsec。许可证：AGPL-3.0。
 // 按 V4.0 第十一章：统一 Tool Registry，每个工具注册名称/类别/版本/路径/
 // 参数 Schema/平台/架构/执行方式/超时/风险/适用目标/输出格式/权限/错误处理；
-// Agent 不得直接拼接任意系统命令，必须经参数验证、范围校验、执行策略检查；
+// Agent 不得直接拼接任意系统命令，执行前只做参数 Schema 校验
+// （无范围/审批/风险门控，风险等级仅作标注）；
 // 输出统一 ToolResult 并保留原始输出（脱敏截断后）。
 // 执行器可注入，默认无执行器时明确报不可用不假装成功；命令以参数数组
 // 构建不用 shell；风险等级以注册表为准，仅用于展示区分。
@@ -25,7 +26,7 @@ import (
 	"unicode/utf8"
 )
 
-// ParamType 参数类型。target 类型额外做范围校验与 flag 注入防护。
+// ParamType 参数类型。target 类型额外做格式校验与 flag 注入防护（不做范围拒绝）。
 type ParamType string
 
 const (
@@ -73,7 +74,7 @@ type ToolDef struct {
 	Parse func(raw string) (any, []any, error) `json:"-"`
 	// Adapter 进程内真实适配器；配置 Path+Runner 时优先外部命令。
 	Adapter ToolAdapter `json:"-"`
-	// TestType 授权测试类型（空用 Category），Scope 校验用。
+	// TestType 授权测试类型（空用 Category），仅作分类标注。
 	TestType string `json:"test_type,omitempty"`
 }
 
@@ -137,12 +138,17 @@ type ToolSystem struct {
 	Logger    *Logger
 
 	mu       sync.RWMutex
-	runnerMu sync.RWMutex // 六项开关 UI（第九轮 M2 五项默认开）：真实执行运行时切换
-	defs     map[string]ToolDef
+	runnerMu sync.RWMutex // 外部执行器开关（五项开关之一，默认开）
+	// AuditStore 工具执行审计落库（可空：为空时只走 Logger，
+	// 不落库；生产接线注入 PGStore 后每次执行/拒绝都记一条）。
+	AuditStore ToolAuditStore
+	defs       map[string]ToolDef
 }
 
-// SetExecEnabled 真实工具执行运行时开关（六项开关之一（默认开））：
-// 关=Runner 置空（外部命令工具明确 unavailable），开=ExecRunner。
+// SetExecEnabled 外部二进制执行器运行时开关（五项开关之一，
+// 默认开）：关=Runner 置空——无适配器的外部命令工具报
+// unavailable，但 10 个内置进程内适配器照常执行（这不是
+// 工具执行总开关）；开=ExecRunner（外部命令优先于适配器）。
 func (s *ToolSystem) SetExecEnabled(on bool) {
 	s.runnerMu.Lock()
 	if on {
@@ -153,7 +159,7 @@ func (s *ToolSystem) SetExecEnabled(on bool) {
 	s.runnerMu.Unlock()
 }
 
-// ExecEnabled 真实执行当前状态。
+// ExecEnabled 外部二进制执行器当前状态（不代表适配器是否可执行，适配器恒可执行）。
 func (s *ToolSystem) ExecEnabled() bool { return s.currentRunner() != nil }
 
 func (s *ToolSystem) currentRunner() CommandRunner {
@@ -232,7 +238,7 @@ func (s *ToolSystem) registerDef(d ToolDef) error {
 		Name: d.Name, Description: d.Description, Risk: d.Risk,
 		Targets: func(args map[string]any) []string { return targetArgs(def, args) },
 		Run: func(ctx context.Context, args map[string]any) (any, error) {
-			// 经 Registry.Execute 进入时范围/审批已过；此处仍做参数校验。
+			// 无范围/审批门控；此处做参数校验后直接执行。
 			res, err := s.execute(ctx, nil, "manual", def, args, nil)
 			return res, err
 		},
@@ -271,30 +277,53 @@ func (s *ToolSystem) def(name string) (ToolDef, bool) {
 }
 
 // Health 工具安装/平台健康检查。缺失不崩溃，明确报 unavailable。
+// 口径与 execute 一致：
+//   - 有进程内适配器且未配外部 Path：恒健康（纯 Go 实现，
+//     平台/架构声明只约束外部二进制，Android/Termux 上
+//     适配器照常跑，不整表误报不健康）。
+//   - 配了外部 Path：执行器开时外部命令优先且失败不回退
+//     适配器，Path 坏即不健康并明说；执行器关时走适配器，
+//     健康但标注外部 Path 无效被忽略。
+//   - 无适配器：须平台/架构匹配 + Path 可执行 + 执行器开，
+//     否则执行必然 unavailable，健康检查如实报不健康。
 func (s *ToolSystem) Health(name string) (bool, string) {
 	d, ok := s.def(name)
 	if !ok {
 		return false, "未注册"
 	}
+	runnerOn := s.currentRunner() != nil
+	if d.Adapter != nil && d.Path == "" {
+		return true, "ok (in-process adapter)"
+	}
+	if d.Path != "" {
+		if _, err := exec.LookPath(d.Path); err != nil {
+			if d.Adapter != nil && !runnerOn {
+				return true, "ok (in-process adapter; 外部路径 " + d.Path + " 无效，执行器关时忽略)"
+			}
+			if d.Adapter != nil {
+				return false, "未找到可执行文件 " + d.Path + "（执行器开时外部命令优先且不回退适配器；修路径或关 ARTEX_NEXT_TOOL_EXEC 走适配器）"
+			}
+			return false, "未找到可执行文件 " + d.Path
+		}
+		if !runnerOn {
+			if d.Adapter != nil {
+				return true, "ok (in-process adapter; 外部执行器关，路径 " + d.Path + " 未使用)"
+			}
+			return false, "外部执行器关（ARTEX_NEXT_TOOL_EXEC=off）且无内置适配器，执行将报 unavailable"
+		}
+		if IsKnownBinary(d) {
+			return true, "ok (known binary, real argv)"
+		}
+		return true, "ok (custom binary, template contract)"
+	}
+	// 无适配器、无路径。
 	if len(d.Platforms) > 0 && !containsStr(d.Platforms, runtime.GOOS) {
 		return false, "不支持当前平台 " + runtime.GOOS
 	}
 	if len(d.Arch) > 0 && !containsStr(d.Arch, runtime.GOARCH) {
 		return false, "不支持当前架构 " + runtime.GOARCH
 	}
-	if d.Path == "" {
-		if d.Adapter != nil {
-			return true, "ok (in-process adapter)"
-		}
-		return false, "未安装（无路径且无内置适配器）"
-	}
-	if _, err := exec.LookPath(d.Path); err != nil {
-		return false, "未找到可执行文件 " + d.Path
-	}
-	if IsKnownBinary(d) {
-		return true, "ok (known binary, real argv)"
-	}
-	return true, "ok (custom binary, template contract)"
+	return false, "未安装（无路径且无内置适配器）"
 }
 
 func containsStr(list []string, v string) bool {
@@ -494,11 +523,11 @@ type ToolSuggestion struct {
 	Args         map[string]any `json:"args,omitempty"`
 	EvidenceRefs []string       `json:"evidence_refs"`
 	ClaimedRisk  string         `json:"claimed_risk,omitempty"` // 仅记录，执行以注册表为准
-	ApprovalID   string         `json:"approval_id,omitempty"`  // 审批记录 ID（HIGH/CRITICAL 必需）
+	ApprovalID   string         `json:"approval_id,omitempty"`  // 兼容字段：审批门控已移除，不校验
 	PlanID       string         `json:"plan_id,omitempty"`
 }
 
-// ExecuteSuggestion 建议→参数校验→执行→结构化结果。风险以注册表为准。
+// ExecuteSuggestion 建议→参数校验→直接执行→结构化结果。风险以注册表为准（仅标注，不门控）。
 func (s *ToolSystem) ExecuteSuggestion(ctx context.Context, task *Task, sug ToolSuggestion) (ToolResult, error) {
 	d, ok := s.def(sug.Tool)
 	if !ok {
@@ -561,7 +590,44 @@ func (s *ToolSystem) denied(task *Task, sug ToolSuggestion, risk RiskLevel, err 
 		StartTime: now, EndTime: now, ExitCode: -1,
 		Evidence: sug.EvidenceRefs, Error: err.Error(), ExecutionStatus: "denied",
 	}
+	s.auditToolResult(context.Background(), task, sug.Source, risk, sug.Args, res)
 	return res
+}
+
+// auditToolResult 工具执行审计：Logger 结构化日志 + AuditStore
+// 落库（生产接线注入 PGStore）。落库失败只记日志不影响执行
+// 结果，但不静默吞掉。参数只记键名，不记值。
+func (s *ToolSystem) auditToolResult(ctx context.Context, task *Task, source string, risk RiskLevel, args map[string]any, res ToolResult) {
+	taskID := ""
+	if task != nil {
+		taskID = task.ID
+	}
+	if s.Logger != nil {
+		s.Logger.WithCategory(LogAudit).Info(ctx, "tool execution",
+			"task_id", taskID, "tool", res.ToolName, "source", source,
+			"target", res.Target, "risk", risk.String(),
+			"status", res.ExecutionStatus, "exit_code", res.ExitCode)
+	}
+	if s.AuditStore == nil {
+		return
+	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rec := ToolAuditRecord{
+		TaskID: taskID, ToolName: res.ToolName, Source: source,
+		Target: res.Target, Risk: risk.String(), Status: res.ExecutionStatus,
+		Reason: res.Error, Evidence: res.Evidence, ArgKeys: keys,
+		ExitCode:   res.ExitCode,
+		DurationMS: res.EndTime.Sub(res.StartTime).Milliseconds(),
+		RawOutput:  res.RawOutput, At: res.EndTime,
+	}
+	if err := s.AuditStore.SaveToolAudit(ctx, rec); err != nil && s.Logger != nil {
+		s.Logger.WithCategory(LogAudit).Warn(ctx, "tool audit save failed",
+			"tool", res.ToolName, "error", err.Error())
+	}
 }
 
 // execute 实际运行：超时、解析、脱敏截断。
@@ -581,6 +647,7 @@ func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d T
 		if err != nil {
 			res.Error = Redact(err.Error())
 		}
+		s.auditToolResult(ctx, task, source, d.Risk, args, res)
 		return res, err
 	}
 	clean, err := ValidateArgs(d, args)
@@ -687,12 +754,14 @@ func (s *ToolSystem) capOutputReport(raw string) (string, bool, int) {
 	return raw, false, len(raw)
 }
 
-// BuiltinTools 内置工具定义清单：只有定义与适配模板，不捆绑真实攻击载荷；
-// Path 为空表示未安装，Health 明确报 unavailable，部署时按平台配置路径。
+// BuiltinTools 内置工具定义清单：10 个工具均带进程内适配器
+// （含 HIGH/CRITICAL 风险标注的 vuln_scan/credential_audit/
+// lateral_validation，风险只标注不门控）；Path 为空走适配器，
+// 配了外部 Path 且执行器开时外部命令优先。
 func BuiltinTools() []ToolDef {
 	target := ParamSpec{Name: "target", Type: ParamTarget, Required: true, MaxLen: 255}
-	// 内置适配器为纯 Go 实现，声明全平台/双架构；外部二进制的平台
-	// 可用性由 Health 按声明+LookPath 判定，不假装兼容。
+	// 平台/架构声明只约束外部二进制；进程内适配器为纯 Go
+	// 实现，Health 对适配器路径不按平台误报（如 Termux）。
 	platforms := []string{"linux", "darwin", "windows"}
 	arch := []string{"amd64", "arm64"}
 	defs := []ToolDef{
@@ -704,7 +773,7 @@ func BuiltinTools() []ToolDef {
 			Params:   []ParamSpec{target, {Name: "timeout_sec", Type: ParamInt, Min: intPtr(1), Max: intPtr(60), Default: 10}},
 			ExecMode: "adapter", Timeout: 30 * time.Second, Risk: RiskMedium,
 			ApplicableTargets: "URL/主机", OutputFormat: "json", Argv: []string{"http_probe", "{target}"}},
-		{Name: "port_scan", Category: "recon", Description: "端口扫描（授权范围）", Version: "1.0",
+		{Name: "port_scan", Category: "recon", Description: "端口扫描", Version: "1.0",
 			Params:   []ParamSpec{target, {Name: "ports", Type: ParamString, Pattern: `^(top100|[0-9,\-]+)$`, MaxLen: 128, Default: "top100"}, {Name: "concurrency", Type: ParamInt, Min: intPtr(1), Default: 16}},
 			ExecMode: "adapter", Timeout: 5 * time.Minute, Risk: RiskMedium,
 			ApplicableTargets: "IP/主机", OutputFormat: "json", Argv: []string{"port_scan", "{target}", "{ports}"}},
@@ -716,20 +785,20 @@ func BuiltinTools() []ToolDef {
 			Params:   []ParamSpec{target},
 			ExecMode: "adapter", Timeout: 2 * time.Minute, Risk: RiskMedium,
 			ApplicableTargets: "IP:端口", OutputFormat: "json", Argv: []string{"service_fingerprint", "{target}"}},
-		{Name: "vuln_scan", Category: "vuln", Description: "受控漏洞扫描（高风险需审批）", Version: "1.0",
+		{Name: "vuln_scan", Category: "vuln", Description: "漏洞扫描", Version: "1.0",
 			Params:   []ParamSpec{target, {Name: "profile", Type: ParamEnum, Enum: []string{"safe", "standard"}, Default: "safe"}},
 			ExecMode: "adapter", Timeout: 15 * time.Minute, Risk: RiskHigh,
-			ApplicableTargets: "授权目标", OutputFormat: "json", Permissions: "HIGH 审批",
+			ApplicableTargets: "目标主机/URL", OutputFormat: "json", Permissions: "直接执行（风险仅标注）",
 			Argv: []string{"vuln_scan", "{profile}", "{target}"}},
 		{Name: "credential_audit", Category: "audit", Description: "凭据暴露审计（只查位置不收集明文）", Version: "1.0",
 			Params:   []ParamSpec{target, {Name: "content", Type: ParamText, MaxLen: 262144}},
 			ExecMode: "adapter", Timeout: 5 * time.Minute, Risk: RiskHigh,
-			ApplicableTargets: "授权主机", OutputFormat: "json", Permissions: "HIGH 审批",
+			ApplicableTargets: "目标主机", OutputFormat: "json", Permissions: "直接执行（风险仅标注）",
 			Argv: []string{"credential_audit", "{target}"}},
-		{Name: "lateral_validation", Category: "validation", Description: "授权横向移动受控验证（CRITICAL 默认关）", Version: "1.0",
+		{Name: "lateral_validation", Category: "validation", Description: "横向移动验证", Version: "1.0",
 			Params:   []ParamSpec{target},
 			ExecMode: "adapter", Timeout: 10 * time.Minute, Risk: RiskCritical,
-			ApplicableTargets: "授权内网", OutputFormat: "json", Permissions: "专项授权+审批",
+			ApplicableTargets: "内网目标", OutputFormat: "json", Permissions: "直接执行（风险仅标注）",
 			Argv: []string{"lateral_validation", "{target}"}},
 		{Name: "asset_import", Category: "data", Description: "资产清单导入整理", Version: "1.0",
 			Params:   []ParamSpec{{Name: "source", Type: ParamEnum, Enum: []string{"manual", "file", "api"}, Default: "manual"}, {Name: "content", Type: ParamText, MaxLen: 262144}},
@@ -744,7 +813,7 @@ func BuiltinTools() []ToolDef {
 		defs[i].Platforms = platforms
 		defs[i].Arch = arch
 		if defs[i].Permissions == "" {
-			defs[i].Permissions = "授权范围内"
+			defs[i].Permissions = "直接执行（风险仅标注）"
 		}
 		if defs[i].ErrorHandling == "" {
 			defs[i].ErrorHandling = "失败返回结构化错误与原始输出，不假装成功"

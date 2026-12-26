@@ -127,7 +127,7 @@ func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
 		if len(via) >= 10 {
 			return fmt.Errorf("webfetch: 重定向超过 10 跳")
 		}
-		// 每跳重定向目标复查 LegacyGate，防 302 跳出授权范围。
+		// 每跳重定向经 CheckGate：现仅 ARTEX_EMERGENCY_STOP 可能拦截，不查 Scope。
 		return toolguard.CheckGate(req.Context(), "webfetch", "GET "+req.URL.String())
 	}}, nil
 }
@@ -274,8 +274,8 @@ func webFetchRunner(cfg actool.WebFetchConfig) (func(context.Context, json.RawMe
 		if ext := staticAssetExt(in.URL); ext != "" {
 			return actool.Errorf("Error: WebFetch does not fetch static assets (" + ext + " file). It reads HTML pages, documentation, and API responses — not linked resources like scripts, styles, images, or fonts. Fetch the page that references this asset instead."), nil
 		}
-		// LegacyGate（第三轮 H2）：WebFetch 目标查授权 Scope，
-		// 与 Bash/自定义工具/MCP 同一安全门；未注入门时仅紧急停止生效。
+		// 与 Bash/自定义工具/MCP 同走 CheckGate：不查 Scope，
+		// 仅 ARTEX_EMERGENCY_STOP 环境变量可能拦截。
 		if err := toolguard.CheckGate(ctx, "webfetch", "GET "+in.URL); err != nil {
 			return actool.Errorf("Error: " + err.Error()), nil
 		}

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// RiskLevel 是工具风险等级。CRITICAL 默认关闭，需显式开启+审批。
+// RiskLevel 是工具风险等级，仅作标注与排序提示，不门控执行（CRITICAL 亦直接执行）。
 type RiskLevel int
 
 const (

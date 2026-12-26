@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,10 +40,21 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	rt := s.ensureRouteRuntime()
 	gwID := strings.TrimSpace(r.URL.Query().Get("gateway_id"))
+	q := r.URL.Query()
 	rt.mu.Lock()
 	rt.gwLastSeen = time.Now()
 	if gwID != "" {
 		rt.gwID = gwID
+	}
+	if q.Has("policy_synced") { // 新网关自报真实状态
+		rt.gwStatusKnown = true
+		rt.gwMode = q.Get("mode")
+		rt.gwPolicySynced = q.Get("policy_synced") == "true"
+		rt.gwApplyIptables = q.Get("apply_iptables") == "true"
+		rt.gwIptablesApplied = q.Get("iptables_applied") == "true"
+		if n, err := strconv.ParseInt(q.Get("events_dropped"), 10, 64); err == nil {
+			rt.gwEventsDropped = n
+		}
 	}
 	gs := rt.gwSettings
 	routesCopy := make(map[string]ContainerProxyRoute, len(rt.routes))

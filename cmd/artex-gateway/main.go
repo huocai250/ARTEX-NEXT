@@ -24,9 +24,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -37,6 +39,7 @@ func envStr(key, def string) string {
 	return def
 }
 
+// envInt 整数配置：缺省用 def；填了无效值用 def 并警告（不静默）。
 func envInt(key string, def int) int {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
@@ -44,17 +47,26 @@ func envInt(key string, def int) int {
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil {
+		config.WarnInvalidEnv(key, raw, fmt.Sprintf("默认值 %d", def))
 		return def
 	}
 	return n
 }
 
-func envBool(key string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	if raw == "" {
+// envPort 端口配置：1..65535，超出/无效用 def 并警告。
+func envPort(key string, def int) int {
+	n := envInt(key, def)
+	if n < 1 || n > 65535 {
+		config.WarnInvalidEnv(key, strings.TrimSpace(os.Getenv(key)), fmt.Sprintf("默认值 %d", def))
 		return def
 	}
-	return raw == "1" || raw == "true" || raw == "yes"
+	return n
+}
+
+// envBool 统一布尔方言（on/true/1/yes、off/false/0/no）：
+// 此前 =on 静默不应用 iptables、垃圾值静默变 false。
+func envBool(key string, def bool) bool {
+	return config.BoolFromEnv(key, def)
 }
 
 type eventBuffer struct {
@@ -113,12 +125,20 @@ func main() {
 	subnet := envStr("ARTEX_SANDBOX_SUBNET", "172.30.0.0/16")
 	gatewayIP := envStr("ARTEX_SANDBOX_GATEWAY", "172.30.0.1")
 	mode := strings.ToLower(envStr("ARTEX_GATEWAY_MODE", "tun"))
-	tcpPort := envInt("ARTEX_GATEWAY_TCP_PORT", 15001)
-	udpPort := envInt("ARTEX_GATEWAY_UDP_PORT", 15002)
-	dnsPort := envInt("ARTEX_GATEWAY_DNS_PORT", 15053)
-	proxyPort := envInt("ARTEX_GATEWAY_MITM_PORT", 8788)
-	adminPort := envInt("ARTEX_GATEWAY_ADMIN_PORT", 8787)
+	if mode != "tun" && mode != "redirect" {
+		config.WarnInvalidEnv("ARTEX_GATEWAY_MODE", mode, "redirect 模式（有效值 tun|redirect）")
+		mode = "redirect"
+	}
+	tcpPort := envPort("ARTEX_GATEWAY_TCP_PORT", 15001)
+	udpPort := envPort("ARTEX_GATEWAY_UDP_PORT", 15002)
+	dnsPort := envPort("ARTEX_GATEWAY_DNS_PORT", 15053)
+	proxyPort := envPort("ARTEX_GATEWAY_MITM_PORT", 8788)
+	adminPort := envPort("ARTEX_GATEWAY_ADMIN_PORT", 8787)
 	dialTimeoutSec := envInt("ARTEX_GATEWAY_DIAL_TIMEOUT_S", 5)
+	if dialTimeoutSec <= 0 {
+		config.WarnInvalidEnv("ARTEX_GATEWAY_DIAL_TIMEOUT_S", strings.TrimSpace(os.Getenv("ARTEX_GATEWAY_DIAL_TIMEOUT_S")), "默认值 5")
+		dialTimeoutSec = 5
+	}
 	var blockedCIDRsMu sync.Mutex
 	blockedCIDRs := parseBlockedCIDRList(envStr("ARTEX_INTERNAL_SUBNET", ""), subnet)
 	var (
@@ -136,11 +156,20 @@ func main() {
 
 	buf := &eventBuffer{}
 	state := traffic.NewRemotePolicyState(token, buf.addFlow, buf.addDNS, buf.addBlock)
+	// 真实状态（回报控制面+启动汇总日志）：策略是否同步成功、
+	// iptables 是否真应用、事件丢弃计数。心跳本身不证明管控生效。
+	var policySynced atomic.Bool
+	var eventsDropped atomic.Int64
 
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	syncPolicy := func() {
-		req, err := http.NewRequest(http.MethodGet, controlURL+"/api/internal/gateway/policy?gateway_id="+gatewayID, nil)
+		// 随策略拉取回报真实状态，控制面据此标 degraded，
+		// 不再仅凭心跳判定出口已管控。
+		statusQ := fmt.Sprintf("&mode=%s&policy_synced=%v&apply_iptables=%v&iptables_applied=%v&events_dropped=%d",
+			mode, policySynced.Load(), applyRules, iptablesApplied, eventsDropped.Load())
+		req, err := http.NewRequest(http.MethodGet, controlURL+"/api/internal/gateway/policy?gateway_id="+gatewayID+statusQ, nil)
 		if err != nil {
+			log.Printf("[gateway] policy request build failed: %v", err)
 			return
 		}
 		if token != "" {
@@ -162,6 +191,7 @@ func main() {
 			return
 		}
 		state.Apply(snap)
+		policySynced.Store(true)
 		if snap.SSRF != nil && len(snap.SSRF.BlockedCIDRs) > 0 {
 			next := normalizeBlockedCIDRs(snap.SSRF.BlockedCIDRs, subnet)
 			blockedCIDRsMu.Lock()
@@ -184,12 +214,17 @@ func main() {
 		if !ok {
 			return
 		}
+		dropped := len(batch.NetFlows) + len(batch.DNSQueries) + len(batch.BlockEvents)
 		payload, err := json.Marshal(batch)
 		if err != nil {
+			eventsDropped.Add(int64(dropped))
+			log.Printf("[gateway] flush events marshal failed, dropped %d events (total dropped %d): %v", dropped, eventsDropped.Load(), err)
 			return
 		}
 		req, err := http.NewRequest(http.MethodPost, controlURL+"/api/internal/gateway/events", bytes.NewReader(payload))
 		if err != nil {
+			eventsDropped.Add(int64(dropped))
+			log.Printf("[gateway] flush events request build failed, dropped %d events (total dropped %d): %v", dropped, eventsDropped.Load(), err)
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -198,10 +233,15 @@ func main() {
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			log.Printf("[gateway] flush events failed: %v", err)
+			eventsDropped.Add(int64(dropped))
+			log.Printf("[gateway] flush events failed, dropped %d events (total dropped %d): %v", dropped, eventsDropped.Load(), err)
 			return
 		}
 		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			eventsDropped.Add(int64(dropped))
+			log.Printf("[gateway] flush events HTTP %d, dropped %d events (total dropped %d)", resp.StatusCode, dropped, eventsDropped.Load())
+		}
 	}
 
 	// Initial policy fetch (best effort; retries continuously in background).
@@ -235,7 +275,7 @@ func main() {
 				_ = netstackGW.Close()
 				log.Fatalf("[gateway] start dns listener failed: %v", err)
 			}
-			log.Printf("[gateway] mode=tun (gVisor netstack deferred-handshake) tun=%s dns=:%d mitm=%s control=%s",
+			log.Printf("[gateway] mode=tun listeners started (gVisor netstack; iptables/routing not yet applied) tun=%s dns=:%d mitm=%s control=%s",
 				tunDeviceName, dnsPort, mitmAddr, controlURL)
 		}
 	}
@@ -251,7 +291,7 @@ func main() {
 		if err := gw.Start(); err != nil {
 			log.Fatalf("[gateway] start failed: %v", err)
 		}
-		log.Printf("[gateway] mode=redirect listeners active tcp=:%d dns=:%d udp=:%d mitm=%s control=%s",
+		log.Printf("[gateway] mode=redirect listeners started (iptables not yet applied) tcp=:%d dns=:%d udp=:%d mitm=%s control=%s",
 			tcpPort, dnsPort, udpPort, mitmAddr, controlURL)
 	}
 
@@ -289,6 +329,11 @@ func main() {
 			}
 		}
 	}
+	// 启动状态汇总：策略未同步/iptables 未应用时明确 degraded，
+	// 不宣称 mode active 即已管控。
+	log.Printf("[gateway] status: mode=%s policy_synced=%v apply_iptables=%v iptables_applied=%v degraded=%v",
+		mode, policySynced.Load(), applyRules, iptablesApplied,
+		!policySynced.Load() || (applyRules && !iptablesApplied))
 	// Start netstack TUN packet pumps AFTER applyTunRouting brings artex-tun0 UP.
 	if netstackGW != nil {
 		netstackGW.Start()

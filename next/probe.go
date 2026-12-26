@@ -1,8 +1,8 @@
 // 攻击面/内网发现生产探测接线（V4.0 4.1/6.1/7.3）。
-// 作者：火柴(huocai250)，AGPL-3.0。第九轮 M2：探测/发现
-// 默认开（ARTEX_NEXT_PROBE=off / ARTEX_NEXT_DISCOVERY=off
-// 显式关），开启后仍经
-// DiscoverAssets 的限速+并发约束；只做 DNS/TCP 连接/HTTP HEAD/
+// 作者：火柴(huocai250)，AGPL-3.0。探测/发现默认开
+// （ARTEX_NEXT_PROBE=off / ARTEX_NEXT_DISCOVERY=off 显式关，
+// 统一布尔方言），开启后经 DiscoverAssets 的限速+并发约束
+// （限速是资源约束，不是范围门控）；只做 DNS/TCP 连接/HTTP HEAD/
 // TLS 证书读取等常规服务识别，不发攻击载荷。
 package next
 
@@ -16,32 +16,31 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
 
-// ProbeEnabledFromEnv 探测开关（第九轮 M2 默认开，
-// ARTEX_NEXT_PROBE=off/false/0/no 显式关）。
+// ProbeEnabledFromEnv 探测开关（默认开，=off 显式关）。
 func ProbeEnabledFromEnv(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return envDefaultOn(getenv("ARTEX_NEXT_PROBE"))
+	return envBoolOr(getenv, "ARTEX_NEXT_PROBE", true)
 }
 
-// DiscoveryEnabledFromEnv 内网发现开关（第九轮 M2 默认开，
-// ARTEX_NEXT_DISCOVERY=off/false/0/no 显式关）。
+// DiscoveryEnabledFromEnv 内网发现开关（默认开，=off 显式关）。
 func DiscoveryEnabledFromEnv(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return envDefaultOn(getenv("ARTEX_NEXT_DISCOVERY"))
+	return envBoolOr(getenv, "ARTEX_NEXT_DISCOVERY", true)
 }
 
+// envOn 统一布尔方言的真值判定（on/true/1/yes）；其余为假。
+// 需要无效值警告的调用方用 envBoolOr（带变量名）。
 func envOn(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "on", "true", "1", "yes":
-		return true
-	}
-	return false
+	b, ok := config.ParseBoolValue(v)
+	return ok && b
 }
 
 // DefaultProbePorts 常规服务识别端口集（小而克制，避免全端口扫描）。

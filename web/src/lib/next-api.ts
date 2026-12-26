@@ -638,7 +638,8 @@ export const nextApi = {
         emergency_stopped: boolean;
         followup_enabled: boolean;
       };
-      // 六项开关明示（第九轮 M2 五项默认开、CRITICAL 默认关）。
+      // 五项开关明示（全部默认开；session 恒开不可切换，
+      // tool_exec 只管外部执行器，note 说明作用范围）。
       discovery_max_hosts?: number;
       discovery_max_hosts_env?: string;
       default_off?: {
@@ -649,6 +650,7 @@ export const nextApi = {
         default_off: boolean;
         wired: boolean;
         toggleable: boolean;
+        note?: string;
       }[];
     }>("/api/next/systems"),
   setDiscoveryMaxHosts: (maxHosts: number) =>
