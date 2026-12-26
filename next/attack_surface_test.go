@@ -75,7 +75,8 @@ func TestAttackSurfaceNormal(t *testing.T) {
 func TestAttackSurfaceEvidenceNotGated(t *testing.T) {
 	a := &AttackSurface{LLM: mockLLM{text: `[{"asset_id":"a1","category":"web","title":"无据","severity":"high","confidence":"confirmed","evidence_ref":"nope","rationale":"r"},{"asset_id":"a1","category":"web","title":"有据","severity":"low","confidence":"suspected","evidence_ref":"ev1","rationale":"r"}]`}}
 	res, err := a.Analyze(context.Background(), testTask(), testAssets())
-	if err != nil || len(res.Entries) != 2 {
+	// 两条 LLM 条目全保留（证据不门控）+ a2 未覆盖补 insufficient 一条。
+	if err != nil || len(res.Entries) != 3 || res.Entries[0].Title != "无据" || res.Entries[1].Title != "有据" {
 		t.Fatalf("证据不应门控: %+v err=%v", res, err)
 	}
 }
@@ -119,5 +120,50 @@ func TestAttackSurfaceDegradeAndCoordinatorAPI(t *testing.T) {
 	api.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/next/attack-surface", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("API 失败: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 回归：LLM 只给富证据资产条目、省略薄证据资产（仅域名）时，
+// 薄资产须补 insufficient 条目且理由如实，不得冒充「LLM 不可用规则降级」。
+func TestAttackSurfaceThinAssetsCoveredNotDegraded(t *testing.T) {
+	a := &AttackSurface{LLM: mockLLM{text: `[{"asset_id":"legacy-asset-52","category":"exposure","title":"公网暴露 RDP","severity":"high","confidence":"suspected","evidence_ref":"legacy-asset:legacy-asset-52","rationale":"3389 开放"}]`}}
+	assets := []Asset{
+		{ID: "legacy-asset-45", Kind: AssetSubdomain, Target: "www.example.cn", Evidence: "legacy-asset:legacy-asset-45"},
+		{ID: "legacy-asset-43", Kind: AssetDomain, Target: "example.cn", Evidence: "legacy-asset:legacy-asset-43"},
+		{ID: "legacy-asset-52", Kind: AssetIP, Target: "203.0.113.9", Attrs: map[string]string{"open_ports": "3389/rdp"}, Evidence: "legacy-asset:legacy-asset-52"},
+	}
+	res, err := a.Analyze(context.Background(), testTask(), assets)
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if res.Degraded {
+		t.Fatalf("LLM 成功不应降级: %s", res.DegradedReason)
+	}
+	byAsset := map[string]SurfaceEntry{}
+	for _, e := range res.Entries {
+		byAsset[e.AssetID] = e
+		if strings.Contains(e.Rationale, "LLM 不可用") {
+			t.Fatalf("条目理由冒充降级: %+v", e)
+		}
+	}
+	for _, id := range []string{"legacy-asset-45", "legacy-asset-43", "legacy-asset-52"} {
+		e, ok := byAsset[id]
+		if !ok {
+			t.Fatalf("资产 %s 无条目，entries=%+v", id, res.Entries)
+		}
+		if id != "legacy-asset-52" && e.Confidence != ConfInsufficient {
+			t.Fatalf("薄资产 %s 应 insufficient: %+v", id, e)
+		}
+	}
+	// 条目 ID 须含资产标识，复跑同任务不同资产不撞 ID 串行。
+	ids := map[string]bool{}
+	for _, e := range res.Entries {
+		if ids[e.ID] {
+			t.Fatalf("条目 ID 重复: %s", e.ID)
+		}
+		ids[e.ID] = true
+		if !strings.Contains(e.ID, e.AssetID) {
+			t.Fatalf("条目 ID 应含资产 ID 防撞: %s vs %s", e.ID, e.AssetID)
+		}
 	}
 }

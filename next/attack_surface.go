@@ -207,6 +207,26 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 			a.Logger.WithCategory(LogAgent).Warn(ctx, "attack-surface LLM degraded", "task", task.ID, "error", res.DegradedReason)
 		}
 		entries = ruleAnalyze(uniq)
+	} else {
+		// LLM 常只给富证据资产条目、省略薄证据资产（仅域名等）。
+		// 补齐覆盖：理由如实写证据不足，不冒充「LLM 不可用规则降级」，
+		// 否则页面上与真降级混排无从分辨。
+		covered := map[string]bool{}
+		for _, e := range entries {
+			covered[e.AssetID] = true
+		}
+		for _, as := range uniq {
+			if covered[as.ID] {
+				continue
+			}
+			entries = append(entries, SurfaceEntry{
+				AssetID: as.ID, Target: as.Target, Category: "exposure", Severity: "info",
+				Confidence:  ConfInsufficient,
+				Title:       fmt.Sprintf("%s %s 证据不足，待补充信息", as.Kind, as.Target),
+				EvidenceRef: as.Evidence,
+				Rationale:   "LLM 已分析但未对该资产给出风险条目：现有证据（仅资产标识）不足以判定风险，待补充端口/服务指纹/HTTP 响应后复核，未做漏洞判定",
+			})
+		}
 	}
 	// 6. 回填资产目标（不做证据门控）。
 	assetTarget := map[string]string{}
@@ -233,7 +253,9 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 	for i := range res.Entries {
 		res.Entries[i].Priority = i + 1
 		if res.Entries[i].ID == "" {
-			res.Entries[i].ID = fmt.Sprintf("surface-%s-%d", task.ID, i+1)
+			// ID 含资产标识：同任务复跑资产集合变化时按位置编号会撞 ID，
+			// upsert 后旧条目标题/资产残留与新条目串行。
+			res.Entries[i].ID = fmt.Sprintf("surface-%s-%s-%d", task.ID, res.Entries[i].AssetID, i+1)
 		}
 	}
 	// 8. 回写资产条目 + 历史。
@@ -255,7 +277,7 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 	ctxJSON, _ := json.Marshal(assets)
 	system := renderPrompt(a.Prompts, "attack_surface", PromptData{
 		Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(ctxJSON),
-	}, "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。")
+	}, "你是授权安全评估的攻击面分析器。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。每个输入资产至少输出一条，证据薄的资产输出 confidence=insufficient 并在 rationale 写清缺什么信息，不得省略。")
 	resp, err := a.LLM.Complete(ctx, Request{
 		Capability: "json", Model: a.Model, MaxTokens: 8192,
 		Purpose: string(AgentAttackSurface),

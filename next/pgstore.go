@@ -296,8 +296,10 @@ func (s *PGStore) SaveEntries(ctx context.Context, taskID string, entries []Surf
 		if err := s.exec(ctx, `INSERT INTO next_surface_entries
 			(id,task_id,asset_id,category,title,severity,confidence,evidence_ref,rationale,priority)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-			ON CONFLICT(id) DO UPDATE SET severity=EXCLUDED.severity, confidence=EXCLUDED.confidence,
-			rationale=EXCLUDED.rationale, priority=EXCLUDED.priority`,
+			ON CONFLICT(id) DO UPDATE SET task_id=EXCLUDED.task_id, asset_id=EXCLUDED.asset_id,
+			category=EXCLUDED.category, title=EXCLUDED.title, severity=EXCLUDED.severity,
+			confidence=EXCLUDED.confidence, evidence_ref=EXCLUDED.evidence_ref,
+			rationale=EXCLUDED.rationale, priority=EXCLUDED.priority, created_at=now()`,
 			e.ID, taskID, e.AssetID, e.Category, e.Title, e.Severity, string(e.Confidence),
 			e.EvidenceRef, e.Rationale, e.Priority); err != nil {
 			return err
@@ -526,7 +528,7 @@ func (s *PGStore) ListSurfaceEntries(ctx context.Context, taskID string, limit i
 		limit = 200
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,asset_id,category,title,severity,confidence,evidence_ref,rationale,priority
-		FROM next_surface_entries WHERE ($1='' OR task_id=$1) ORDER BY priority,created_at LIMIT $2`, taskID, limit)
+		FROM next_surface_entries WHERE ($1='' OR task_id=$1) ORDER BY created_at DESC,priority LIMIT $2`, taskID, limit)
 	if err != nil {
 		return nil, err
 	}

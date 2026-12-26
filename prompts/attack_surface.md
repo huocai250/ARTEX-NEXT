@@ -14,6 +14,9 @@ severity(critical|high|medium|low|info),
 confidence(confirmed|suspected|insufficient|false-positive),
 evidence_ref（必须等于输入资产的 id 或 evidence）, rationale, priority。
 分析结果将反馈给 AI 自动参谋，rationale 写清依据与下一步建议方向。
+每个输入资产至少输出一条：证据薄的资产（仅域名/子域名等）输出
+confidence=insufficient、severity=info，rationale 写清缺什么信息
+（端口/服务指纹/HTTP 响应等），不得省略资产。
 
 输入资产：
 {{.Input}}

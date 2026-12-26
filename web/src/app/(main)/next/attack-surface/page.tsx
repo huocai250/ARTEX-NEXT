@@ -23,9 +23,10 @@ import { nextApi } from "@/lib/next-api";
 
 export default function Page() {
   const { ui } = useUITranslation();
-  const entries = useNextQuery(() => nextApi.entries());
-  const action = useAction();
   const [taskId, setTaskId] = useState("");
+  // 按任务过滤：不带 task_id 会把历史任务的旧条目（含旧降级）与新结果混排。
+  const entries = useNextQuery(() => nextApi.entries(taskId.trim()), [taskId]);
+  const action = useAction();
   const [scope, setScope] = useState("");
   const [goal, setGoal] = useState("");
 
