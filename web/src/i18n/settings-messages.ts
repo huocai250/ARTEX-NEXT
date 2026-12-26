@@ -425,6 +425,35 @@ export const settingsMessages = {
   "settings.braveOption": ["Brave（免费版 · 需 Key）", "Brave (free tier · key required)"],
   "settings.tavilyOption": ["Tavily（需 Key）", "Tavily (key required)"],
   "settings.deepSeekOption": ["DeepSeek（官方）", "DeepSeek (official)"],
+  "settings.bingOption": ["Bing（免 Key）", "Bing (no key)"],
+  "settings.baiduOption": ["百度（免 Key）", "Baidu (no key)"],
+  "settings.sogouOption": ["搜狗（免 Key）", "Sogou (no key)"],
+  "settings.so360Option": ["360搜索（免 Key）", "360 Search (no key)"],
+  "settings.googleOption": ["Google Custom Search（需 Key+cx）", "Google Custom Search (key + cx required)"],
+  "settings.serpapiOption": ["SerpApi（需 Key）", "SerpApi (key required)"],
+  "settings.serperOption": ["Serper（需 Key）", "Serper (key required)"],
+  "settings.exaOption": ["Exa（需 Key）", "Exa (key required)"],
+  "settings.googleSearchHelp": [
+    "Google 官方无免 Key 搜索接口，走 Custom Search JSON API：需 API Key + 搜索引擎 ID（cx，在 programmablesearchengine.google.com 创建）。免费额度 100 次/天。",
+    "Google offers no keyless search API; this uses the Custom Search JSON API and needs an API key plus a search engine ID (cx, created at programmablesearchengine.google.com). Free quota: 100 queries/day.",
+  ],
+  "settings.serpapiHelp": [
+    "SerpApi 转发 Google 结果，需在 serpapi.com 注册填 Key。",
+    "SerpApi forwards Google results; register at serpapi.com and enter a key.",
+  ],
+  "settings.serperHelp": [
+    "Serper 转发 Google 结果，需在 serper.dev 注册填 Key（新账号有免费额度）。",
+    "Serper forwards Google results; register at serper.dev and enter a key (new accounts get free quota).",
+  ],
+  "settings.exaHelp": [
+    "Exa 语义搜索，需在 exa.ai 注册填 Key。",
+    "Exa semantic search; register at exa.ai and enter a key.",
+  ],
+  "settings.googleCxPlaceholder": ["搜索引擎 ID（cx）", "Search engine ID (cx)"],
+  "settings.extraSearchMissingKey": [
+    "未填 Key 时该来源不会启用。",
+    "This provider stays disabled until a key is entered.",
+  ],
   "settings.deepSeekSearch": ["DeepSeek 联网搜索", "DeepSeek web search"],
   "settings.deepSeekHelp": [
     "通过 DeepSeek 独立 Search / Fetch API 提供搜索与网页提取，使用当前 Agent 选择的模型生成查询和整理结果。",

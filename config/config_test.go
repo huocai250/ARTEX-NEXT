@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,8 +30,8 @@ func TestPostgresDSNPrecedence(t *testing.T) {
 	// no env, no file → error (no built-in default)
 	t.Setenv("ARTEX_PG_DSN", "")
 	t.Setenv("ARTEX_CONFIG", filepath.Join(dir, "nope.json"))
-	if got, _, err := PostgresDSN(); err == nil {
-		t.Fatalf("missing config should error, got %q", got)
+	if got, _, err := PostgresDSN(); !errors.Is(err, ErrNoDatabaseConfig) {
+		t.Fatalf("missing config should wrap ErrNoDatabaseConfig, got %q err %v", got, err)
 	}
 
 	// full dsn in config file is used verbatim

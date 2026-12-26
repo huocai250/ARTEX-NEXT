@@ -19,6 +19,7 @@ import (
 func TestFindingGroupsNoResultStopReason(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })
@@ -457,6 +458,7 @@ func TestDeleteFindingsValidation(t *testing.T) {
 func TestDeleteFindingsEndpoint(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })

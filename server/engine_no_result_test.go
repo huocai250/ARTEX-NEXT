@@ -72,6 +72,7 @@ func TestNoResultCoordinatorTerminalExitAllowsRevival(t *testing.T) {
 func TestNoResultCheckpointAndRevival(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	defer m.Close()
@@ -162,6 +163,7 @@ func TestNoResultCheckpointAndRevival(t *testing.T) {
 func TestNoResultCoordinatorStopsAndReleasesMarker(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	defer m.Close()

@@ -410,25 +410,25 @@ export function WebSearchCard({
       label: "Google Custom Search API Key",
       field: "google_search_api_key",
       keySet: settings.googleKeySet,
-      help: "Google 官方无免 Key 搜索接口，走 Custom Search JSON API：需 API Key + 搜索引擎 ID（cx，在 programmablesearchengine.google.com 创建）。免费额度 100 次/天。",
+      help: t("settings.googleSearchHelp"),
     },
     serpapi: {
       label: "SerpApi API Key",
       field: "serpapi_api_key",
       keySet: settings.serpapiKeySet,
-      help: "SerpApi 转发 Google 结果，需在 serpapi.com 注册填 Key。",
+      help: t("settings.serpapiHelp"),
     },
     serper: {
       label: "Serper API Key",
       field: "serper_api_key",
       keySet: settings.serperKeySet,
-      help: "Serper 转发 Google 结果，需在 serper.dev 注册填 Key（新账号有免费额度）。",
+      help: t("settings.serperHelp"),
     },
     exa: {
       label: "Exa API Key",
       field: "exa_api_key",
       keySet: settings.exaKeySet,
-      help: "Exa 语义搜索，需在 exa.ai 注册填 Key。",
+      help: t("settings.exaHelp"),
     },
   };
   const extra = extraKeyed[backend];
@@ -537,17 +537,17 @@ export function WebSearchCard({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ddgs">{t("settings.duckDuckGo")}</SelectItem>
-                <SelectItem value="bing">Bing（免 Key）</SelectItem>
-                <SelectItem value="baidu">百度（免 Key）</SelectItem>
-                <SelectItem value="sogou">搜狗（免 Key）</SelectItem>
-                <SelectItem value="so360">360搜索（免 Key）</SelectItem>
+                <SelectItem value="bing">{t("settings.bingOption")}</SelectItem>
+                <SelectItem value="baidu">{t("settings.baiduOption")}</SelectItem>
+                <SelectItem value="sogou">{t("settings.sogouOption")}</SelectItem>
+                <SelectItem value="so360">{t("settings.so360Option")}</SelectItem>
                 <SelectItem value="brave-free">{t("settings.braveOption")}</SelectItem>
                 <SelectItem value="tavily">{t("settings.tavilyOption")}</SelectItem>
                 <SelectItem value="deepseek">{t("settings.deepSeekOption")}</SelectItem>
-                <SelectItem value="google">Google Custom Search（需 Key+cx）</SelectItem>
-                <SelectItem value="serpapi">SerpApi（需 Key）</SelectItem>
-                <SelectItem value="serper">Serper（需 Key）</SelectItem>
-                <SelectItem value="exa">Exa（需 Key）</SelectItem>
+                <SelectItem value="google">{t("settings.googleOption")}</SelectItem>
+                <SelectItem value="serpapi">{t("settings.serpapiOption")}</SelectItem>
+                <SelectItem value="serper">{t("settings.serperOption")}</SelectItem>
+                <SelectItem value="exa">{t("settings.exaOption")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -687,13 +687,13 @@ export function WebSearchCard({
               {backend === "google" ? (
                 <Input
                   autoComplete="off"
-                  placeholder="搜索引擎 ID（cx）"
+                  placeholder={t("settings.googleCxPlaceholder")}
                   value={googleCXInput}
                   disabled={!loaded || savingExtraKey}
                   onChange={(e) => setGoogleCXInput(e.target.value)}
                 />
               ) : null}
-              {!extra.keySet ? <p className="text-amber-500 text-xs">未填 Key 时该来源不会启用。</p> : null}
+              {!extra.keySet ? <p className="text-amber-500 text-xs">{t("settings.extraSearchMissingKey")}</p> : null}
               <p className="text-muted-foreground text-xs">{extra.help}</p>
             </div>
           ) : null}

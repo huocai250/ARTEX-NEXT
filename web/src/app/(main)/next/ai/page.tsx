@@ -87,23 +87,32 @@ export default function Page() {
   return (
     <PageShell title={ui("next.ai.title")} desc={ui("next.ai.desc")}>
       <div className="space-y-2 rounded-lg border p-4">
-        <p className="font-medium text-sm">自动下发（任务页创建后自动配置到三大 AI 与内网拓扑，无需在此填写）</p>
+        <p className="font-medium text-sm">{ui("next.ai.autoDispatch")}</p>
         <QueryState
           query={auto}
           empty={(d) => d.pipelines.length === 0}
-          emptyText="暂无自动下发记录：在「任务」里创建新任务后，这里显示攻击面/参谋/内网拓扑/续跳下发状态"
+          emptyText={ui("next.ai.autoEmpty")}
         >
           {(d) => (
             <div className="space-y-2">
               {d.pipelines.slice(0, 10).map((pl) => (
                 <div key={pl.legacy_task_id} className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-medium">任务 #{pl.legacy_task_id}</span>
+                  <span className="font-medium">{ui("next.ai.autoTask", { id: pl.legacy_task_id })}</span>
                   {pl.title ? <span className="text-muted-foreground">{pl.title}</span> : null}
-                  <span>{pl.status === "running" ? "下发中" : pl.status === "done" ? "已下发" : "失败"}</span>
+                  <span>
+                    {ui(
+                      { running: "next.ai.autoStatusRunning", done: "next.ai.autoStatusDone" }[pl.status] ??
+                        "next.ai.autoStatusFailed",
+                    )}
+                  </span>
                   {pl.targets?.length ? (
-                    <span className="text-muted-foreground">目标 {pl.targets.join(", ")}</span>
+                    <span className="text-muted-foreground">
+                      {ui("next.ai.autoTargets", { targets: pl.targets.join(", ") })}
+                    </span>
                   ) : null}
-                  {pl.stages?.length ? <span className="text-xs">阶段 {pl.stages.join(" → ")}</span> : null}
+                  {pl.stages?.length ? (
+                    <span className="text-xs">{ui("next.ai.autoStages", { stages: pl.stages.join(" → ") })}</span>
+                  ) : null}
                   {pl.error ? <span className="text-destructive text-xs">{pl.error}</span> : null}
                   {pl.stop_note ? <span className="text-muted-foreground text-xs">{pl.stop_note}</span> : null}
                 </div>
@@ -111,7 +120,7 @@ export default function Page() {
             </div>
           )}
         </QueryState>
-        <QueryState query={nextTasks} empty={(d) => d.tasks.length === 0} emptyText="暂无 NEXT 任务">
+        <QueryState query={nextTasks} empty={(d) => d.tasks.length === 0} emptyText={ui("next.ai.nextTasksEmpty")}>
           {(d) => (
             <div className="space-y-1">
               {d.tasks.slice(-10).map((t) => (
@@ -120,7 +129,9 @@ export default function Page() {
                   <span>{t.title}</span>
                   <span className="text-xs">{t.state}</span>
                   {t.scope?.hosts?.length ? (
-                    <span className="text-muted-foreground text-xs">目标 {t.scope.hosts.join(", ")}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {ui("next.ai.autoTargets", { targets: t.scope.hosts.join(", ") })}
+                    </span>
                   ) : null}
                 </div>
               ))}

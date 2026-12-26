@@ -4,6 +4,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -126,6 +127,13 @@ func SkillDir() string {
 	return d
 }
 
+// ErrNoDatabaseConfig is returned by PostgresDSN when neither the
+// ARTEX_PG_DSN environment variable nor the config file supplies a database
+// configuration. Callers (notably tests) can errors.Is against it to tell
+// "not configured" apart from a configured-but-unreachable database, which
+// surfaces later as a connection error from opening the DSN.
+var ErrNoDatabaseConfig = errors.New("未找到数据库配置")
+
 // PostgresDSN resolves the connection string with precedence:
 //
 //	env ARTEX_PG_DSN  >  config file (database.dsn, or assembled from fields)
@@ -145,7 +153,7 @@ func PostgresDSN() (dsn, source string, err error) {
 	if db.Host != "" || db.DBName != "" || db.User != "" {
 		return db.buildDSN(), "配置文件 " + Path() + " (database 字段)", nil
 	}
-	return "", "", fmt.Errorf("未找到数据库配置：环境变量 ARTEX_PG_DSN 未设置，且配置文件 %s 未提供 database（dsn 或 host/user/dbname）。请创建该配置文件或设置环境变量后重试", Path())
+	return "", "", fmt.Errorf("%w：环境变量 ARTEX_PG_DSN 未设置，且配置文件 %s 未提供 database（dsn 或 host/user/dbname）。请创建该配置文件或设置环境变量后重试", ErrNoDatabaseConfig, Path())
 }
 
 func (d Database) buildDSN() string {

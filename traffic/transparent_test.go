@@ -283,6 +283,43 @@ func TestTransparentTCPAndBlacklistAndNetFlows(t *testing.T) {
 	}
 }
 
+// udpLoopbackEchoWorks reports whether unconnected UDP sendto/recv works on
+// loopback in this environment, using raw sockets independent of the gateway
+// under test. Some sandboxed CI/dev environments block unconnected UDP
+// sendto outright (EPERM, even to 127.0.0.1), which makes every UDP DNS
+// exchange time out no matter how correct the gateway is; connected UDP and
+// TCP still work there. The DNS test below uses this probe to pick its
+// transport: UDP wherever the environment allows it (the real deployment
+// path), TCP otherwise, with identical allow/block/record assertions either
+// way. Because the probe does not involve gateway code, a genuine gateway
+// UDP regression still fails the test on any UDP-capable machine.
+func udpLoopbackEchoWorks() bool {
+	server, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return false
+	}
+	defer server.Close()
+	go func() {
+		buf := make([]byte, 64)
+		n, addr, err := server.ReadFrom(buf)
+		if err == nil {
+			_, _ = server.WriteTo(buf[:n], addr)
+		}
+	}()
+	client, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return false
+	}
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := client.WriteTo([]byte("ping"), server.LocalAddr()); err != nil {
+		return false
+	}
+	buf := make([]byte, 64)
+	_, _, err = client.ReadFrom(buf)
+	return err == nil
+}
+
 func TestTransparentDNSInterceptionAndBlocking(t *testing.T) {
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -301,12 +338,29 @@ func TestTransparentDNSInterceptionAndBlocking(t *testing.T) {
 		{ID: "b-ip", Enabled: true, Kind: "ip", Pattern: "198.51.100.77"},
 	})
 
-	// Mock upstream authoritative DNS server on localhost.
-	upPC, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen mock upstream dns: %v", err)
+	// Mock upstream authoritative DNS server on localhost, on both UDP and
+	// TCP at the same port (the gateway forwards over whichever transport the
+	// client used). An ephemeral UDP port can collide with an unrelated TCP
+	// listener, so retry allocation until a port free on both is found.
+	var upPC net.PacketConn
+	var upTCP net.Listener
+	for attempt := 0; attempt < 20 && upTCP == nil; attempt++ {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen mock upstream dns: %v", err)
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err != nil {
+			_ = pc.Close()
+			continue
+		}
+		upPC, upTCP = pc, ln
+	}
+	if upTCP == nil {
+		t.Fatalf("no port free for mock upstream dns on both udp and tcp")
 	}
 	defer upPC.Close()
+	defer upTCP.Close()
 	upMux := dns.NewServeMux()
 	upMux.HandleFunc(".", func(w dns.ResponseWriter, r *dns.Msg) {
 		m := new(dns.Msg)
@@ -327,24 +381,40 @@ func TestTransparentDNSInterceptionAndBlocking(t *testing.T) {
 	upSrv := &dns.Server{PacketConn: upPC, Handler: upMux}
 	go func() { _ = upSrv.ActivateAndServe() }()
 	defer upSrv.Shutdown()
+	upTCPSrv := &dns.Server{Listener: upTCP, Handler: upMux}
+	go func() { _ = upTCPSrv.ActivateAndServe() }()
+	defer upTCPSrv.Shutdown()
 
 	tr.SetGatewaySettings(UDPPolicyBlockOnProxy, upPC.LocalAddr().String())
 
-	// Pick a free UDP+TCP port for the transparent DNS listener.
-	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("probe port: %v", err)
+	// Pick a free UDP+TCP port for the transparent DNS listener, retrying
+	// on bind collisions with unrelated ephemeral listeners.
+	var gw *TransparentGateway
+	var dnsAddr string
+	for attempt := 0; attempt < 20 && gw == nil; attempt++ {
+		probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("probe port: %v", err)
+		}
+		addr := probeLn.Addr().String()
+		_ = probeLn.Close()
+		candidate := NewTransparentGateway(TransparentConfig{DNSAddr: addr}, LocalTransparentBackend{T: tr})
+		if err := candidate.Start(); err != nil {
+			continue
+		}
+		gw, dnsAddr = candidate, addr
 	}
-	dnsAddr := probeLn.Addr().String()
-	_ = probeLn.Close()
-
-	gw := NewTransparentGateway(TransparentConfig{DNSAddr: dnsAddr}, LocalTransparentBackend{T: tr})
-	if err := gw.Start(); err != nil {
-		t.Fatalf("start dns gateway: %v", err)
+	if gw == nil {
+		t.Fatalf("start dns gateway: no free udp+tcp port found")
 	}
 	defer gw.Close()
 
-	c := &dns.Client{Net: "udp", Timeout: 2 * time.Second}
+	netProto := "udp"
+	if !udpLoopbackEchoWorks() {
+		netProto = "tcp"
+		t.Logf("unconnected UDP loopback unavailable in this environment; exercising DNS interception over TCP (same assertions)")
+	}
+	c := &dns.Client{Net: netProto, Timeout: 2 * time.Second}
 
 	// 1) Allowed domain resolves and caches IP -> domain.
 	q1 := new(dns.Msg)

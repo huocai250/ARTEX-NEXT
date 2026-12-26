@@ -20,6 +20,7 @@ func testCaseServer(t *testing.T) (*Server, int64, []int64) {
 	t.Helper()
 	dsn, _, err := db.DSN()
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	pg, err := db.Open(dsn)

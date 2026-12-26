@@ -24,6 +24,7 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 	t.Helper()
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
+		skipIfNoDatabaseConfig(t, err)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })
