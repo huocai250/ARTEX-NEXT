@@ -20,6 +20,20 @@ func notifyTestDB(t *testing.T) *DB {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
 	t.Cleanup(func() { d.Close() })
+	// FanOut/Claim 是全局语义：共享测试库里其它套件（server/agent 等，
+	// 包执行顺序不定）或本文件先前用例残留的 pending 事件/渠道会被一并
+	// 分派进来，让「总数应为 N」类断言随执行顺序偶发失败（CI #19）。
+	// 每例开跑前清掉通知三表做隔离；套件级 advisory lock 保证此刻没有
+	// 其它包在并发写这三表。
+	for _, q := range []string{
+		`DELETE FROM notification_deliveries`,
+		`DELETE FROM notification_events`,
+		`DELETE FROM notification_channels`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("清理通知表失败: %v", err)
+		}
+	}
 	return d
 }
 

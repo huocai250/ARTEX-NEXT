@@ -419,6 +419,15 @@ func TestProxyPoolClearedRuntimeForwarderFallsBackToDirect(t *testing.T) {
 	}))
 	defer target.Close()
 	m := proxyTestManager(t)
+	// NewManager loads persisted proxy settings from the shared test DB;
+	// another test may have left a (dead) global proxy / pool behind, and
+	// package/test order is not guaranteed. Pin the runtime state this
+	// test is about: pool configured, but no usable member and no global
+	// proxy, so the forwarder must fall back to direct.
+	m.mu.Lock()
+	m.globalProxy = ""
+	m.proxyPool = nil
+	m.mu.Unlock()
 	// A configured pool can remain persisted after its last usable member is
 	// disabled or cleared. The runtime route is still direct in that state.
 	m.proxyPoolConfigured.Store(true)

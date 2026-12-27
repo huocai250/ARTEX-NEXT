@@ -334,14 +334,22 @@ func TestCompanyScopeAttribution(t *testing.T) {
 	uniq := startMax + 1
 	root := fmt.Sprintf("scopetest%d.com", uniq)
 	sub := "api." + root
-	ipIn := "198.51.100.9"
-	ipOut := "203.0.113.9"
+	// Unique /24 per run: a fixed CIDR (198.51.100.0/24) left in the shared
+	// test DB by an earlier run/suite makes insert-time attribution pick
+	// that other company, failing this test depending on execution order.
+	oct2, oct3 := (uniq/251)%251, uniq%251
+	ipIn := fmt.Sprintf("198.%d.%d.9", oct2, oct3)
+	cidrIn := fmt.Sprintf("198.%d.%d.0/24", oct2, oct3)
+	ipOut := fmt.Sprintf("203.%d.%d.9", oct2, oct3)
 	outDomain := fmt.Sprintf("other%d.net", uniq)
 
 	cid, _, err := cs.UpsertCompany(fmt.Sprintf("ScopeCo %d", uniq), "")
 	if err != nil {
 		t.Fatalf("UpsertCompany: %v", err)
 	}
+	// Don't leave the company/scope behind for the next run to trip over
+	// (company_scope rows cascade with the company).
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM companies WHERE id = $1`, cid) })
 
 	// a pre-existing asset (inserted BEFORE any scope) — must be back-filled.
 	preID, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: sub})
@@ -354,7 +362,7 @@ func TestCompanyScopeAttribution(t *testing.T) {
 		t.Fatalf("pre-scope asset should be unattributed, got %v", *preCompanyID)
 	}
 
-	cs.AddScope(cid, []string{root, "198.51.100.0/24"}, "unit test")
+	cs.AddScope(cid, []string{root, cidrIn}, "unit test")
 
 	mustCid := func(id int64, want int64, label string) {
 		var cID *int64
