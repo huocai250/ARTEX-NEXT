@@ -40,7 +40,15 @@ function resolveBuildId() {
 // 死分支消除并不保证不产出该 chunk。只有 NEXT_PUBLIC_MOCK=1 的 demo 构建
 // 解析真实 mock 模块。Turbopack 与 webpack fallback 两条构建路径都要别名。
 const mockStub = fileURLToPath(new URL("./src/lib/mock/stub.ts", import.meta.url));
-const mockAliases = isMock ? {} : { "@/lib/mock/handler": mockStub, "@/lib/mock/task-files": mockStub };
+// webpack 别名键必须用绝对路径：tsconfig paths 插件在 alias 阶段之前就把
+// "@/lib/mock/handler" 解析成了绝对路径，用 "@/..." 作键永远匹配不上
+// （check:no-mock 实测演示数据会漏进 webpack 生产包）。
+const mockAliases = isMock
+  ? {}
+  : {
+      [fileURLToPath(new URL("./src/lib/mock/handler", import.meta.url))]: mockStub,
+      [fileURLToPath(new URL("./src/lib/mock/task-files", import.meta.url))]: mockStub,
+    };
 
 const nextConfig = {
   // 避免父目录的 lockfile 影响根目录推断及资源路径生成。
@@ -57,7 +65,7 @@ const nextConfig = {
   },
   webpack(config) {
     if (!isMock) {
-      config.resolve.alias = { ...config.resolve.alias, ...mockWebpackAliases };
+      config.resolve.alias = { ...config.resolve.alias, ...mockAliases };
     }
     return config;
   },
