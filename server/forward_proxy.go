@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/obs"
 	"golang.org/x/net/proxy"
 )
 
@@ -38,8 +39,17 @@ func newDynamicForwardProxy(current func() string) (*dynamicForwardProxy, error)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &dynamicForwardProxy{ln: ln, addr: "http://" + ln.Addr().String(), current: current, direct: func() bool { return true }, conns: map[net.Conn]struct{}{}, ctx: ctx, cancel: cancel}
-	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP), BaseContext: func(net.Listener) context.Context { return ctx }}
-	go p.server.Serve(ln)
+	p.server = &http.Server{
+		Handler:           http.HandlerFunc(p.serveHTTP),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	obs.Go("forward-proxy-serve", func() {
+		if err := p.server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			obs.Error("forward proxy serve", err)
+		}
+	})
 	return p, nil
 }
 

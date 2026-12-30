@@ -1,0 +1,31 @@
+# golangci-lint 配置（CI lint job 使用）。
+# 只启用低误报、与现有代码基线兼容的检查：errcheck 全仓开启会一次报出
+# 上千处历史 `_ =`（其中大量是 Close/清理类良性忽略），故不启用；
+# 忽略错误改走 internal/obs 分级日志逐步收敛。gosec 同理不启用
+# （本项目是授权安全测试工具，InsecureSkipVerify 等为显式功能）。
+version: "2"
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    - misspell
+  settings:
+    staticcheck:
+      # ST1000（包注释）/ST1020-1022（导出注释格式）为风格项，存量太多，
+      # 不作为 CI 门槛；其余 staticcheck 检查（SA/QF/U）全开。
+      checks:
+        - all
+        - -ST1000
+        - -ST1020
+        - -ST1021
+        - -ST1022
+  exclusions:
+    paths:
+      - web
+      - ".*_test\\.go"
+formatters:
+  enable:
+    - gofmt

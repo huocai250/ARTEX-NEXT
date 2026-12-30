@@ -941,9 +941,25 @@ func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 	if _, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, serverID); err != nil {
 		return err
 	}
-	for _, t := range tools {
-		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description) VALUES ($1,$2,$3)
-ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description`, serverID, t.Name, t.Description); err != nil {
+	if len(tools) > 0 {
+		// 一条 unnest 批量插入代替逐工具 N 次往返；同名工具先去重（保留最后
+		// 一条），否则 ON CONFLICT DO UPDATE 在同一语句内二次命中同一行会报错。
+		byName := make(map[string]string, len(tools))
+		names := make([]string, 0, len(tools))
+		for _, t := range tools {
+			if _, seen := byName[t.Name]; !seen {
+				names = append(names, t.Name)
+			}
+			byName[t.Name] = t.Description
+		}
+		descs := make([]string, len(names))
+		for i, n := range names {
+			descs[i] = byName[n]
+		}
+		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description)
+SELECT $1, n, d FROM unnest($2::text[], $3::text[]) AS u(n, d)
+ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description`,
+			serverID, names, descs); err != nil {
 			return err
 		}
 	}
@@ -1032,9 +1048,19 @@ func (d *DB) SetAgentSkillVisibility(agentID int64, names []string) error {
 	if _, err := tx.Exec(`DELETE FROM agent_skill_visibility WHERE agent_id=$1`, agentID); err != nil {
 		return err
 	}
-	for _, name := range names {
-		if _, err := tx.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,$2,true)
-ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, name); err != nil {
+	if len(names) > 0 {
+		// 批量插入（去重后一条 unnest），代替逐 skill N 次往返。
+		seen := make(map[string]bool, len(names))
+		uniq := names[:0:0]
+		for _, n := range names {
+			if !seen[n] {
+				seen[n] = true
+				uniq = append(uniq, n)
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled)
+SELECT $1, n, true FROM unnest($2::text[]) AS u(n)
+ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, uniq); err != nil {
 			return err
 		}
 	}
@@ -1108,9 +1134,20 @@ func (d *DB) SetAgentVisibilityKind(agentID int64, kind string, resourceIDs []in
 	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2`, agentID, kind); err != nil {
 		return err
 	}
-	for _, rid := range resourceIDs {
-		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
-ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, rid); err != nil {
+	if len(resourceIDs) > 0 {
+		// 批量插入（去重后一条 unnest），代替逐资源 N 次往返。
+		seen := make(map[int64]bool, len(resourceIDs))
+		uniq := resourceIDs[:0:0]
+		for _, rid := range resourceIDs {
+			if !seen[rid] {
+				seen[rid] = true
+				uniq = append(uniq, rid)
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled)
+SELECT $1, $2, rid, true FROM unnest($3::bigint[]) AS u(rid)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`,
+			agentID, kind, uniq); err != nil {
 			return err
 		}
 	}

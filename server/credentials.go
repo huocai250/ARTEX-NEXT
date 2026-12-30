@@ -192,7 +192,7 @@ func (s *Server) processCredentialJob(parent context.Context, item *db.Intellige
 		result.Error = "整理已中断，原始内容保留，可手动重试"
 	}
 	// Use a fresh bounded persistence context so cancellation can release the lease.
-	finish, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	if err := s.m.pg.FinishCredentialJob(finish, item, result); err != nil {
 		log.Printf("[credentials] save record #%d: %v", item.ID, err)

@@ -152,7 +152,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	var configStore next.LLMConfigStore = &next.MemoryLLMConfigStore{}
 	if store != nil {
 		configStore = store
-		if saved, ok, err := store.LoadLLMConfig(context.Background()); err != nil {
+		if saved, ok, err := store.LoadLLMConfig(serverContext(s)); err != nil {
 			log.Printf("[next] LLM 配置读取失败（用默认配置）: %v", err)
 		} else if ok {
 			cfg = saved
@@ -250,9 +250,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	unified := next.NewUnifiedTasks(tasks)
 	if store != nil {
 		unified.Persist = func(legacyID, nextID string) error {
-			return store.SaveUnifiedMapping(context.Background(), legacyID, nextID)
+			return store.SaveUnifiedMapping(serverContext(s), legacyID, nextID)
 		}
-		if mappings, err := store.LoadUnifiedMappings(context.Background()); err != nil {
+		if mappings, err := store.LoadUnifiedMappings(serverContext(s)); err != nil {
 			log.Printf("[next] 警告: 统一任务映射读取失败（旧/NEXT 任务对应关系未恢复）: %v", err)
 		} else if len(mappings) > 0 {
 			unified.Restore(mappings)
@@ -307,7 +307,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			return task.Scope, true
 		},
 		Audit: func(ev next.SessionAuditEvent) {
-			logger.WithCategory(next.LogAudit).Info(context.Background(),
+			logger.WithCategory(next.LogAudit).Info(serverContext(s),
 				"session audit", "action", ev.Action, "outcome", ev.Outcome,
 				"session_id", ev.SessionID, "target", ev.Target, "risk", ev.Risk)
 		},
@@ -319,14 +319,14 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	cluster := next.NewClusterRegistry()
 	cluster.AuthToken = os.Getenv("ARTEX_CLUSTER_TOKEN")
 	cluster.Audit = func(ev next.ClusterAuditEvent) {
-		logger.WithCategory(next.LogAudit).Info(context.Background(),
+		logger.WithCategory(next.LogAudit).Info(serverContext(s),
 			"cluster audit", "type", ev.Type, "node_id", ev.NodeID, "task_id", ev.TaskID)
 	}
 
 	queue := next.NewClusterQueue(cluster)
 	if store != nil {
 		queue.Store = store
-		if n, err := queue.Restore(context.Background()); err != nil {
+		if n, err := queue.Restore(serverContext(s)); err != nil {
 			log.Printf("[next] 集群队列恢复失败: %v", err)
 		} else if n > 0 {
 			log.Printf("[next] 集群队列已恢复 %d 条任务", n)
@@ -460,7 +460,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	log.Printf("[next] 五项开关初始状态: tool_exec(外部执行器)=%v session=%v(恒开不可关) probe=%v discovery=%v egress=%v(期望开=%v)",
 		toolExecOn, sessions.Enabled(), surface.IsProbeEnabled(), discoveryOn,
 		egressProxy != nil, egressWanted)
-	logger.WithCategory(next.LogDeploy).Info(context.Background(),
+	logger.WithCategory(next.LogDeploy).Info(serverContext(s),
 		"next subsystem wired", "egress_running", egressProxy != nil,
 		"egress_wanted", egressWanted, "tool_exec_external", toolExecOn,
 		"session_always_on", true, "probe", surface.IsProbeEnabled(),

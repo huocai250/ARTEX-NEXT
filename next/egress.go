@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/obs"
 )
 
 // ErrEgressDisabled 出口代理未启用（默认关，须显式 Enabled=true）。
@@ -160,7 +162,11 @@ func (p *EgressProxy) Start() error {
 	}
 	srv := p.server
 	p.mu.Unlock()
-	go func() { _ = srv.Serve(ln) }()
+	obs.Go("next-egress-serve", func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			obs.Error("next egress serve", err)
+		}
+	})
 	return nil
 }
 

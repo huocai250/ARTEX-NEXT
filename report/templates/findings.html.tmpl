@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         color: #1a2332; margin: 0 auto; max-width: 960px; padding: 32px 24px 64px; line-height: 1.65; }
+  h1 { font-size: 26px; border-bottom: 3px solid #0e7490; padding-bottom: 12px; }
+  h2 { font-size: 20px; margin-top: 36px; border-bottom: 1px solid #d7dee8; padding-bottom: 6px; }
+  h3 { font-size: 16px; margin: 0 0 8px; }
+  .meta { color: #526173; font-size: 14px; }
+  .meta b { color: #1a2332; }
+  table.summary { border-collapse: collapse; margin: 12px 0; min-width: 320px; }
+  table.summary th, table.summary td { border: 1px solid #d7dee8; padding: 6px 14px; text-align: left; }
+  table.summary th { background: #eef4f8; }
+  .finding { border: 1px solid #d7dee8; border-left: 5px solid #94a3b8; border-radius: 6px;
+             padding: 16px 20px; margin: 18px 0; }
+  .finding.sev-critical { border-left-color: #b91c1c; }
+  .finding.sev-high { border-left-color: #ea580c; }
+  .finding.sev-medium { border-left-color: #d97706; }
+  .finding.sev-low { border-left-color: #0284c7; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 700; color: #fff;
+           border-radius: 4px; padding: 1px 8px; vertical-align: 2px; margin-right: 8px;
+           background: #64748b; text-transform: uppercase; }
+  .badge.sev-critical { background: #b91c1c; } .badge.sev-high { background: #ea580c; }
+  .badge.sev-medium { background: #d97706; } .badge.sev-low { background: #0284c7; }
+  .fields { color: #526173; font-size: 14px; margin: 4px 0 10px; }
+  .fields span { margin-right: 18px; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 14px 16px;
+        overflow-x: auto; font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+  .report-body { white-space: pre-wrap; word-break: break-word; }
+  .empty { color: #526173; font-style: italic; }
+  footer { margin-top: 48px; color: #8494a7; font-size: 12px; border-top: 1px solid #d7dee8; padding-top: 10px; }
+  @media print {
+    body { max-width: none; padding: 0; font-size: 12px; }
+    .finding { break-inside: avoid; }
+    pre { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; }
+    @page { size: A4; margin: 18mm 15mm; }
+  }
+</style>
+</head>
+<body>
+<h1>{{.Title}}</h1>
+<p class="meta">
+  {{if .Goal}}<b>任务目标</b>：{{.Goal}}<br>{{end}}
+  <b>生成时间</b>：{{.GeneratedAt}}<br>
+  <b>确认发现</b>：{{.Total}} 个{{if .AssetLine}}<br><b>资产</b>：{{.AssetLine}}{{end}}
+</p>
+
+<h2>摘要</h2>
+<table class="summary">
+  <tr><th>严重等级</th><th>数量</th></tr>
+  {{range .Summary}}<tr><td>{{.Label}}</td><td>{{.Count}}</td></tr>{{end}}
+</table>
+
+<h2>漏洞明细</h2>
+{{if not .Findings}}<p class="empty">本次未确认漏洞。</p>{{end}}
+{{range .Findings}}
+<section class="finding sev-{{.Severity}}">
+  <h3><span class="badge sev-{{.Severity}}">{{.SeverityLabel}}</span>{{.Index}}. {{.Title}}</h3>
+  <p class="fields">
+    {{if .VulnClass}}<span><b>类别</b>：{{.VulnClass}}</span>{{end}}
+    {{if .Status}}<span><b>状态</b>：{{.Status}}</span>{{end}}
+    {{if .Task}}<span><b>所属任务</b>：{{.Task}}</span>{{end}}
+    {{if .CreatedAt}}<span><b>发现时间</b>：{{.CreatedAt}}</span>{{end}}
+  </p>
+  {{if .Summary}}<p>{{.Summary}}</p>{{end}}
+  {{if .Remark}}<p><b>备注</b></p><div class="report-body">{{.Remark}}</div>{{end}}
+  {{if .Evidence}}<p><b>证据</b></p><pre>{{.Evidence}}</pre>{{end}}
+  {{if .Report}}<p><b>详细报告</b></p><div class="report-body">{{.Report}}</div>{{end}}
+  {{if .Traffic}}<p><b>关联流量证据</b>（{{len .Traffic}} 条）</p>
+  <ul>{{range .Traffic}}<li>#{{.ID}} · {{.Role}} — {{.Method}} {{.URL}}（状态码 {{.Status}}）{{if .Note}}<br>{{.Note}}{{end}}</li>{{end}}</ul>{{end}}
+</section>
+{{end}}
+<footer>由 ARTEX 生成 · {{.GeneratedAt}} · 本报告含敏感漏洞信息，请妥善保管。</footer>
+</body>
+</html>

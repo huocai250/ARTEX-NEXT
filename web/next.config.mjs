@@ -35,9 +35,32 @@ function resolveBuildId() {
 }
 
 /** @type {import('next').NextConfig} */
+// 非 mock 构建把 mock 层别名到 stub，演示数据集（lib/mock/data.ts 等约
+// 280KB 源码）绝不进生产包——包括 `if (MOCK)` 动态 import 的懒加载 chunk，
+// 死分支消除并不保证不产出该 chunk。只有 NEXT_PUBLIC_MOCK=1 的 demo 构建
+// 解析真实 mock 模块。Turbopack 与 webpack fallback 两条构建路径都要别名。
+const mockStub = fileURLToPath(new URL("./src/lib/mock/stub.ts", import.meta.url));
+const mockAliases = isMock ? {} : { "@/lib/mock/handler": mockStub, "@/lib/mock/task-files": mockStub };
+
 const nextConfig = {
   // 避免父目录的 lockfile 影响根目录推断及资源路径生成。
-  turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
+  turbopack: {
+    root: fileURLToPath(new URL(".", import.meta.url)),
+    ...(isMock
+      ? {}
+      : {
+          resolveAlias: {
+            "@/lib/mock/handler": "./src/lib/mock/stub",
+            "@/lib/mock/task-files": "./src/lib/mock/stub",
+          },
+        }),
+  },
+  webpack(config) {
+    if (!isMock) {
+      config.resolve.alias = { ...config.resolve.alias, ...mockWebpackAliases };
+    }
+    return config;
+  },
   reactCompiler: true,
   // 可复现构建：Next 每次 build 会随机生成 BUILD_ID，并写进 index.html 与 RSC payload 等
   // 300+ 个产物，导致同一份源码两次构建得到不同的二进制。默认取当前提交的短哈希：

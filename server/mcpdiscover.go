@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/next"
@@ -120,9 +121,9 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 			ctx = sandbox.WithTarget(ctx, ephemeral)
 			workDir = mgr.Config().LocalRootFor(ephemeral)
 			defer func() {
-				rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				defer cancel()
-				_ = mgr.Remove(rctx, ephemeral)
+				obs.Warn("mcp discover remove ephemeral sandbox", mgr.Remove(rctx, ephemeral))
 			}()
 		}
 	}

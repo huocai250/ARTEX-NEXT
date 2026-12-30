@@ -199,18 +199,40 @@ VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,NULLIF($6,'')::date,$7,$8::time,NULLIF($
 	if err != nil {
 		return nil, err
 	}
-	for _, taskID := range in.TaskIDs {
-		if taskID <= 0 {
-			return nil, fmt.Errorf("task_id 无效")
+	if len(in.TaskIDs) > 0 {
+		// 批量校验 + 批量插入：此前每任务一次 EXISTS + 一次 INSERT（2N 往返）。
+		// 错误语义不变：无效 id、首个不存在的任务仍按输入顺序报错；重复
+		// task_id 仍撞主键。
+		for _, taskID := range in.TaskIDs {
+			if taskID <= 0 {
+				return nil, fmt.Errorf("task_id 无效")
+			}
 		}
-		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&exists); err != nil || !exists {
-			if err != nil {
+		rows, err := tx.Query(`SELECT id FROM tasks WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, in.TaskIDs)
+		if err != nil {
+			return nil, err
+		}
+		exists := make(map[int64]bool, len(in.TaskIDs))
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
 				return nil, err
 			}
-			return nil, fmt.Errorf("任务 #%d 不存在", taskID)
+			exists[id] = true
 		}
-		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES($1,$2)`, s.ID, taskID); err != nil {
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		for _, taskID := range in.TaskIDs {
+			if !exists[taskID] {
+				return nil, fmt.Errorf("任务 #%d 不存在", taskID)
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id)
+SELECT $1, t FROM unnest($2::bigint[]) AS u(t)`, s.ID, in.TaskIDs); err != nil {
 			return nil, err
 		}
 	}
@@ -237,8 +259,11 @@ func (d *DB) UpdateTaskSchedule(id int64, in TaskScheduleInput) (*TaskSchedule, 
 	if _, err := tx.Exec(`DELETE FROM task_schedule_tasks WHERE schedule_id=$1`, id); err != nil {
 		return nil, err
 	}
-	for _, taskID := range in.TaskIDs {
-		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id) VALUES($1,$2)`, id, taskID); err != nil {
+	if len(in.TaskIDs) > 0 {
+		// 一条 unnest 批量写关联，代替逐任务 N 次往返。重复 task_id 仍会
+		// 撞主键报错，与逐条写语义一致。
+		if _, err := tx.Exec(`INSERT INTO task_schedule_tasks(schedule_id,task_id)
+SELECT $1, t FROM unnest($2::bigint[]) AS u(t)`, id, in.TaskIDs); err != nil {
 			return nil, err
 		}
 	}

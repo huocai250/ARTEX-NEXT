@@ -74,6 +74,9 @@ func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		// 响应头超时略小于单次尝试预算（fetchAttemptTimeout），挂死的上游
+		// 不必等满整个预算才失败；直连路径的 DialContext 由 netguard 提供。
+		ResponseHeaderTimeout: 25 * time.Second,
 	}
 	if cfg.Proxy == "" {
 		// Direct dial from the control plane: enforce the SSRF policy per
@@ -123,7 +126,9 @@ func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
 		// re-signs verify while every other connection stays fully checked.
 		tr.TLSClientConfig = &tls.Config{RootCAs: caPool}
 	}
-	return &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	// Client.Timeout 是兜底上界（单次尝试另有 ctx 预算）；+5s 宽限让
+	// ctx 先到期，错误信息保留 context deadline 语义。
+	return &http.Client{Transport: tr, Timeout: fetchAttemptTimeout + 5*time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("webfetch: 重定向超过 10 跳")
 		}

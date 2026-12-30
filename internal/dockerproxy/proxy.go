@@ -21,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/obs"
 )
 
 const (
@@ -129,7 +131,7 @@ func New(cfg Config) (*Proxy, error) {
 
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
+			d := net.Dialer{Timeout: 10 * time.Second}
 			return d.DialContext(ctx, "unix", cfg.SocketPath)
 		},
 		MaxIdleConns:          16,
@@ -184,18 +186,19 @@ func Run(_ []string) int {
 		Addr:              p.cfg.ListenAddr,
 		Handler:           p,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	errCh := make(chan error, 1)
-	go func() {
+	obs.Go("docker-proxy-serve", func() {
 		log.Printf("[docker-proxy] listening on %s (socket=%s, network=%s, allow_net_raw=%v)",
 			p.cfg.ListenAddr, p.socketPath, p.cfg.SandboxNetwork, p.cfg.AllowNetRaw)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
-	}()
+	})
 
 	select {
 	case err := <-errCh:
@@ -205,7 +208,7 @@ func Run(_ []string) int {
 		log.Printf("[docker-proxy] shutting down...")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		obs.Warn("docker-proxy shutdown", srv.Shutdown(shutCtx))
 		return 0
 	}
 }

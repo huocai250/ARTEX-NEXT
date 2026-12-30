@@ -138,7 +138,7 @@ func (s *Server) validateFindingReviewCompletion(conv int64) error {
 		return errors.New("整理未通过验收：未提交 complete_finding_case_review 逐条根因判断；请查看执行记录")
 	}
 	// Recheck after the last model turn; concurrent evidence changes invalidate completion.
-	return s.saveFindingReviewConclusion(context.Background(), conv, a)
+	return s.saveFindingReviewConclusion(serverContext(s), conv, a)
 }
 
 // Require substantive sections and balanced fenced blocks. This validates report

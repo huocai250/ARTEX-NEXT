@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { ArchiveRestoreIcon, DatabaseBackupIcon, DownloadIcon } from "lucide-react";
+import { ArchiveRestoreIcon, DatabaseBackupIcon, DownloadIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -18,9 +18,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { usePolling } from "@/hooks/use-polling";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type BackupStatus } from "@/lib/api";
+import { fmtBytes } from "@/lib/format-bytes";
+import { cn } from "@/lib/utils";
 
 /** 恢复要先完成数据库整体替换和文件换装，再走一次正常启动；数据量大时比升级慢得多。 */
 const RESTORE_TIMEOUT_MS = 15 * 60_000;
@@ -31,14 +34,40 @@ export function BackupCard() {
   const [file, setFile] = React.useState<File | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [restarting, setRestarting] = React.useState(false);
+  const [statusError, setStatusError] = React.useState<string | null>(null);
+  const [dragOver, setDragOver] = React.useState(false);
+  const [waitStartedAt, setWaitStartedAt] = React.useState<number | null>(null);
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
   const inputRef = React.useRef<HTMLInputElement>(null);
 
+  const loadStatus = React.useCallback(async () => {
+    try {
+      setStatus(await api.backupStatus());
+      setStatusError(null);
+    } catch (e) {
+      // Graceful degradation: an older backend without the backup API still
+      // gets the card, with the failure stated instead of silently blank.
+      setStatus(null);
+      setStatusError(localizedError(e, liveT));
+    }
+  }, [liveT]);
+
   React.useEffect(() => {
-    api
-      .backupStatus()
-      .then(setStatus)
-      .catch(() => setStatus(null));
-  }, []);
+    void loadStatus();
+  }, [loadStatus]);
+
+  // Elapsed-wait ticker while a restore restart is in flight.
+  usePolling(() => setNowMs(Date.now()), 1000, { enabled: waitStartedAt !== null, immediate: true });
+
+  const pickFile = (candidate: File | null | undefined) => {
+    if (!candidate) return;
+    const valid = candidate.size > 0 && /\.(tar\.zst|zst)$/i.test(candidate.name);
+    if (!valid) {
+      toast.error(t("settings.backup.invalidFile"));
+      return;
+    }
+    setFile(candidate);
+  };
 
   const download = async () => {
     try {
@@ -53,6 +82,7 @@ export function BackupCard() {
   const waitForRestore = React.useCallback(
     async (restoreId: string) => {
       setRestarting(true);
+      setWaitStartedAt(Date.now());
       const deadline = Date.now() + RESTORE_TIMEOUT_MS;
       while (Date.now() < deadline) {
         const tick = Promise.withResolvers<void>();
@@ -69,6 +99,7 @@ export function BackupCard() {
         }
       }
       setRestarting(false);
+      setWaitStartedAt(null);
       toast.error(liveT("settings.backup.restoreTimeout"));
     },
     [liveT],
@@ -118,15 +149,53 @@ export function BackupCard() {
         {status?.pending && !busy ? (
           <p className="text-xs text-muted-foreground">{t("settings.backup.pending")}</p>
         ) : null}
+        {last?.backup_created_at ? (
+          <p className="text-xs text-muted-foreground">
+            {t("settings.backup.backupCreatedAt", { time: new Date(last.backup_created_at).toLocaleString() })}
+          </p>
+        ) : null}
+        {statusError ? (
+          <p role="alert" className="text-xs text-destructive">
+            {t("settings.backup.statusFailed", { message: statusError })}
+          </p>
+        ) : null}
 
         {busy ? (
           <div className="space-y-1.5">
             <Progress value={100} className="animate-pulse" />
             <p className="text-xs text-muted-foreground">
               {restarting ? t("settings.backup.restarting") : t("settings.backup.uploading")}
+              {waitStartedAt !== null
+                ? ` ${t("settings.backup.elapsed", { seconds: Math.max(0, Math.floor((nowMs - waitStartedAt) / 1000)) })}`
+                : ""}
             </p>
           </div>
         ) : null}
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => inputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            if (!busy) pickFile(e.dataTransfer.files?.[0]);
+          }}
+          className={cn(
+            "rounded-md border border-dashed px-3 py-5 text-center text-xs text-muted-foreground transition-colors",
+            dragOver && "border-primary bg-primary/5 text-foreground",
+            busy && "pointer-events-none opacity-50",
+          )}
+        >
+          {file
+            ? t("settings.backup.selectedFile", { name: file.name, size: fmtBytes(file.size) })
+            : t("settings.backup.dropHint")}
+        </button>
 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={download} disabled={busy}>
@@ -143,10 +212,14 @@ export function BackupCard() {
             accept=".zst,.tar.zst"
             className="hidden"
             onChange={(e) => {
-              setFile(e.target.files?.[0] ?? null);
+              pickFile(e.target.files?.[0]);
               e.target.value = "";
             }}
           />
+          <Button variant="ghost" size="sm" onClick={() => void loadStatus()} disabled={busy}>
+            <RefreshCwIcon className="size-4" />
+            {t("settings.backup.refreshStatus")}
+          </Button>
         </div>
 
         <p className="text-xs text-muted-foreground">{t("settings.backup.note")}</p>
@@ -157,7 +230,7 @@ export function BackupCard() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t("settings.backup.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("settings.backup.confirmBody", { name: file?.name ?? "" })}
+              {t("settings.backup.confirmBody", { name: file?.name ?? "", size: fmtBytes(file?.size ?? 0) })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/Autumn-27/artex/observability"
+)
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -23,6 +27,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/version", s.version)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/system/metrics", s.systemMetrics)
+	s.registerObservabilityRoutes(mux) // pprof + 慢请求/token 成本（走既有 JWT）
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
 	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
@@ -62,6 +67,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/task-templates", s.pgCreateTaskTemplate)
 	mux.HandleFunc("PATCH /api/task-templates/{id}", s.pgUpdateTaskTemplate)
 	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
+	mux.HandleFunc("POST /api/task-templates/{id}/run", s.runTaskTemplate)                      // 17 模板一键复跑
+	mux.HandleFunc("GET /api/exploration/findings/{id}/retest-closure", s.findingRetestClosure) // 18 复测闭环
+	mux.HandleFunc("POST /api/exploration/findings/retests/plan", s.planFindingRetests)
+	mux.HandleFunc("POST /api/notify/broadcast", s.notifyBroadcast)       // 19 企微/钉钉/Telegram 通用广播
+	mux.HandleFunc("POST /api/assets/watch/observe", s.assetWatchObserve) // 20 资产变更监控
+	mux.HandleFunc("GET /api/assets/watch/history", s.assetWatchHistory)
 	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
 	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
@@ -340,6 +351,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
 	mux.HandleFunc("POST /api/skills/upload", s.fsUploadSkill)
 	mux.HandleFunc("DELETE /api/skills/{name}", s.fsDeleteSkill)
+	mux.HandleFunc("GET /api/skills/market/catalog", s.fsSkillMarketCatalog)
+	mux.HandleFunc("POST /api/skills/market/install", s.fsSkillMarketInstall)
 	mux.HandleFunc("GET /api/skills/missing", s.fsMissingSkills)   // 未命中(想调但不存在)的 skill 名
 	mux.HandleFunc("GET /api/skills/{name}/usage", s.fsSkillUsage) // 单个 skill 的最近调用
 	mux.HandleFunc("PUT /api/skills/{name}/meta", s.fsUpdateSkillMeta)
@@ -427,5 +440,6 @@ func (s *Server) Handler() http.Handler {
 	top.Handle("/", s.requireBasicAuth(root))
 	// request_id 最外层：鉴权/Basic Auth/沙箱拦截/mcp 的响应也带
 	// X-Request-Id，/api/* 的 mux 纯文本 404/405 在此换成错误信封。
-	return requestIDMiddleware(s.blockSandboxAdminAccess(top))
+	observability.SetupDefault() // slog 结构化日志（ARTEX_LOG_* 配置）
+	return requestIDMiddleware(observability.Middleware(s.blockSandboxAdminAccess(top)))
 }

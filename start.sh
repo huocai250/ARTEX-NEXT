@@ -5,6 +5,10 @@
 #   ./start.sh                       前台运行（Ctrl-C 停止）
 #   nohup ./start.sh >artex.log 2>&1 &   后台常驻
 #   ./start.sh -addr :9000           额外参数原样透传给 artex
+#   ARTEX_STARTUP_CHECK=1 ./start.sh 启动前先跑 scripts/startup-check.sh
+#                                    自检（配置/端口/数据库），有红项不启动；
+#                                    默认关，不改变原有启动行为。只在首次
+#                                    启动前查一次，守护重启时不重复查。
 #
 # 它只做一件事：把 artex 跑起来，进程退出后按退出码决定要不要再拉起。
 #
@@ -71,7 +75,25 @@ msg() {
 }
 
 BIN=./artex
-[ -x "$BIN" ] || { printf '%s\n' "$(msg "[artex] 找不到可执行文件 $BIN" "[artex] Executable not found: $BIN")" >&2; exit 1; }
+if [ ! -x "$BIN" ]; then
+	printf '%s\n' "$(msg "[artex] 找不到可执行文件 $BIN（先构建：bash scripts/termux-prebuild.sh，或 bash install.sh 选本地编译；自检：bash scripts/startup-check.sh）" "[artex] Executable not found: $BIN (build first: bash scripts/termux-prebuild.sh, or bash install.sh; check: bash scripts/startup-check.sh)")" >&2
+	exit 1
+fi
+
+# 可选启动前自检（默认关）：用户显式 ARTEX_STARTUP_CHECK=1 才跑，
+# 自检脚本不存在时只警告不拦启动，避免旧部署包缺脚本就起不来。
+case "${ARTEX_STARTUP_CHECK:-}" in
+	1|on|true|yes)
+		if [ -f scripts/startup-check.sh ] && command -v bash >/dev/null 2>&1; then
+			if ! bash scripts/startup-check.sh --bin "$BIN"; then
+				printf '%s\n' "$(msg "[artex] 启动前自检未通过，已取消启动（修好红项后重试，或去掉 ARTEX_STARTUP_CHECK 直接启动）" "[artex] Startup check failed; not starting (fix the red items, or unset ARTEX_STARTUP_CHECK)")" >&2
+				exit 1
+			fi
+		else
+			printf '%s\n' "$(msg "[artex] ARTEX_STARTUP_CHECK 已开但找不到 scripts/startup-check.sh，跳过自检" "[artex] ARTEX_STARTUP_CHECK is on but scripts/startup-check.sh is missing; skipping check")" >&2
+		fi
+		;;
+esac
 RESTART_CODE=75
 MAX_DELAY=60
 

@@ -219,7 +219,7 @@ func (s *Server) syncNextLLMFromProfiles() {
 	if afterJSON, _ := json.Marshal(cfg); string(afterJSON) == string(beforeJSON) {
 		return // 已同步，无变化
 	}
-	if err := s.nextLLMAdmin.ReplaceConfig(context.Background(), cfg); err != nil {
+	if err := s.nextLLMAdmin.ReplaceConfig(serverContext(s), cfg); err != nil {
 		log.Printf("[next] LLM 同步（模型接入→管理中心）失败: %v", err)
 		return
 	}
@@ -366,7 +366,7 @@ func (s *Server) stripDefaultSeedIfNoKey() {
 		}
 	}
 	cfg.Assignments = assignments
-	if err := s.nextLLMAdmin.ReplaceConfig(context.Background(), cfg); err != nil {
+	if err := s.nextLLMAdmin.ReplaceConfig(serverContext(s), cfg); err != nil {
 		log.Printf("[next] 清除默认 deepseek 条目失败: %v", err)
 		return
 	}

@@ -130,8 +130,8 @@ export const settingsMessages = {
   "settings.backup.restoreFailedPrefix": ["恢复失败：", "Restore failed: "],
   "settings.backup.confirmTitle": ["用备份替换当前全部数据？", "Replace all current data with this backup?"],
   "settings.backup.confirmBody": [
-    "当前实例的任务、资产、漏洞、配置、文件和流量都会被「{{name}}」中的内容替换，且无法撤销。上传校验通过后程序会重启并停止当前运行中的任务；备份中未结束的任务在恢复后会保持暂停，不会自动继续执行。建议先下载一份当前数据的备份。",
-    "Tasks, assets, findings, settings, files and traffic on this instance will be replaced by the contents of “{{name}}”. This cannot be undone. After the upload is verified, ARTEX-NEXT restarts and stops tasks currently running here; any unfinished tasks from the backup start paused rather than resuming automatically. Download a backup of the current data first.",
+    "当前实例的任务、资产、漏洞、配置、文件和流量都会被「{{name}}」（{{size}}）中的内容替换，且无法撤销。上传校验通过后程序会重启并停止当前运行中的任务；备份中未结束的任务在恢复后会保持暂停，不会自动继续执行。建议先下载一份当前数据的备份。",
+    "Tasks, assets, findings, settings, files and traffic on this instance will be replaced by the contents of “{{name}}” ({{size}}). This cannot be undone. After the upload is verified, ARTEX-NEXT restarts and stops tasks currently running here; any unfinished tasks from the backup start paused rather than resuming automatically. Download a backup of the current data first.",
   ],
   "settings.backup.cancel": ["取消", "Cancel"],
   "settings.backup.confirm": ["替换并重启", "Replace and restart"],
@@ -156,6 +156,22 @@ export const settingsMessages = {
     "下载备份前需先暂停或等待所有运行中、排队中的任务结束。恢复需要相同或更新版本的 ARTEX-NEXT；登录密码、Basic Auth 与 LLM 配置随数据库一起迁移，恢复后请使用原实例的密码登录；新机器上已有的同名 skill 保留本机版本。",
     "Pause or finish active and queued tasks before downloading a backup. Restoring requires the same or a newer ARTEX-NEXT version. The sign-in password, Basic Auth and LLM settings move with the database, so sign in with the original instance's password afterwards. Skills that already exist on the new machine keep the local copy.",
   ],
+  "settings.backup.refreshStatus": ["刷新状态", "Refresh status"],
+  "settings.backup.statusFailed": [
+    "备份状态读取失败（后端可能不支持备份接口）：{{message}}",
+    "Could not read backup status (the backend may not support the backup API): {{message}}",
+  ],
+  "settings.backup.dropHint": [
+    "把备份文件（.tar.zst）拖到这里，或点击选择文件",
+    "Drop a backup file (.tar.zst) here, or click to choose one",
+  ],
+  "settings.backup.invalidFile": [
+    "请选择有效的备份文件（.tar.zst / .zst，且不能为空文件）",
+    "Choose a valid backup file (.tar.zst / .zst, non-empty)",
+  ],
+  "settings.backup.selectedFile": ["已选择：{{name}}（{{size}}）", "Selected: {{name}} ({{size}})"],
+  "settings.backup.elapsed": ["已等待 {{seconds}} 秒", "Waiting for {{seconds}}s"],
+  "settings.backup.backupCreatedAt": ["备份创建时间：{{time}}", "Backup created at: {{time}}"],
   "settings.keywords.basicAuth": [
     "基础认证 登录 用户名 密码",
     "basic auth authentication sign-in login username password",

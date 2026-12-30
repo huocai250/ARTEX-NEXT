@@ -27,17 +27,51 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	} else {
 		setListTruncationHeaders(w, -1, truncated)
 	}
+	// 资产计数走一条 GROUP BY（CountsByTypeContext），不再按类型逐个把
+	// 最多 10 万行资产拉进内存只为 len()（6 次全量查询 -> 1 次聚合）。
 	counts := map[string]int{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) > 0 {
-			counts[ty] = len(ns)
+	if byType, err := s.m.Assets().CountsByTypeContext(r.Context()); err == nil {
+		for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
+			if byType[ty] > 0 {
+				counts[ty] = byType[ty]
+			}
 		}
 	}
-	md := report.Markdown(report.Input{
+	in := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,
-	})
+	}
+	// ?format=md（默认）| html | pdf。截断提示在三种格式里都要明示。
+	format := r.URL.Query().Get("format")
+	switch format {
+	case "html":
+		if truncated {
+			in.Goal += truncationNote(len(findings), total, totalErr)
+		}
+		html, err := report.ReportHTML(in)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(html))
+		return
+	case "pdf":
+		if truncated {
+			in.Goal += truncationNote(len(findings), total, totalErr)
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", `attachment; filename="artex-report.pdf"`)
+		w.WriteHeader(200)
+		_, _ = w.Write(report.ReportPDF(in))
+		return
+	case "", "md", "markdown":
+	default:
+		writeErr(w, 400, "format must be md, html or pdf")
+		return
+	}
+	md := report.Markdown(in)
 	if truncated {
 		if totalErr == nil {
 			md += fmt.Sprintf("\n> ⚠️ 本报告仅列出 %d / %d 条确认发现（已截断）。如需全量，请加大 ?limit= 参数重新导出。\n", len(findings), total)
@@ -64,4 +98,12 @@ func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
 // collection ran.
 func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotImplemented, "gc not implemented in the new asset store")
+}
+
+// truncationNote renders the "report truncated" warning shared by formats.
+func truncationNote(shown, total int, totalErr error) string {
+	if totalErr == nil {
+		return fmt.Sprintf("\n\n⚠️ 本报告仅列出 %d / %d 条确认发现（已截断）。如需全量，请加大 ?limit= 参数重新导出。", shown, total)
+	}
+	return fmt.Sprintf("\n\n⚠️ 本报告仅列出前 %d 条确认发现（已截断，总量未知）。如需全量，请加大 ?limit= 参数重新导出。", shown)
 }

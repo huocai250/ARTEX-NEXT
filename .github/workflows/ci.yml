@@ -1,6 +1,11 @@
 # ARTEX-NEXT CI（作者：火柴(huocai250)，AGPL-3.0）
-# push / PR 时跑后端 go vet + go test（依赖 postgres:16 service，经 ARTEX_PG_DSN 连接）、
-# 前端 tsc + npm test（i18n、会话状态与 SSE 解析等测试），如实汇报结果。
+# push / PR 时跑：
+#   - lint：golangci-lint（.golangci.yml，govet/staticcheck/ineffassign/unused/misspell）
+#   - backend：go vet + go test（postgres:16 service，经 ARTEX_PG_DSN 连接），
+#     产出覆盖率 profile 并上传为 artifact、汇总到 job summary
+#   - race：go test -race 全量（同 postgres service），数据竞争单独成 job
+#   - frontend：tsc + npm test（i18n、会话状态与 SSE 解析等测试）
+# Go 模块/构建缓存与 npm 缓存均开启（setup-go/setup-node cache）。
 name: CI
 
 on:
@@ -15,8 +20,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint (golangci-lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          args: --timeout=10m
+
   backend:
-    name: Backend (go vet + go test)
+    name: Backend (go vet + go test + coverage)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -41,10 +63,61 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: go.sum
       - name: go vet
         run: go vet ./...
-      - name: go test
-        run: go test -count=1 -timeout 25m ./...
+      - name: go test (with coverage)
+        run: go test -count=1 -timeout 25m -covermode=atomic -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        if: always()
+        run: |
+          if [ -f coverage.out ]; then
+            total=$(go tool cover -func=coverage.out | tail -n 1)
+            echo "### Go coverage" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`$total\`" >> "$GITHUB_STEP_SUMMARY"
+            go tool cover -func=coverage.out | tail -n 1
+          else
+            echo "no coverage.out produced" >&2
+          fi
+      - name: Upload coverage profile
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  race:
+    name: Race (go test -race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: artex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d artex_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ARTEX_PG_DSN: postgres://postgres:postgres@localhost:5432/artex_test?sslmode=disable
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: go test -race
+        run: go test -race -count=1 -timeout 35m ./...
 
   frontend:
     name: Frontend (tsc + npm test)

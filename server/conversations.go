@@ -257,7 +257,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 		go func(sessionID string) {
-			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(serverContext(s)), 15*time.Second)
 			defer cancel()
 			_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID})
 		}(s.convBusyKey(c.ID))
@@ -326,7 +326,7 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && len(deleted) > 0 {
 		deletedCopy := append([]int64(nil), deleted...)
 		go func() {
-			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(serverContext(s)), 30*time.Second)
 			defer cancel()
 			for _, id := range deletedCopy {
 				_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: s.convBusyKey(id)})
@@ -526,7 +526,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 				}
 			}
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(serverContext(s)), 20*time.Second)
 				defer cancel()
 				profileID := s.effectiveProfileForAgent(agentKey, pinnedProfile)
 				var prov llm.Provider
@@ -663,7 +663,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	if c.AgentKey == db.FindingRetestAgentKey {
 		// Read without the run cancellation so an immediate stop still seals pending.
-		r, err := s.m.pg.FindingRetestForConversation(context.Background(), c.ID)
+		r, err := s.m.pg.FindingRetestForConversation(context.WithoutCancel(serverContext(s)), c.ID)
 		if err != nil {
 			// The sealing defer below needs r.ID, which we do not have here. Seal by
 			// conversation instead, otherwise the row stays 'pending' forever.

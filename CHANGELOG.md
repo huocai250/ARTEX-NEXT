@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 优化清单 1-24（2026-12-30）
+- 稳定性：ci.yml 纳入跟踪；忽略错误分级日志（internal/obs）；context 传播与 WithoutCancel 清理；HTTP 超时补齐；长驻 goroutine recover；环境变量启动校验；CI 加 lint/race/覆盖率/缓存
+- 可观测：slog 结构化日志（脱敏、request/task id）；pprof、慢请求统计、token 成本汇总 API
+- 数据库：11 个新索引；6 处 N+1 批量化；资产计数 GROUP BY
+- 报告：HTML 模板 + 零依赖 PDF 导出（?format=md|html|pdf）
+- 前端：轮询统一调度（隐藏暂停）；mock 剔出生产包；任务看板；备份恢复增强；技能市场页；PWA
+- 新功能：任务模板一键复跑；发现复测闭环；企微/钉钉/Telegram 通用广播；资产变更监控；技能市场后端目录/一键安装
+- 工程：manager/traffic 大文件拆分；Termux 预构建与启动自检脚本；docs 拆部署/配置/故障排查/开发四册
+
 ## [1.2.0] - 2026-12-27
 
 ARTEX-NEXT v1.2.0：运行时稳定性与文档一致性收官——Worker 不崩、不误标、不僵死，三大 AI 下发与分析真跑通，提示词改明确判定版。

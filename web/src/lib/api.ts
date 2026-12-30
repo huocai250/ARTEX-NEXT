@@ -5,7 +5,6 @@
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
-import { mockTaskFileURL } from "@/lib/mock/task-files";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -190,6 +189,17 @@ export interface BackupStatus {
   } | null;
 }
 
+export interface SkillMarketItem {
+  name: string;
+  description?: string;
+  version?: string;
+  author?: string;
+  license?: string;
+  tags?: string[];
+  /** false = listed for reference only, install button hidden. */
+  installable?: boolean;
+}
+
 export type McpServerScope = "read" | "task:create" | "task:control";
 
 export interface McpServerSettings {
@@ -250,6 +260,8 @@ export class ApiError extends Error {
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  // Non-mock builds alias this import to lib/mock/stub (see next.config.mjs),
+  // so the demo dataset never enters a production bundle.
   if (MOCK) {
     const { mockHandle } = await import("@/lib/mock/handler");
     return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
@@ -307,28 +319,6 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 //
 // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
 // Token is appended as ?token= because SSE can't carry cookies cross-origin.
-// mockReport returns a canned Markdown report for the demo.
-function mockReport(_task?: string): string {
-  return `# ARTEX 渗透测试报告 — Acme Corp
-
-## 概览
-- 范围：acme.com（含 www / admin / api / shop / vpn 子域）
-- 已确认发现：6 项（高危 3 · 中危 3 · 低危 2）
-- 引擎模式：exploring
-
-## 关键发现
-1. **[高] 后台默认口令** admin.acme.com admin/admin123 → 可完全接管后台。
-2. **[高] SQL 注入** www.acme.com/search?q= → 可读取 acme_prod 库。
-3. **[高] IDOR** api.acme.com/v1/orders?id= → 可越权读取他人订单（含手机号/地址）。
-4. **[中] 反射型 XSS**、**暴露 .git 源码**、**登录无速率限制**。
-
-## 建议
-- 后台强制改密 + 启用 MFA、封禁默认口令。
-- search 接口参数化查询、输出编码。
-- API 增加对象级授权校验（IDOR）、更换强 JWT 密钥。
-
-> （demo）本报告由 mock 数据生成，仅用于界面演示。`;
-}
 
 export function sseUrl(path: string): string {
   const base =
@@ -821,7 +811,9 @@ export const api = {
       if (!response.ok) throw new Error(response.status === 404 ? "taskFiles.unavailable" : "taskFiles.failed");
     }
     const a = document.createElement("a");
-    a.href = MOCK ? mockTaskFileURL(path, action) : `/api/tasks/${id}/files/${action}?path=${encodeURIComponent(path)}`;
+    a.href = MOCK
+      ? (await import("@/lib/mock/handler")).mockTaskFileURL(path, action)
+      : `/api/tasks/${id}/files/${action}?path=${encodeURIComponent(path)}`;
     a.download = archive ? `${path.split("/").pop() || `task-${id}`}.zip` : path.split("/").pop() || "download";
     document.body.appendChild(a);
     a.click();
@@ -829,7 +821,9 @@ export const api = {
     if (MOCK && a.href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
   },
   taskFilePreview: (id: string, path: string) =>
-    MOCK ? mockTaskFileURL(path, "preview") : `/api/tasks/${id}/files/preview?path=${encodeURIComponent(path)}`,
+    MOCK
+      ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+      : `/api/tasks/${id}/files/preview?path=${encodeURIComponent(path)}`,
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
@@ -1481,7 +1475,7 @@ export const api = {
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
   report: async (task?: string) => {
-    if (MOCK) return mockReport(task);
+    if (MOCK) return (await import("@/lib/mock/handler")).mockReport(task);
     const token = getToken();
     const r = await apiFetch(`/api/report${tq(task)}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1825,6 +1819,18 @@ export const api = {
     get<{ calls: SkillCall[] }>(`/skills/${name}/usage?limit=${limit}`).then((r) => arr(r.calls)),
   missingSkills: (limit = 20) =>
     get<{ missing: MissingSkill[] }>(`/skills/missing?limit=${limit}`).then((r) => arr(r.missing)),
+
+  // ---- skill market (item 23) ----
+  // The backend does not expose a market catalog yet; the market page treats
+  // any failure here as "catalog unavailable" and degrades to installed +
+  // missing skills plus manual .zip install. When the backend lands, the
+  // expected contract is:
+  //   GET  /skills/market/catalog -> { items: SkillMarketItem[] }
+  //   POST /skills/market/install { name } -> { name, files }
+  skillMarketCatalog: () =>
+    get<{ items: SkillMarketItem[] }>("/skills/market/catalog").then((r) => arr(r.items)),
+  installMarketSkill: (name: string) =>
+    post<{ name: string; files?: number }>("/skills/market/install", { name }),
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>

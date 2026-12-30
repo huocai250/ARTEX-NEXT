@@ -572,17 +572,29 @@ WHERE type='root_domain' AND domain=$2 AND id IN (SELECT id FROM target) LIMIT 1
 	}
 
 	// Company nodes for every referenced company id — always gray context.
-	for id := range companyIDs {
-		key := companyKey(id)
-		if _, ok := byKey[key]; ok {
-			continue
+	// 一条 ANY 批量取名称，代替逐公司 QueryRow（N+1）；查不到的 id 跳过，
+	// 与逐条查的 continue 语义一致。
+	{
+		ids := make([]int64, 0, len(companyIDs))
+		for id := range companyIDs {
+			if _, ok := byKey[companyKey(id)]; !ok {
+				ids = append(ids, id)
+			}
 		}
-		var name string
-		if err := s.db.QueryRow(`SELECT name FROM companies WHERE id=$1`, id).Scan(&name); err != nil {
-			continue
+		if len(ids) > 0 {
+			if rows, err := s.db.Query(`SELECT id, name FROM companies WHERE id = ANY($1::bigint[])`, ids); err == nil {
+				for rows.Next() {
+					var id int64
+					var name string
+					if err := rows.Scan(&id, &name); err != nil {
+						continue
+					}
+					add(CoverageGraphNode{Key: companyKey(id), Kind: "company", CompanyID: id,
+						Label: name, AssetID: 0})
+				}
+				rows.Close()
+			}
 		}
-		add(CoverageGraphNode{Key: key, Kind: "company", CompanyID: id,
-			Label: name, AssetID: 0})
 	}
 
 	// Derived containment edges (only when the parent node exists).

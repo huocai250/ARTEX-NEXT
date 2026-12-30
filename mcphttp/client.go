@@ -17,12 +17,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -126,10 +128,18 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{} // the SSE stream is intentionally long-lived.
-	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	// No Client.Timeout: the SSE stream is intentionally long-lived.
+	// Connection establishment is still bounded (dial/TLS/response header).
+	sseTransport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
 	}
+	if insecure {
+		sseTransport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	hc := &http.Client{Transport: sseTransport}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
@@ -171,7 +181,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		streamErr:    make(chan error, 1),
 		protocol:     legacySSEProtocolVersion,
 	}
-	go c.readLegacySSE(reader)
+	obs.Go("mcp-sse-read", func() { c.readLegacySSE(reader) })
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err

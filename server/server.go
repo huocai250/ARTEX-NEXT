@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/next"
@@ -264,12 +265,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
-		go s.evidenceStore().RunGC(s.ctx)
+		obs.Go("evidence-gc", func() { s.evidenceStore().RunGC(s.ctx) })
 		s.seedPythonInterpreter() // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
 		// Calendar scheduler starts after persisted tasks are restored.
 		// 漏洞 IM 推送投递引擎。与 Scheduler 并列但独立：推送的实时性要求(3s)
 		// 与触发器的业务节奏不同，且两者失败互不牵连——推送卡住不该影响 agent 触发。
-		go newNotifier(s).Run(s.ctx)
+		obs.Go("notifier", func() { newNotifier(s).Run(s.ctx) })
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
 	// precedence: persisted DB config > env.
@@ -293,12 +294,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if m.pg != nil {
 		// Fill the tool cache for any enabled MCP (notably browser MCP) AFTER
 		// initSandbox so stdio discovery runs inside the sandbox container.
-		go s.discoverEmptyMCPsOnStartup()
+		obs.Go("mcp-discover-startup", s.discoverEmptyMCPsOnStartup)
 	}
 	s.ensureProxySupervisor()
 	s.proxyPoolWG.Add(1)
-	go func() { defer s.proxyPoolWG.Done(); s.runProxyPoolSupervisor(s.ctx) }()
-	go s.reconcileConcurrency()
+	obs.Go("proxy-pool-supervisor", func() { defer s.proxyPoolWG.Done(); s.runProxyPoolSupervisor(s.ctx) })
+	obs.Go("reconcile-concurrency", s.reconcileConcurrency)
 	s.startTaskArchiveWorker()
 	if m.pg != nil {
 		agent.CredentialRecorded = func() {
@@ -308,7 +309,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 		}
 		s.seedCredentialProcessor()
-		go s.runCredentialProcessor()
+		obs.Go("credential-processor", s.runCredentialProcessor)
 	}
 	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	return s
@@ -338,14 +339,15 @@ func (s *Server) Close() {
 			s.proxyRoutes.embeddedGW = nil
 			s.proxyRoutes.mu.Unlock()
 			if gw != nil {
-				_ = gw.Close()
+				obs.Warn("close embedded gateway", gw.Close())
 			}
 		}
 		if s.nextSys != nil && s.nextSys.egress != nil {
-			_ = s.nextSys.egress.Close()
+			obs.Warn("close next egress", s.nextSys.egress.Close())
 		}
 		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
-			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			// s.ctx 已随关机取消：WithoutCancel 保留其值、去掉取消，再加界。
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(serverContext(s)), 15*time.Second)
 			mgr.Shutdown(sctx)
 			cancel()
 		}
@@ -374,7 +376,7 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
-	go newScheduler(s).Run(s.ctx)
+	obs.Go("scheduler", func() { newScheduler(s).Run(s.ctx) })
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent

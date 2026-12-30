@@ -1,5 +1,6 @@
 import { annualReportMessages } from "./annual-report-messages";
 import { chatUIMessages } from "./chat-ui-messages";
+import { consoleMessages } from "./console-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
 import { inlineEditorMessages } from "./inline-editor-messages";
@@ -29,6 +30,7 @@ export const messages = {
   ...overviewMessages,
   ...settingsMessages,
   ...settingsRuntimeMessages,
+  ...consoleMessages,
   "common.cancel": ["取消", "Cancel"],
   "common.retry": ["重试", "Retry"],
   "common.close": ["关闭", "Close"],
@@ -57,6 +59,7 @@ export const messages = {
   "nav.dashboard": ["仪表盘", "Dashboard"],
   "nav.chat": ["对话", "Chat"],
   "nav.tasks": ["任务", "Tasks"],
+  "nav.task-board": ["任务看板", "Task board"],
   "nav.schedules": ["计划任务", "Schedules"],
   "nav.findings": ["发现", "Findings"],
   "nav.traffic": ["流量", "Traffic"],
@@ -70,6 +73,7 @@ export const messages = {
   "nav.agents": ["Agent", "Agents"],
   "nav.mcp": ["MCP", "MCP"],
   "nav.skills": ["Skill", "Skills"],
+  "nav.skill-market": ["技能市场", "Skill market"],
   "nav.tools": ["工具配置", "Tool config"],
   "nav.notify": ["通知推送", "Notifications"],
   "nav.intercept": ["拦截规则", "Interception rules"],

@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/internal/dockerproxy"
+	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
@@ -79,7 +80,7 @@ func run() int {
 	dsnFromEnvFile := false
 	if os.Getenv("ARTEX_PG_DSN") == "" {
 		if dsn := dsnFromDotEnv(); dsn != "" {
-			_ = os.Setenv("ARTEX_PG_DSN", dsn)
+			obs.Warn("set ARTEX_PG_DSN from .env", os.Setenv("ARTEX_PG_DSN", dsn))
 			dsnFromEnvFile = true
 		}
 	}
@@ -99,6 +100,13 @@ func run() int {
 				log.Printf("[config] 警告: ARTEX_PORT=%q 不是有效端口（1-65535），已忽略并使用默认 :8787", port)
 			}
 		}
+	}
+
+	// 启动时一次性校验所有已设置的带类型环境变量（端口/布尔/整数/URL/枚举），
+	// 把拼错的值聚合打进启动日志；仅警告、不改值、不拦截启动，各读取方
+	// 原有的默认值回退照常生效，密钥值不回显（见 config.ValidateEnv）。
+	for _, issue := range config.ValidateEnv() {
+		log.Printf("[config] 警告: 环境变量 %s", issue)
 	}
 
 	// hand the build version to the server package so GET /api/health can report it
@@ -194,9 +202,12 @@ func run() int {
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	defer srv.Close()
 	httpSrv := &http.Server{
-		Addr:              *addr,
-		Handler:           srv.Handler(),
+		Addr:    *addr,
+		Handler: srv.Handler(),
+		// 只设 header/idle 超时：Read/WriteTimeout 会掐断 SSE 长连接与
+		// 长任务流式响应，故不用。
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	ln, err := net.Listen("tcp", *addr)
@@ -206,12 +217,12 @@ func run() int {
 		pauseOnExit()
 		return 1
 	}
-	go func() {
+	obs.Go("http-serve", func() {
 		log.Printf("ARTEX %s backend listening on %s (data=%s, workers=%d)", version, *addr, *dataDir, mgr.Workers())
 		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}
-	}()
+	})
 	if !*noOpen {
 		openBrowser(browserURL(*addr))
 	}
@@ -230,7 +241,7 @@ func run() int {
 	log.Println("shutting down...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
+	obs.Warn("http server shutdown", httpSrv.Shutdown(shutdownCtx))
 	return code
 }
 
@@ -239,13 +250,13 @@ func run() int {
 // attached to the child, losing the diagnostic cause in every running Agent.
 func shutdownContext(signalCtx context.Context) (context.Context, context.CancelCauseFunc) {
 	ctx, shutdown := context.WithCancelCause(context.Background())
-	go func() {
+	obs.Go("shutdown-context", func() {
 		select {
 		case <-signalCtx.Done():
 			shutdown(agent.AbortShutdown)
 		case <-ctx.Done():
 		}
-	}()
+	})
 	return ctx, shutdown
 }
 
@@ -286,14 +297,14 @@ func loadDotEnv() {
 			}
 			v = strings.Trim(strings.TrimSpace(v), `"'`)
 			if os.Getenv(k) == "" {
-				_ = os.Setenv(k, v)
+				obs.Warn("set env from .env "+k, os.Setenv(k, v))
 				applied++
 			} else {
 				skipped++ // 已有环境变量优先，.env 该行未生效
 			}
 		}
 		scanErr := sc.Err()
-		_ = f.Close()
+		obs.Debug("close .env file", f.Close())
 		if scanErr != nil {
 			log.Printf("[config] 警告: 读取 %s 中断（%v），已生效 %d 个变量，其余行未加载", abs, scanErr, applied)
 			continue

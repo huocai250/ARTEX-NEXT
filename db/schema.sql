@@ -1754,3 +1754,28 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- =====================================================================
+-- 优化 11：补齐高频查询缺失索引（2026-12-30）
+-- 只加索引不改表结构；全部 IF NOT EXISTS，存量库启动时自动补建。
+-- =====================================================================
+-- findings.node_id 是外键且血缘/删除路径按 node_id 反查，此前无索引（全表扫）。
+CREATE INDEX IF NOT EXISTS idx_findings_node ON findings(node_id) WHERE node_id IS NOT NULL;
+-- 发现列表按 severity 过滤 + created_at 排序、按 vulnclass 过滤/去重列表。
+CREATE INDEX IF NOT EXISTS idx_findings_severity_time ON findings(severity, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_findings_vulnclass_time ON findings(vulnclass, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_findings_report_conv ON findings(report_conversation_id)
+    WHERE report_conversation_id IS NOT NULL;
+-- llm_usage：按 profile 聚合/日图表、按 worker（judge 用量）、按 model 的
+-- 成本汇总窗口查询；此前只有 task/model(task 前缀)/exp/ts 索引。
+CREATE INDEX IF NOT EXISTS idx_llm_usage_profile_ts ON llm_usage(profile_name, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_worker_ts  ON llm_usage(worker, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_model_ts   ON llm_usage(model, ts DESC);
+-- 节点按 (exploration, kind, state) 计数与意图状态扫描（CountByKindState、
+-- running/blocked 统计）；frontier 部分索引只覆盖 open intent。
+CREATE INDEX IF NOT EXISTS idx_expnodes_kind_state
+    ON exploration_nodes(exploration_id, kind, state, priority DESC);
+-- 会话列表按 updated_at DESC 排序（置顶部分索引之外的主排序键）。
+CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC, id DESC);
+-- mcp 审计按 token 过滤 + id DESC 分页（ListMCPAudit），此前无索引。
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_token_id ON mcp_audit_log(token_id, id DESC);

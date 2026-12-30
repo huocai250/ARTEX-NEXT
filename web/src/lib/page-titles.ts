@@ -1,5 +1,5 @@
 /**
- * Per-route document titles for every page under src/app (40 routes).
+ * Per-route document titles for every page under src/app (42 routes).
  *
  * Pages are almost all client components, so they cannot export Next
  * `metadata`; instead `PageTitle` (mounted in the root layout) resolves the
@@ -30,6 +30,7 @@ export const PAGE_TITLES: Record<string, PageTitleLabel> = {
   "/function/sync": { zh: "资产同步", en: "Asset sync" },
   "/function/tasks": { zh: "任务", en: "Tasks" },
   "/function/tasks/detail": { zh: "任务详情", en: "Task detail" },
+  "/function/tasks/board": { zh: "任务看板", en: "Task board" },
   "/function/traffic": { zh: "流量", en: "Traffic" },
   "/function/workspace": { zh: "工作空间", en: "Workspace" },
   "/next/advisor": { zh: "自动参谋", en: "Auto advisor" },
@@ -53,6 +54,7 @@ export const PAGE_TITLES: Record<string, PageTitleLabel> = {
   "/system/sandbox": { zh: "沙箱容器", en: "Sandbox containers" },
   "/system/settings": { zh: "系统配置", en: "System settings" },
   "/system/skills": { zh: "Skill", en: "Skills" },
+  "/system/skills/market": { zh: "技能市场", en: "Skill market" },
   "/system/tools": { zh: "工具配置", en: "Tool configuration" },
 };
 

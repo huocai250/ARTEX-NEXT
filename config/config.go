@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -152,7 +153,11 @@ func SkillDirE() (string, error) {
 	} else {
 		d = filepath.Join(BaseDir(), "skills")
 	}
-	_ = os.MkdirAll(d, 0o755)
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		// 不静默：skill 目录建不出来后续装载会全空，启动日志须可见。
+		// 仍返回目录本身（与旧行为一致），不因只读部署直接启动失败。
+		log.Printf("[warn] create skill dir %s: %v", d, err)
+	}
 	return d, nil
 }
 

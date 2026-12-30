@@ -217,8 +217,11 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		s.expID, kind, string(raw), priority, state, origin).Scan(&id); err != nil {
 		return 0, err
 	}
-	for _, a := range anchors {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+	if len(anchors) > 0 {
+		// 一条 unnest 批量写锚点，代替逐资产 N 次往返（重复 id 由
+		// ON CONFLICT DO NOTHING 吸收，与逐条写语义一致）。
+		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id)
+SELECT $1, a FROM unnest($2::bigint[]) AS u(a) ON CONFLICT DO NOTHING`, id, anchors); err != nil {
 			return 0, err
 		}
 	}

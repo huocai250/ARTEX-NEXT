@@ -64,7 +64,7 @@ func newDockerClient(dockerHost, token string) (*dockerClient, error) {
 	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
+			d := net.Dialer{Timeout: 10 * time.Second}
 			if dc.scheme == "unix" {
 				return d.DialContext(ctx, "unix", dc.address)
 			}
@@ -80,7 +80,7 @@ func newDockerClient(dockerHost, token string) (*dockerClient, error) {
 }
 
 func (c *dockerClient) dialRaw(ctx context.Context) (net.Conn, error) {
-	var d net.Dialer
+	d := net.Dialer{Timeout: 10 * time.Second}
 	if c.scheme == "unix" {
 		return d.DialContext(ctx, "unix", c.address)
 	}
