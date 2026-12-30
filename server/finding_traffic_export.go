@@ -26,15 +26,6 @@ type exportedScreenshot struct {
 
 var screenshotMarkdownLink = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\s]+)\)`)
 
-func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
-	zw := zip.NewWriter(out)
-	if err := writeFindingsZipEntries(zw, findings, stage, now, workspaceDir); err != nil {
-		zw.Close()
-		return err
-	}
-	return zw.Close()
-}
-
 // findingsZipStreamer writes findings into a zip one at a time, carrying
 // the cross-finding state (filename de-duplication, evidence-path
 // de-duplication) that a per-finding call would otherwise lose. Streaming
@@ -56,16 +47,6 @@ func newFindingsZipStreamer(zw *zip.Writer, stage string, now time.Time, workspa
 		stage: stage, now: now, workspaceDir: workspaceDir,
 		used: map[string]int{}, evidencePaths: map[string]bool{},
 	}
-}
-
-func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
-	streamer := newFindingsZipStreamer(zw, stage, now, workspaceDir)
-	for _, f := range findings {
-		if err := streamer.Write(f); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // Write adds one finding (report md + screenshots + traffic evidence) to
@@ -156,20 +137,6 @@ func (s *findingsZipStreamer) Write(f *db.DBFinding) error {
 		}
 	}
 	return nil
-}
-
-func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	writeErr := writeFindingsEvidenceZip(f, findings, stage, now, workspaceDir)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
-		return err
-	}
-	return validateFindingsZip(path)
 }
 
 // validateFindingsZip re-reads every compressed entry to validate the

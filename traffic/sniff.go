@@ -106,7 +106,6 @@ func parseTLSClientHelloSNI(buf []byte) (sni string, isTLS bool) {
 	if buf[5] != 0x01 {
 		return "", false
 	}
-	isTLS = true
 
 	recLen := int(binary.BigEndian.Uint16(buf[3:5]))
 	end := 5 + recLen

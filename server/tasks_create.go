@@ -330,12 +330,6 @@ func schemeForPort(p int) string {
 	return "http"
 }
 
-// llmHost returns the host of the configured LLM endpoint (to keep it out of scope).
-func (s *Server) llmHost() string {
-	host, _ := s.llmHostPort()
-	return host
-}
-
 // llmHostPort returns host and explicit port of the LLM endpoint.
 // 网关排除按 host:port 精确匹配：本地 LLM（如 127.0.0.1:18098）
 // 不能连带吞掉同主机不同端口的本地靶场目标（如 127.0.0.1:18099）。
@@ -426,7 +420,7 @@ func seedIntentSummary(goal, description string) string {
 // names a concrete target instead of a pronoun.
 func seedTargetHint(goal string) string {
 	for _, f := range strings.Fields(goal) {
-		c := strings.Trim(f, "，。,.();;:：()[]<>\u0022'")
+		c := strings.Trim(f, "，。,.;:：()[]<>\u0022'")
 		c = strings.TrimPrefix(c, "https://")
 		c = strings.TrimPrefix(c, "http://")
 		if i := strings.IndexAny(c, "/?#"); i > 0 {

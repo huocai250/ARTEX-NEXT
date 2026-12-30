@@ -33,7 +33,6 @@ const (
 type pdfLine struct {
 	text string
 	size float64
-	bold bool    // rendered larger/darker via size only; CJK standard font has one weight
 	gap  float64 // extra space before the line, pt
 }
 

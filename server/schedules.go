@@ -399,16 +399,3 @@ func (s *Server) startScheduleTasks(item *db.TaskSchedule, forceManualPause bool
 	}
 	return started, errors
 }
-
-// scheduleRequestFromTask is used by the task creation handler without making
-// the public task API depend on database internals.
-func scheduleRequestFromTask(raw json.RawMessage) (*scheduleRequest, error) {
-	if len(strings.TrimSpace(string(raw))) == 0 || string(raw) == "null" {
-		return nil, nil
-	}
-	var req scheduleRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, err
-	}
-	return &req, nil
-}

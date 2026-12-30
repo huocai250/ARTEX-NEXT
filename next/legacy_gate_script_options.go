@@ -247,7 +247,6 @@ func scanInterpreterArgs(words []string, hi int, head, curDir string,
 					if j == len(a)-1 {
 						consumedNext = true
 					}
-					j = len(a)
 					break
 				}
 				if strings.ContainsRune(shortVals, rune(c)) {
@@ -261,7 +260,6 @@ func scanInterpreterArgs(words []string, hi int, head, curDir string,
 					if c == 'r' || c == 'f' || c == 'l' || c == 'L' {
 						scan(v, curDir)
 					}
-					j = len(a)
 					break
 				}
 			}

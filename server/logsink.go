@@ -181,12 +181,6 @@ func (s *logSinkT) droppedCount() uint64 { return s.dropped.count() }
 // dbDroppedCount returns async log-persistence drops (queue full).
 func (s *logSinkT) dbDroppedCount() uint64 { return s.dbDropped.count() }
 
-// recent returns ring lines with Seq > since (capped to limit), and the latest seq.
-func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {
-	lines, cursor, _, _ = s.recentWithMeta(since, limit)
-	return lines, cursor
-}
-
 // recentWithMeta is recent plus truncation metadata: total counts every
 // ring line with Seq > since before the limit cap drops the oldest, so
 // callers can surface truncated instead of silently losing lines (the

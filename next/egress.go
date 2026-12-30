@@ -281,7 +281,7 @@ var hopHeaders = []string{
 func stripHopHeaders(h http.Header) {
 	for _, v := range h.Values("Connection") {
 		for _, tok := range strings.Split(v, ",") {
-			h.Del(http.CanonicalHeaderKey(strings.TrimSpace(tok)))
+			h.Del(strings.TrimSpace(tok))
 		}
 	}
 	for _, k := range hopHeaders {

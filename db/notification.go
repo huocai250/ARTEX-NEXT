@@ -495,7 +495,6 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	if scanErr != nil {
 		return "", false, false, false, scanErr
 	}
-	found = true
 	if from == status {
 		// 状态没有真的变化就不登记事件：重复提交同一个值、幂等重放都不该
 		// 产生推送噪音。

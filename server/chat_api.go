@@ -157,8 +157,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && s.resolvedTaskStatus(t) != "running" {
 				mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: t.ID})
 			}
-			if err != nil && ctx.Err() == nil {
-			}
+			_ = err
 		}()
 		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
 		return

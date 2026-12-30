@@ -988,7 +988,6 @@ func (p *geminiProvider) Stream(ctx context.Context, req llm.CompletionRequest) 
 							Text: marshalGeminiArgs(part.FunctionCall.Args),
 						}, nil) {
 							consumerStopped = true
-							break
 						}
 					default:
 						if part.ThoughtSignature != "" {

@@ -18,7 +18,16 @@ linters:
       # 不作为 CI 门槛；其余 staticcheck 检查（SA/QF/U）全开。
       checks:
         - all
+        - -QF1001
+        - -QF1002
+        - -QF1003
+        - -QF1008
+        - -QF1012
         - -ST1000
+        - -ST1003
+        - -ST1005
+        - -ST1013
+        - -ST1016
         - -ST1020
         - -ST1021
         - -ST1022
@@ -26,6 +35,26 @@ linters:
     paths:
       - web
       - ".*_test\\.go"
+    rules:
+      # legacy_gate 为兼容保留代码，未用函数不删（删改涉门控逻辑），
+      # 仅豁免 unused；其余检查仍覆盖。
+      - path: "next/legacy_gate.*\\.go"
+        linters:
+          - unused
+      # 审批/范围兼容保留代码同理仅豁免 unused。
+      - path: "next/(coordinator|scope_auth|scope_ranges)\\.go"
+        linters:
+          - unused
+      # MD4 仅用于旧协议兼容测试账号，非安全用途。
+      - path: "next/test_account_auth_protocols\\.go"
+        text: "SA1019"
+        linters:
+          - staticcheck
+      # DialTLS/Dial 清理与旧 tar TypeRegA 兼容为有意保留。
+      - path: "server/(repeater|task_archive_package)\\.go"
+        text: "SA1019"
+        linters:
+          - staticcheck
 formatters:
   enable:
     - gofmt

@@ -121,7 +121,7 @@ func (p *dynamicForwardProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	defer tr.CloseIdleConnections()
 	rr := r.Clone(r.Context())
-	if rr.URL.IsAbs() == false {
+	if !rr.URL.IsAbs() {
 		rr.URL.Scheme = "http"
 		rr.URL.Host = r.Host
 	}

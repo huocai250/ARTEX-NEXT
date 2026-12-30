@@ -409,9 +409,7 @@ func (s *Server) sideModelForTask(t *db.Task) (sidequestion.Model, bool) {
 	}
 	if profileID > 0 {
 		cfg, ok := s.loadProfileConfig(profileID)
-		if !ok {
-			profileID = 0
-		} else {
+		if ok {
 			if p, err := s.m.pg.ProfileByID(profileID); err == nil && p != nil && p.Name != "" {
 				name = p.Name
 			}

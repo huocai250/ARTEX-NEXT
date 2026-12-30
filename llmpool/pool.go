@@ -206,11 +206,6 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 	return out
 }
 
-// statusOf returns the HTTP status carried by err, or 0 if it isn't one.
-// 提取与下面的故障转移/硬失败判定表已抽到 llmcore（三栈共用同一
-// 错误分类层），此处保留既有函数名与判定语义。
-func statusOf(err error) int { return llmcore.StatusCode(err) }
-
 // shouldFailover reports whether err justifies trying the next profile.
 // 判定表见 llmcore.ShouldFailover：上下文取消与 400 永不故障转移，
 // 无状态码的传输失败与 401/402/403/404/408/429/5xx 转移。

@@ -383,12 +383,9 @@ func main() {
 }
 
 func parseBlockedCIDRList(raw, sandboxSubnet string) []string {
-	var parts []string
-	for _, p := range strings.FieldsFunc(raw, func(r rune) bool {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
-	}) {
-		parts = append(parts, p)
-	}
+	})
 	return normalizeBlockedCIDRs(parts, sandboxSubnet)
 }
 

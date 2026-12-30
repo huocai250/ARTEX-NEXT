@@ -554,12 +554,6 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/next", handler)
 }
 
-// envOff 统一布尔方言（config.ParseBoolValue）。
-func envOff(v string) bool {
-	b, ok := config.ParseBoolValue(v)
-	return ok && !b
-}
-
 // warnIneffectiveNextEnv 填了但不生效的兼容变量启动警告（41）：
 // 只提示、不改变行为，避免运营以为改了配置就改了执行。
 func warnIneffectiveNextEnv() {

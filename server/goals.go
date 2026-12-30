@@ -101,13 +101,6 @@ func (s *Server) admitTask(t *Task, mode string) (queued bool, err error) {
 	return s.admitTaskWhen(t, mode, false)
 }
 
-// admitPausedTask is the task-control resume path. The paused precondition is
-// checked under the same scheduler lock as admission so a concurrent pause,
-// dequeue or FIFO promotion cannot leave database and Engine state divergent.
-func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
-	return s.admitTaskWhen(t, "resume", true)
-}
-
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (bool, error) {
 	return s.admitTaskWhenScheduled(t, mode, requirePaused, false)
 }
@@ -122,13 +115,6 @@ func (s *Server) admitTaskWhenScheduled(t *Task, mode string, requirePaused, sch
 // and never creates schedule_manual_until (used by proxy recovery).
 func (s *Server) admitTaskWhenScheduledWithReason(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool) (queued bool, err error) {
 	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, 0, false)
-}
-
-// admitTaskWhenScheduledWithGeneration checks the supplied reconnect round.
-// Generation zero is valid; callers that do not have a round use the explicit
-// unchecked form through admitTaskWhenScheduledWithReason.
-func (s *Server) admitTaskWhenScheduledWithGeneration(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64) (queued bool, err error) {
-	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, requiredGeneration, true)
 }
 
 func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration bool) (queued bool, err error) {

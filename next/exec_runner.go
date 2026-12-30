@@ -71,12 +71,7 @@ func (b *cappedBuffer) String() string {
 	return s
 }
 
-// runCommand 执行参数数组命令（默认捕获上限）。
-func runCommand(ctx context.Context, argv []string) (string, int, error) {
-	return runCommandLimit(ctx, argv, 0)
-}
-
-// runCommandLimit 同 runCommand，limit>0 为捕获上限字节，
+// runCommandLimit 执行参数数组命令，limit>0 为捕获上限字节，
 // <=0 读 env（ExecMaxOutputFromEnv）。进程组清理见
 // exec_unix/other。
 func runCommandLimit(ctx context.Context, argv []string, limit int) (string, int, error) {
