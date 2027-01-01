@@ -1,6 +1,10 @@
 package server
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -34,6 +38,99 @@ func TestAutoStatusesEmptyNonNil(t *testing.T) {
 	s.nextSys = &nextSystem{}
 	if got := s.autoStatuses(); got == nil || len(got) != 0 {
 		t.Fatalf("无记录时应返回空数组，实际 %#v", got)
+	}
+}
+
+func TestAutoPipelineCancelLifecycleAndOwnership(t *testing.T) {
+	s := &Server{nextSys: &nextSystem{}}
+	ctx, run, ok := s.beginAutoPipeline(context.Background(), 42)
+	if !ok || run == nil {
+		t.Fatal("first pipeline run should be admitted")
+	}
+	defer run.cancel()
+	s.updateAutoPipelineMeta(42, "next-42", "授权测试", []string{"https://example.test"})
+	if ctx.Err() != nil || s.autoStatuses()[0].Status != "running" {
+		t.Fatalf("begin must publish running state: err=%v status=%+v", ctx.Err(), s.autoStatuses())
+	}
+	s.updateAutoPipelineMeta(42, "", "", nil)
+	if st := s.autoStatuses()[0]; st.Title != "授权测试" || len(st.Targets) != 1 || st.Targets[0] != "https://example.test" {
+		t.Fatalf("empty metadata must not erase known title/targets: %+v", st)
+	}
+
+	ctx2, run2, ok := s.beginAutoPipeline(context.Background(), 42)
+	if ok || run2 != nil || ctx2.Err() != context.Canceled {
+		t.Fatalf("duplicate run must be rejected and its unused context cancelled: ok=%v run=%v err=%v", ok, run2, ctx2.Err())
+	}
+	st, ok := s.cancelAutoPipeline(42)
+	if !ok || st.Status != "cancelling" || ctx.Err() != context.Canceled {
+		t.Fatalf("cancel must mark cancelling and cancel only execution context: ok=%v status=%+v ctx=%v", ok, st, ctx.Err())
+	}
+	if again, ok := s.cancelAutoPipeline(42); !ok || again.Status != "cancelling" {
+		t.Fatalf("repeated cancel must be idempotent: ok=%v status=%+v", ok, again)
+	}
+	// A stale owner cannot overwrite or clear a newer run.
+	s.finishAutoPipeline(42, run, autoPipelineStatus{Status: "cancelled", StopReason: "cancelled", FinishedAt: "finished"})
+	if got := s.autoStatuses()[0]; got.Status != "cancelled" || got.StopReason != "cancelled" || got.Title != "授权测试" || len(got.Targets) != 1 {
+		t.Fatalf("terminal status lost metadata or wrong state: %+v", got)
+	}
+	s.finishAutoPipeline(42, run, autoPipelineStatus{Status: "done"})
+	if got := s.autoStatuses()[0]; got.Status != "cancelled" {
+		t.Fatalf("old run overwrote terminal status: %+v", got)
+	}
+	if _, ok := s.cancelAutoPipeline(42); ok {
+		t.Fatal("finished run must not be cancellable")
+	}
+
+	ctx3, run3, ok := s.beginAutoPipeline(context.Background(), 42)
+	if !ok || ctx3.Err() != nil {
+		t.Fatal("a new run should be admitted after the previous one finished")
+	}
+	defer run3.cancel()
+	if got := s.autoStatuses()[0]; got.Status != "running" || got.FinishedAt != "" || got.StopNote != "" {
+		t.Fatalf("restart must reset terminal fields: %+v", got)
+	}
+	s.finishAutoPipeline(42, run, autoPipelineStatus{Status: "failed"})
+	if got := s.autoStatuses()[0]; got.Status != "running" {
+		t.Fatalf("previous run's finish must not affect replacement: %+v", got)
+	}
+	s.finishAutoPipeline(42, run3, autoPipelineStatus{Status: "done"})
+	if got := s.autoStatuses()[0]; got.Status != "done" {
+		t.Fatalf("current run should finish normally: %+v", got)
+	}
+}
+
+func TestCancelAutoPipelineHTTP(t *testing.T) {
+	s := &Server{nextSys: &nextSystem{}}
+	call := func(id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/next/legacy/tasks/"+id+"/pipeline/cancel", nil)
+		req.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		s.handleCancelAutoPipeline(w, req)
+		return w
+	}
+	if w := call("77"); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown pipeline should be 404, got %d: %s", w.Code, w.Body.String())
+	}
+	if w := call("bad"); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id should be 400, got %d", w.Code)
+	}
+	ctx, run, ok := s.beginAutoPipeline(context.Background(), 77)
+	if !ok {
+		t.Fatal("begin failed")
+	}
+	defer run.cancel()
+	if w := call("77"); w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"status":"cancelling"`) || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("running pipeline cancel should be 202 cancelling, got %d: %s", w.Code, w.Body.String())
+	}
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("HTTP cancel did not cancel execution context: %v", ctx.Err())
+	}
+	if w := call("77"); w.Code != http.StatusAccepted {
+		t.Fatalf("repeated cancel should remain idempotent 202, got %d", w.Code)
+	}
+	s.finishAutoPipeline(77, run, autoPipelineStatus{Status: "cancelled"})
+	if w := call("77"); w.Code != http.StatusConflict {
+		t.Fatalf("finished pipeline cancel should be 409, got %d", w.Code)
 	}
 }
 

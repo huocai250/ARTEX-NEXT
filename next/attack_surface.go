@@ -105,8 +105,7 @@ type AttackSurface struct {
 	probeSet        atomic.Bool // probeOn 是否已被 UI/接线显式设置
 }
 
-// SetProbeEnabled 探测运行时开关（六项开关之一（默认开），UI 可切换；
-// 开启后仍经 DiscoverAssets 范围/限速门控）。
+// SetProbeEnabled 运行时探测开关；未显式设置时沿用 ProbeEnabled 构造字段。
 func (a *AttackSurface) SetProbeEnabled(on bool) {
 	a.probeOn.Store(on)
 	a.probeSet.Store(true)
@@ -120,11 +119,11 @@ func (a *AttackSurface) IsProbeEnabled() bool {
 	return a.ProbeEnabled
 }
 
-// SetEnabled 三大 AI 开关：关闭后 Analyze 直接拒绝（API/Coordinator 同门控）。
+// SetEnabled 运行时开关：false 关闭攻击面分析，true 重新开启。
 func (a *AttackSurface) SetEnabled(on bool) { a.disabled.Store(!on) }
 
-// IsEnabled 读开关状态。
-func (a *AttackSurface) IsEnabled() bool { return !a.disabled.Load() }
+// IsEnabled 攻击面分析默认开启；显式关闭后不再运行。
+func (a *AttackSurface) IsEnabled() bool { return a != nil && !a.disabled.Load() }
 
 // Result 是一轮分析结果。
 type Result struct {
@@ -138,11 +137,11 @@ type Result struct {
 
 // Analyze 执行完整链：范围校验→去重→探测(可选)→上下文→LLM→证据校验→排序→回写。
 func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset) (*Result, error) {
-	if !a.IsEnabled() {
-		return nil, ErrSystemDisabled
-	}
 	if task == nil {
 		return nil, fmt.Errorf("next: task 为空")
+	}
+	if !a.IsEnabled() {
+		return nil, ErrSystemDisabled
 	}
 	// 1. 去重（kind+target），避免重复分析。
 	seen := map[string]bool{}
@@ -155,15 +154,7 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 		seen[k] = true
 		uniq = append(uniq, as)
 	}
-	maxA := a.MaxAssets
-	if maxA <= 0 {
-		maxA = 200
-	}
-	truncatedAssets := 0
-	if len(uniq) > maxA {
-		truncatedAssets = len(uniq) - maxA // 第八轮截断回告，不静默丢弃
-		uniq = uniq[:maxA]
-	}
+	// 资产数不再截断；MaxAssets/Truncated 仅保留 JSON 兼容字段。
 	// 4. 可选探测：经 DiscoverAssets 门控（开关/范围/限速/并发），
 	// 默认关；失败不中断，记入 attrs。
 	if a.Probe != nil && a.IsProbeEnabled() {
@@ -198,7 +189,7 @@ func (a *AttackSurface) Analyze(ctx context.Context, task *Task, assets []Asset)
 		}
 	}
 	// 5. LLM 分析；失败降级规则分析。
-	res := &Result{AssetUsed: len(uniq), Truncated: truncatedAssets}
+	res := &Result{AssetUsed: len(uniq)}
 	entries, err := a.llmAnalyze(ctx, task, uniq)
 	if err != nil {
 		res.Degraded = true
@@ -279,7 +270,7 @@ func (a *AttackSurface) llmAnalyze(ctx context.Context, task *Task, assets []Ass
 		Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(ctxJSON),
 	}, "你是攻击面分析师，逐资产产出条目指导 Worker。只分析给定资产，输出 JSON 数组，元素字段: asset_id,category,title,severity,confidence(confirmed|suspected|insufficient|false-positive),evidence_ref,rationale,priority。evidence_ref 必须等于输入资产的 id 或 evidence，禁止编造资产与漏洞。每个资产至少一条，不许省略、不许「待深入分析」占位；rationale 写清判定依据（具体端口/服务/响应）、下一步测试面、成功信号、失败换什么方向；禁止保守话术（先复核证据再决定/建议进一步确认/不做漏洞判定），证据够就判定，证据不够标 insufficient 写清缺什么（端口/指纹/HTTP 响应）并给补证据方向；priority 按可利用性和暴露程度排，远程管理面、数据库端口、未认证入口优先。只输出 JSON 数组本体，不要前言或代码围栏。")
 	resp, err := a.LLM.Complete(ctx, Request{
-		Capability: "json", Model: a.Model, MaxTokens: 8192,
+		Capability: "json", Model: a.Model,
 		Purpose: string(AgentAttackSurface),
 		TaskID:  task.ID,
 		Messages: []Message{

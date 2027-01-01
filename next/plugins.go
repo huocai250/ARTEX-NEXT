@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // ProviderPluginManifest Provider 插件清单。
@@ -206,10 +205,6 @@ func LoadToolPluginsFromDir(dir string, tools *ToolSystem) ([]string, error) {
 		if m.Name == "" || m.Path == "" || len(m.Argv) == 0 { // category 缺省归 custom（第七轮放宽）
 			return names, fmt.Errorf("next: 工具插件 %s name/path/argv 必填", e.Name())
 		}
-		timeout := time.Duration(m.TimeoutSec) * time.Second
-		if timeout <= 0 {
-			timeout = 2 * time.Minute
-		}
 		format := m.OutputFormat
 		if format == "" {
 			format = "text"
@@ -218,7 +213,7 @@ func LoadToolPluginsFromDir(dir string, tools *ToolSystem) ([]string, error) {
 			Name: m.Name, Category: m.Category, Description: m.Description,
 			Version: m.Version, Path: m.Path, Argv: m.Argv, Params: m.Params,
 			Platforms: m.Platforms, Arch: m.Arch, ExecMode: "command",
-			Timeout: timeout, Risk: parseRiskLevel(m.Risk), OutputFormat: format,
+			Timeout: 0, Risk: parseRiskLevel(m.Risk), OutputFormat: format,
 			Permissions:   "直接执行（插件声明，风险仅标注）",
 			ErrorHandling: "失败返回结构化错误与原始输出",
 		}

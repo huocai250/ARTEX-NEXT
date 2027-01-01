@@ -103,11 +103,10 @@ func resolveSecretRefRaw(ctx context.Context, ref string, keyring SecretStore) (
 
 // --- Gateway 真接线运行时（8.2：GatewayEntry 生产消费） ---
 
-// GatewayRuntime 一个网关的运行时状态：配额/并发/健康/审计计数。
+// GatewayRuntime 一个网关的运行时状态：请求/健康/审计计数。
 type GatewayRuntime struct {
 	Entry      GatewayEntry
 	mu         sync.Mutex
-	sem        chan struct{}
 	Requests   int64
 	Errors     int64
 	LastError  string
@@ -116,16 +115,9 @@ type GatewayRuntime struct {
 	HealthNote string
 }
 
-func (g *GatewayRuntime) acquire(ctx context.Context) (func(), error) {
-	if g.sem == nil {
-		return func() {}, nil
-	}
-	select {
-	case g.sem <- struct{}{}:
-		return func() { <-g.sem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+// acquire 保留兼容签名；网关不限制并发。
+func (g *GatewayRuntime) acquire(context.Context) (func(), error) {
+	return func() {}, nil
 }
 
 func (g *GatewayRuntime) record(err error) {
@@ -201,9 +193,7 @@ type gatewayClient struct {
 }
 
 func (c gatewayClient) Complete(ctx context.Context, req Request) (Response, error) {
-	if !c.gw.Entry.Enabled {
-		return Response{}, fmt.Errorf("next: 网关 %s 已停用", c.gw.Entry.Name)
-	}
+	// enabled 仅作兼容展示；网关配置不再阻断调用。
 	release, err := c.gw.acquire(ctx)
 	if err != nil {
 		return Response{}, err
@@ -245,9 +235,6 @@ type RouteFilter struct {
 func FilterCandidates(models []ModelInfo, f RouteFilter, latency map[string]time.Duration) []ModelInfo {
 	var out []ModelInfo
 	for _, m := range models {
-		if !m.Enabled {
-			continue
-		}
 		if !modelHasAllCapabilities(m, f.Capability, f.Capabilities) {
 			continue
 		}
@@ -332,34 +319,25 @@ func (d safeDialer) DialContext(ctx context.Context, network, addr string) (net.
 	return SafeDialContext(d.scope, d.timeout)(ctx, network, addr)
 }
 
-// SafeDialer 返回普通拨号器（保留签名，不再按 Scope 拒绝）。
+// SafeDialer 返回普通拨号器（保留签名，不再按 Scope 或超时限制）。
 // resolver 参数保留兼容，解析统一经 lookupIPs。
 func SafeDialer(scope Scope, resolver *net.Resolver) safeDialer {
-	return safeDialer{scope: scope, timeout: 5 * time.Second}
+	return safeDialer{scope: scope}
 }
 
 // SafeHTTPClient 返回 HTTP 客户端：跨主机重定向剥密钥头，拨号经
 // SafeDialContext（不再按 Scope 拒绝重定向目标），禁环境代理绕过。
-// maxRedirects<=0 默认 3。
-func SafeHTTPClient(scope Scope, timeout time.Duration, maxRedirects int) *http.Client {
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	if maxRedirects <= 0 {
-		maxRedirects = 3
-	}
+// timeout/maxRedirects 仅为签名兼容保留，不设总超时或重定向次数上限；
+// 调用方 ctx 取消仍可终止请求。
+func SafeHTTPClient(scope Scope, _ time.Duration, _ int) *http.Client {
 	tr := &http.Transport{
 		Proxy:           nil,
-		DialContext:     SafeDialContext(scope, 5*time.Second),
+		DialContext:     SafeDialContext(scope, 0),
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return &http.Client{
-		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return http.ErrUseLastResponse
-			}
 			stripSensitiveOnCrossHostRedirect(req, via)
 			return nil
 		},

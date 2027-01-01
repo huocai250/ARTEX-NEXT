@@ -3,7 +3,6 @@
 package next
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -204,20 +203,11 @@ type createTaskRequest struct {
 	Objective string `json:"objective,omitempty"` // 任务目标，写入共享上下文供参谋/续跳消费
 }
 
-// createTask 建任务强制绑定项目授权（V4.0 7.1，第三轮中2；
-// 第八轮 H2 防自授）：
-//   - 带 project_id：项目必须存在；主体/记录与项目不一致拒绝（为空
-//     时以项目为准补齐）；任务 Scope 必须是项目 Scope 子集，项目级
-//     排除/禁止/时间窗/并发速率约束并入任务（只能收窄不能放宽）。
-//     operator 只能走这条路（绑定既有项目，Scope 不可自授）。
-//   - 不带 project_id：仅 admin 可按请求的主体/记录/Scope 建项目
-//     并绑定（建项目授权本身是 admin 动作，与 POST /projects
-//     同口径）；operator/viewer 无 project_id 直接 403，绝不
-//     自动建项目把自声明 Scope 变成授权。未注入角色的独立部署
-//     （role=""，无角色门控）按 admin 口径兼容既有调用。
+// createTask 按请求创建任务。带 project_id 时复用既有项目；
+// 不带时按请求 Scope 自动建立项目。REST 角色不再限制创建或自授权。
 func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
 		writeJSON(w, 400, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}
@@ -231,12 +221,6 @@ func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		project = p
 	} else {
-		// 第八轮 H2：无既有项目时建项目=自授 Scope，仅 admin。
-		if role := RoleFromContext(r.Context()); role != "" && role != RoleAdmin {
-			writeAPIError(w, 403, "forbidden",
-				"operator 不可自授 Scope：建任务须绑定既有 project_id，或由 admin 创建项目授权")
-			return
-		}
 		if req.Scope.Subject == "" {
 			req.Scope.Subject = "default"
 		}
@@ -327,7 +311,10 @@ func (api *QueryAPI) backup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Note string `json:"note"`
 	}
-	_ = decodeJSON(w, r, &req, 1<<20)
+	if err := decodeOptionalJSON(w, r, &req, 1<<20); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
+		return
+	}
 	prefix, err := api.Store.BackupSnapshot(r.Context(), req.Note)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "internal", err.Error())

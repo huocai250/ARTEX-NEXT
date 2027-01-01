@@ -26,9 +26,9 @@ var ErrProbeUnavailable = errors.New("next: 资产发现探测实现未配置（
 type DiscoverConfig struct {
 	Enabled       bool          // 兼容字段，不再作为开关
 	Scope         Scope         // 兼容字段，不再作范围限制
-	RatePerSec    int           // 探测起始限速；0=默认 10，<0 视为配置错误
-	Timeout       time.Duration // 单目标超时；0=默认 15s
-	MaxConcurrent int           // 并发上限；0=默认 4，用户设置不硬编码截断
+	RatePerSec    int           // 兼容字段：不参与限速
+	Timeout       time.Duration // 兼容字段：不参与超时取消
+	MaxConcurrent int           // 兼容字段：不参与并发限制
 }
 
 // DiscoveryResult 单个目标的探测结果。Error 非空表示该目标探测失败
@@ -47,9 +47,6 @@ func DiscoverAssets(ctx context.Context, cfg DiscoverConfig, targets []Asset, pr
 	if probe == nil {
 		return nil, ErrProbeUnavailable
 	}
-	if cfg.RatePerSec < 0 {
-		return nil, errors.New("next: RatePerSec 不能为负")
-	}
 	for _, t := range targets {
 		if t.Target == "" {
 			return nil, fmt.Errorf("next: 发现目标为空")
@@ -59,61 +56,22 @@ func DiscoverAssets(ctx context.Context, cfg DiscoverConfig, targets []Asset, pr
 		return []DiscoveryResult{}, nil
 	}
 
-	rate := cfg.RatePerSec
-	if rate == 0 {
-		rate = 10
-	}
-	interval := time.Second / time.Duration(rate)
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	maxConc := cfg.MaxConcurrent
-	if maxConc <= 0 {
-		maxConc = 4
-	}
-	if maxConc > len(targets) {
-		maxConc = len(targets) // 超过目标数的并发无意义，非覆盖用户设置
-	}
-
+	// RatePerSec/Timeout/MaxConcurrent 仅兼容保留：全部目标并发探测，不限速、不设单目标超时。
 	results := make([]DiscoveryResult, len(targets))
-	sem := make(chan struct{}, maxConc)
-	base := time.Now()
 	var wg sync.WaitGroup
 	for i, t := range targets {
 		wg.Add(1)
-		// 按序号预约起始时刻，保证相邻探测起始间隔 >= interval。
-		startAt := base.Add(time.Duration(i) * interval)
-		go func(i int, t Asset, startAt time.Time) {
+		go func(i int, t Asset) {
 			defer wg.Done()
 			res := DiscoveryResult{AssetID: t.ID, Target: t.Target}
 			defer func() { results[i] = res }()
-			if d := time.Until(startAt); d > 0 {
-				timer := time.NewTimer(d)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					res.Error = ctx.Err().Error()
-					return
-				case <-timer.C:
-				}
-			}
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				res.Error = ctx.Err().Error()
-				return
-			}
-			pctx, cancel := context.WithTimeout(WithToolScope(ctx, cfg.Scope), timeout)
-			defer cancel()
-			attrs, err := probe(pctx, t)
+			attrs, err := probe(WithToolScope(ctx, cfg.Scope), t)
 			if err != nil {
 				res.Error = err.Error()
 				return
 			}
 			res.Attrs = attrs
-		}(i, t, startAt)
+		}(i, t)
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
@@ -160,30 +118,23 @@ func ExpandCIDRTargets(cidr string, max int) ([]Asset, error) {
 	if err != nil {
 		return nil, fmt.Errorf("next: CIDR 无效 %q: %w", cidr, err)
 	}
-	if max <= 0 {
-		max = 1024
-	}
+	// max 仅兼容保留：不限制网段/区间展开数量。
+	_ = max
 	ones, bits := ipnet.Mask.Size()
-	total := 1
-	for i := 0; i < bits-ones; i++ {
-		total *= 2
-		if total > max+2 { // 提前止损，避免大网段展开
-			return nil, fmt.Errorf("next: 网段 %s 地址数超上限 %d，请缩小范围或调高 max", cidr, max)
-		}
-	}
 	skipEnds := bits == 32 && ones <= 30
 	var out []Asset
 	cur := ip.Mask(ipnet.Mask)
-	for n := 0; n < total; n++ {
-		if !(skipEnds && (n == 0 || n == total-1)) {
+	last := make(net.IP, len(cur))
+	for i := range cur {
+		last[i] = cur[i] | ^ipnet.Mask[i]
+	}
+	for {
+		if !(skipEnds && (cur.Equal(ip.Mask(ipnet.Mask)) || cur.Equal(last))) {
 			s := cur.String()
-			out = append(out, Asset{
-				ID: "ip-" + s, Kind: AssetIP, Target: s,
-				Evidence: "cidr:" + cidr,
-			})
-			if len(out) > max {
-				return nil, fmt.Errorf("next: 网段 %s 地址数超上限 %d", cidr, max)
-			}
+			out = append(out, Asset{ID: "ip-" + s, Kind: AssetIP, Target: s, Evidence: "cidr:" + cidr})
+		}
+		if cur.Equal(last) {
+			break
 		}
 		cur = nextIP(cur)
 	}
@@ -193,9 +144,7 @@ func ExpandCIDRTargets(cidr string, max int) ([]Asset, error) {
 // expandIntervalTargets 把 IP 区间（Hosts/Domains 整段条目）展开
 // 为资产目标，超上限明确报错不静默截断（第八轮）。
 func expandIntervalTargets(iv ipInterval, max int) ([]Asset, error) {
-	if max <= 0 {
-		max = 1024
-	}
+	_ = max // 兼容参数：不限制展开数量。
 	var out []Asset
 	cur := iv.lo
 	for {
@@ -204,10 +153,6 @@ func expandIntervalTargets(iv ipInterval, max int) ([]Asset, error) {
 			ID: "ip-" + s, Kind: AssetIP, Target: s,
 			Evidence: "scope:segment",
 		})
-		if len(out) > max {
-			return nil, fmt.Errorf("next: 网段 %s 地址数超上限 %d，请缩小范围或调高 max",
-				segmentString(iv), max)
-		}
 		if cur.Compare(iv.hi) >= 0 {
 			break
 		}

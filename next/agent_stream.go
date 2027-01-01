@@ -120,13 +120,10 @@ func (g *GatewayRouter) StreamComplete(ctx context.Context, rr RouteRequest, req
 	return Response{}, fmt.Errorf("next: 全部候选模型流式失败: %w", lastErr)
 }
 
-// StreamComplete 网关流式透传：停用阻断、并发配额、健康记录与
-// 非流式一致；内层无流式能力时降级整段一个 chunk。
+// StreamComplete 网关流式透传：记录健康与用量，不按 enabled 标记阻断，
+// 不设并发配额；内层无流式能力时降级整段一个 chunk。
 func (c gatewayClient) StreamComplete(ctx context.Context, req Request,
 	onChunk func(StreamChunk) error) error {
-	if !c.gw.Entry.Enabled {
-		return fmt.Errorf("next: 网关 %s 已停用", c.gw.Entry.Name)
-	}
 	release, err := c.gw.acquire(ctx)
 	if err != nil {
 		return err
@@ -157,29 +154,29 @@ type ToolCallExecutor func(ctx context.Context, call ToolCall) (string, error)
 
 // RunToolLoop 工具调用循环：下发 req.Tools，模型返回 ToolCalls 时
 // 逐个经 executor 执行，结果以 RoleTool 消息回填后继续，直到模型
-// 给出纯文本或达到 maxRounds（<=0 默认 4）。工具执行错误不中断
-// 循环，错误文本回填模型使其调整（门控拒绝同理，模型可见原因）。
+// 给出纯文本、被取消或客户端返回错误。maxRounds 仅兼容旧调用，不再限制
+// 工具轮次；工具执行错误以文本回填模型，使其自行调整后续调用。
 func RunToolLoop(ctx context.Context, client Client, req Request,
-	maxRounds int, exec ToolCallExecutor) (Response, error) {
+	_ int, exec ToolCallExecutor) (Response, error) {
 	if client == nil {
 		return Response{}, errors.New("next: RunToolLoop client 必填")
 	}
 	if exec == nil || len(req.Tools) == 0 {
 		return client.Complete(ctx, req)
 	}
-	if maxRounds <= 0 {
-		maxRounds = 4
-	}
 	cur := req
 	cur.Messages = append([]Message{}, req.Messages...)
 	var total Usage
-	for round := 0; ; round++ {
+	for {
+		if err := ctx.Err(); err != nil {
+			return Response{Usage: total}, err
+		}
 		resp, err := client.Complete(ctx, cur)
 		if err != nil {
 			return resp, err
 		}
 		total.Add(resp.Usage)
-		if len(resp.ToolCalls) == 0 || round >= maxRounds {
+		if len(resp.ToolCalls) == 0 {
 			resp.Usage = total
 			return resp, nil
 		}

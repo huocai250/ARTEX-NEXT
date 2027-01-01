@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 )
 
 type RepairAPI struct {
@@ -350,13 +349,20 @@ func (api *RepairAPI) followupRounds(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 503, "unavailable", "Coordinator 未接线")
 		return
 	}
-	timeout := time.Duration(req.TimeoutSec) * time.Second
-	res, err := RunFollowupRounds(r.Context(), api.Coord, req.TaskID, req.Objective, req.MaxRounds, timeout)
+	// max_rounds / timeout_sec remain accepted for request compatibility,
+	// but the loop runs until completion or request cancellation.
+	res, err := RunFollowupRounds(r.Context(), api.Coord, req.TaskID, req.Objective, req.MaxRounds, 0)
 	if err != nil && res == nil {
 		writeAPIError(w, 500, "internal", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"stages": res.Stages, "stop_note": res.StopNote, "shared": res.Shared, "error": errText(err)})
+	writeJSON(w, 200, map[string]any{
+		"stages": res.Stages, "stop_note": res.StopNote, "shared": res.Shared,
+		"mode": res.Mode, "rounds": res.Rounds, "round_trace": res.RoundTrace,
+		"stop_reason": res.StopReason, "achieved": res.Achieved,
+		"verified_evidence": res.VerifiedEvidence, "remote_recovery": res.RemoteRecovery,
+		"error": errText(err),
+	})
 }
 
 // llmStream 流式 SSE 生产调用：经 AgentClient 选模型后流式下发。

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 )
 
 // LLMConfigStore 配置持久化接口（PG 实现见 pgstore.go）。
@@ -189,12 +188,7 @@ func (api *LLMAdminAPI) testConnection(w http.ResponseWriter, r *http.Request) {
 	if modelID == "" {
 		modelID = stack.Config.DefaultModel
 	}
-	timeout := 30 * time.Second // quick 单请求
-	if mode == "detailed" {
-		timeout = 90 * time.Second // 逐项串行多请求
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
+	ctx := r.Context()
 	// 逐项测试直连指定 Provider（不经故障转移掩盖故障，8.10）。
 	var prov ProviderEntry
 	var model ModelEntry

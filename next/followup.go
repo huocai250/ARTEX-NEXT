@@ -48,6 +48,15 @@ type FollowupInput struct {
 	// SeenFingerprints 历史已生成续跳指纹（中断恢复/跨轮去重由落库层回填）。
 	SeenFingerprints []string `json:"seen_fingerprints,omitempty"`
 	History          []string `json:"history,omitempty"`
+	// RemoteSessions is always refreshed from the server-owned registry before
+	// an LLM call. Caller-supplied values are discarded.
+	RemoteSessions []PlannerRemoteSession `json:"remote_sessions,omitempty"`
+	// MianshaAgents is always refreshed from the server-owned hub before an
+	// LLM call. Caller-supplied values are discarded. The inventory is
+	// deployment-wide and credential-free.
+	MianshaAgents []PlannerMianshaAgent `json:"miansha_agents,omitempty"`
+	// Tools 是当前可执行工具及参数 Schema 的目录，续跳只可调用其中真实存在的工具。
+	Tools []ToolCatalogEntry `json:"tools,omitempty"`
 }
 
 // FollowupTask 是生成的后续任务（HIGH+ 待审批，LOW/MEDIUM 自动执行）。
@@ -83,6 +92,8 @@ type Followup struct {
 	MaxPerRun   int            // 单轮生成上限，默认 6
 	Prompts     *PromptManager // continuation.md 模板优先
 	Logger      *Logger
+	Remotes     *RemoteManager // 可空；配置后向续跳注入该任务当前真实会话清单（无凭据）
+	Miansha     *MianshaHub    // 可空；配置后向续跳注入无凭据的出站 Windows 端点清单
 	mu          sync.Mutex
 	seen        map[string]map[string]bool // 按 taskID 分桶去重（防跨任务污染）
 	MaxTotal    int                        // 单任务续跳总量上限，默认 50
@@ -130,13 +141,12 @@ func normalizeTarget(target string) string {
 	return strings.TrimSuffix(t, ".")
 }
 
-// IsEnabled 线程安全读开关：零值默认开启（第六轮），显式
-// SetEnabled(false) 才关闭。Enabled 字段直接赋 true 兼容旧代码。
+// IsEnabled 自动续跳默认开启；显式关闭后不再运行。
 func (f *Followup) IsEnabled() bool {
-	return !f.disabled.Load()
+	return f != nil && !f.disabled.Load()
 }
 
-// SetEnabled 动态开关续跳（配置/环境变量/API）。
+// SetEnabled 运行时开关：false 关闭续跳，true 重新开启。
 func (f *Followup) SetEnabled(on bool) {
 	f.disabled.Store(!on)
 	f.mu.Lock()
@@ -146,18 +156,13 @@ func (f *Followup) SetEnabled(on bool) {
 
 // Run 完整链：开关→深度→LLM/降级→建议校验→去重防循环→任务→落库。
 func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*FollowupResult, error) {
-	if !f.IsEnabled() {
-		return nil, ErrFollowupDisabled
-	}
 	if task == nil {
 		return nil, fmt.Errorf("next: task 为空")
 	}
-	deadline := f.Deadline
-	if deadline <= 0 {
-		deadline = 5 * time.Minute
+	if !f.IsEnabled() {
+		return nil, ErrFollowupDisabled
 	}
-	ctx, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
+	// Deadline/QuotaLimit 仅保留兼容字段；续跳不设内部截止时间或配额。
 	valid := map[string]bool{}
 	for _, r := range in.Results {
 		valid[r.TaskID] = true
@@ -169,10 +174,6 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 	}
 	for _, a := range in.Advice {
 		valid[a.ID] = true
-	}
-	maxDepth := f.MaxDepth
-	if maxDepth <= 0 {
-		maxDepth = 3
 	}
 	// 服务端深度跟踪：有效深度取 max(输入, 已记录)，输入 depth=0 不能
 	// 重置链深度绕过上限；落库链深度同样参与（中断恢复后不回退）。
@@ -195,10 +196,7 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 		}
 	}
 	res := &FollowupResult{Depth: in.Depth}
-	if in.Depth >= maxDepth {
-		res.StopReason = fmt.Sprintf("达到深度上限 %d，停止续跳", maxDepth)
-		return res, nil
-	}
+	// 不设最大深度；MaxDepth 仅为兼容字段。
 	cands, err := f.llmFollowup(ctx, task, in)
 	if err != nil {
 		res.Degraded = true
@@ -225,16 +223,8 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 	for fp := range f.seen[task.ID] {
 		seen[fp] = true
 	}
-	totalSoFar := len(f.seen[task.ID])
 	f.mu.Unlock()
-	maxTotal := f.MaxTotal
-	if maxTotal <= 0 {
-		maxTotal = 50
-	}
-	if totalSoFar >= maxTotal {
-		res.StopReason = fmt.Sprintf("达到续跳总量上限 %d，停止", maxTotal)
-		return res, nil
-	}
+	// 不设单任务续跳总量上限；MaxTotal 仅为兼容字段。
 	for _, c := range cands {
 		if reason := validateFollowup(c, task, valid, toolRisk, f.Tools != nil); reason != "" {
 			res.Rejected = append(res.Rejected, fmt.Sprintf("续跳 %q %s，已拒绝", c.Plan.Action, reason))
@@ -246,26 +236,17 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 			continue
 		}
 		seen[c.Fingerprint] = true
-		// 工具风险以注册表为准（仅标注）；全部计划由闭环直接
-		// 执行。HIGH/CRITICAL 的 WAITING_APPROVAL 状态与
-		// RequiresApproval 为兼容字段，不代表真的送审等待。
-		risk := parseRiskLevel(c.Plan.RiskLevel)
+		// 工具风险以注册表为准（仅标注）；审批已全局移除，全部计划直接进入 PLANNED。
 		if c.Plan.Tool != "" {
 			if tr, ok := toolRisk[c.Plan.Tool]; ok {
-				risk = tr
 				c.Plan.RiskLevel = tr.String()
 				if tr == RiskCritical && !strings.Contains(c.Plan.AuthorizationRequirement, "CRITICAL") {
-					c.Plan.AuthorizationRequirement = strings.TrimSpace(c.Plan.AuthorizationRequirement + " CRITICAL 风险标注，直接执行不送审")
+					c.Plan.AuthorizationRequirement = strings.TrimSpace(c.Plan.AuthorizationRequirement + " CRITICAL 风险标注")
 				}
 			}
 		}
-		if risk >= RiskHigh {
-			c.Plan.Status = PlanWaitingApproval
-			c.RequiresApproval = true
-		} else {
-			c.Plan.Status = PlanPlanned
-			c.RequiresApproval = false
-		}
+		c.Plan.Status = PlanPlanned
+		c.RequiresApproval = false
 		if c.Confidence == "" {
 			c.Confidence = ConfInsufficient
 		}
@@ -282,15 +263,8 @@ func (f *Followup) Run(ctx context.Context, task *Task, in FollowupInput) (*Foll
 		c.Plan.Evidence = c.EvidenceRefs
 		res.Tasks = append(res.Tasks, c)
 	}
-	maxPer := f.MaxPerRun
-	if maxPer <= 0 {
-		maxPer = 6
-	}
 	sort.SliceStable(res.Tasks, func(i, j int) bool { return res.Tasks[i].Plan.Priority < res.Tasks[j].Plan.Priority })
-	if len(res.Tasks) > maxPer {
-		res.Truncated = len(res.Tasks) - maxPer // 第八轮截断回告
-		res.Tasks = res.Tasks[:maxPer]
-	}
+	// 单轮任务数不再截断；MaxPerRun/Truncated 仅保留兼容字段。
 	for i := range res.Tasks {
 		res.Tasks[i].Plan.Priority = i + 1
 		if res.Tasks[i].Plan.TaskID == "" {
@@ -340,11 +314,21 @@ func (f *Followup) llmFollowup(ctx context.Context, task *Task, in FollowupInput
 	if f.LLM == nil {
 		return nil, errors.New("next: LLM 未配置")
 	}
+	in.RemoteSessions = nil
+	if f.Remotes != nil {
+		in.RemoteSessions = f.Remotes.PlannerSessions(task.ID)
+	}
+	in.MianshaAgents = nil
+	if f.Miansha != nil {
+		in.MianshaAgents = f.Miansha.PlannerAgents(0)
+	}
+	in.Tools = toolCatalogForPlanner(f.Tools)
 	ctxJSON, _ := json.Marshal(in)
 	resp, err := f.LLM.Complete(ctx, Request{
-		Capability: "json", Model: f.Model, MaxTokens: 8192, Purpose: string(AgentFollowup), TaskID: task.ID,
+		Capability: "json", Model: f.Model, Purpose: string(AgentFollowup), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是自动续跳。根据结果生成按优先级排序的后续任务，输出 JSON 对象 tasks：每条 reason 写清目标资产、测试面、判定标准（成功信号）、失败下一步，锚定输入证据，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复历史方向。只输出 JSON 本体，不要前言或代码围栏。")},
+			{Role: RoleSystem, Content: renderPrompt(f.Prompts, "continuation", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是自动续跳。根据结果生成按优先级排序的后续任务，输出 JSON 对象 tasks：每条 reason 写清目标资产、测试面、判定标准（成功信号）、失败下一步，锚定输入证据，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复已完成方向。输入 tools 是真实工具及参数 Schema 目录：plan.tool 必须用其中精确工具名，parameters 只按该工具 Schema 构造，不能臆造参数或能力；优先规划能产出验证证据的完整调用序列，WebShell 生成时可省略 access_token，由服务端生成短期随机凭证；产物语言默认 auto，把真实观察到的 X-Powered-By、Server、Cookie 名或框架线索填入 runtime_hints（不要填 Cookie 值、凭据或响应正文），由服务端选择 PHP/JSP/ASPX；证据冲突时显式指定 language，未知线索的 PHP 回退不算适配确认；后续 webshell_deploy 使用返回的 artifact_id，绝不在计划中回写 access_token；部署后先看真实控制回执，不能把已生成源码当成已控制目标。单次即时验证可用 webshell_session；需要多条命令、目录/文件传输或断线恢复时改用 remote_session：register 只需 artifact_id 与部署目标 target，成功后从真实返回的 session.id 取 session_id，再调用 exec/list_files/read_file/write_file；文件写入 data_base64 用标准 Base64，list/read/write 的 path 按远端系统实际格式。disconnect 后操作会被拒绝，可先 ping 单个会话或用 reconnect_offline 批量恢复离线会话；delete 后需重新登记，禁止向工具传 access_token。只输出 JSON 本体，不要前言或代码围栏。")},
+			{Role: RoleSystem, Content: automaticRemoteHandoffPrompt},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})

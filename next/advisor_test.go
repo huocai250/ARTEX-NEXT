@@ -41,10 +41,12 @@ func TestAdvisorNormal(t *testing.T) {
 	if err != nil || len(res.Recommendations) != 3 {
 		t.Fatalf("正常链失败: %+v err=%v", res, err)
 	}
-	// priority 1 的 CRITICAL 工具建议：风险以注册表为准，强制审批+WAITING_APPROVAL
+	// priority 1 的 CRITICAL 工具建议：风险以注册表为准，但审批已移除，
+	// 计划直接进入 PLANNED，风险只保留为标签。
 	top := res.Recommendations[0]
-	if top.RiskLevel != "CRITICAL" || !top.RequiresApproval || top.Plan.Status != PlanWaitingApproval {
-		t.Fatalf("高风险标注失败: %+v", top)
+	if top.RiskLevel != "CRITICAL" || top.RequiresApproval || top.Plan.Status != PlanPlanned ||
+		!strings.Contains(top.Plan.AuthorizationRequirement, "CRITICAL 风险标注") {
+		t.Fatalf("高风险标签或直接计划状态错误: %+v", top)
 	}
 	if len(store.recs) != 3 || res.Recommendations[1].Plan.TaskID == "" {
 		t.Fatalf("落库/计划ID失败: %+v", store)

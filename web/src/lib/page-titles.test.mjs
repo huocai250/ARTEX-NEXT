@@ -23,9 +23,9 @@ function pageRoutes() {
     .sort();
 }
 
-test("every app page route has a title (42 pages)", () => {
+test("every app page route has a title (46 pages)", () => {
   const routes = pageRoutes();
-  assert.equal(routes.length, 42);
+  assert.equal(routes.length, 46);
   for (const route of routes) {
     assert.ok(PAGE_TITLES[route], `missing page title for ${route}`);
     assert.ok(PAGE_TITLES[route].zh && PAGE_TITLES[route].en, `empty page title for ${route}`);
@@ -45,6 +45,7 @@ test("resolvePageTitle: exact, language, root, trailing slash", () => {
 test("resolvePageTitle: longest-prefix fallback and unknown routes", () => {
   const base = "BASE";
   assert.equal(resolvePageTitle("/function/tasks/detail/extra", "zh-CN", base), "任务详情 · ARTEX-NEXT");
+  assert.equal(resolvePageTitle("/next/remote/", "en-US", base), "Remote sessions · ARTEX-NEXT");
   assert.equal(resolvePageTitle("/system/intercept/approvals/123", "en", base), "Approval records · ARTEX-NEXT");
   assert.equal(resolvePageTitle("/no-such-page", "zh-CN", base), base);
 });

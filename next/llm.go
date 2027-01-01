@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -164,14 +163,8 @@ func NewHTTPAdapter(cfg ProviderConfig) (*HTTPAdapter, error) {
 	if cfg.Kind != "openai" && cfg.Kind != "anthropic" && cfg.Kind != "gemini" {
 		return nil, fmt.Errorf("next: 不支持的 provider kind %q", cfg.Kind)
 	}
-	to := cfg.Timeout
-	if to <= 0 {
-		to = 120 * time.Second
-	}
-	a := &HTTPAdapter{cfg: cfg, client: providerHTTPClient(to)}
-	if cfg.MaxConcurrent > 0 {
-		a.sem = make(chan struct{}, cfg.MaxConcurrent)
-	}
+	// Timeout/MaxConcurrent 仅保留配置兼容；不设内部超时或并发门。
+	a := &HTTPAdapter{cfg: cfg, client: providerHTTPClient(0)}
 	return a, nil
 }
 
@@ -212,13 +205,16 @@ func (a *HTTPAdapter) completeOnce(ctx context.Context, req Request) (Response, 
 		return Response{}, fmt.Errorf("next: provider %s 请求失败: %w", a.cfg.Name, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, truncated, err := readProviderResponse(resp.Body)
 	if err != nil {
-		return Response{}, err
+		return Response{}, fmt.Errorf("next: provider %s 响应读取失败: %w", a.cfg.Name, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		// 错误体可能回显请求信息，截断且抹掉密钥（见 httpError）。
-		return Response{}, a.httpError(resp.StatusCode, data)
+		// 错误体可能回显请求信息，保留有界前缀并抹掉密钥（见 httpError）。
+		return Response{}, a.httpError(resp.StatusCode, providerErrorBody(data, truncated))
+	}
+	if truncated {
+		return Response{}, providerResponseTooLargeError(a.cfg.Name)
 	}
 	out := Response{Model: req.Model, Provider: a.cfg.Name, Latency: time.Since(start)}
 	if err := parseCompleteResponse(a.cfg.Kind, data, &out); err != nil {
@@ -227,12 +223,7 @@ func (a *HTTPAdapter) completeOnce(ctx context.Context, req Request) (Response, 
 	return out, nil
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
-}
+func truncate(s string, _ int) string { return s }
 
 // FuncClient 把函数适配为 Client（测试与旧 llmpool 桥接用）。
 type FuncClient func(ctx context.Context, req Request) (Response, error)

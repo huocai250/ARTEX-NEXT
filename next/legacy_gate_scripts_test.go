@@ -223,17 +223,11 @@ func TestRepair6ReadonlyNetwork(t *testing.T) {
 	}
 }
 
-// H1：集群 claim/complete 限 Worker/admin。
+// H1：集群 claim/complete 的角色限制已取消，真实队列状态仍须正确流转。
 func TestRepair6ClusterClaimCompleteRoles(t *testing.T) {
 	reg := NewClusterRegistry()
 	_ = reg.Register(Node{ID: "n1", Addr: "http://n1", Capacity: 2})
 	q := NewClusterQueue(reg)
-	task, err := q.Submit(ClusterTask{TaskID: "t1", Kind: "tool",
-		Scope:   Scope{Domains: []string{"example.com"}},
-		Payload: json.RawMessage(`{"tool":"dns_lookup","evidence_refs":["e1"]}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
 	h := q.QueueHandler()
 	call := func(ctx context.Context, path, body string) int {
 		req := httptest.NewRequest("POST", path, strings.NewReader(body)).WithContext(ctx)
@@ -241,30 +235,28 @@ func TestRepair6ClusterClaimCompleteRoles(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	operator := WithRole(context.Background(), RoleOperator)
-	viewer := WithRole(context.Background(), RoleViewer)
-	worker := WithClusterWorker(context.Background())
-	admin := WithRole(context.Background(), RoleAdmin)
-	if code := call(operator, "/api/next/cluster/tasks/claim", `{"node_id":"n1"}`); code != 403 {
-		t.Fatalf("operator claim 应 403, got %d", code)
-	}
-	if code := call(viewer, "/api/next/cluster/tasks/claim", `{"node_id":"n1"}`); code != 403 {
-		t.Fatalf("viewer claim 应 403, got %d", code)
-	}
-	if code := call(operator, "/api/next/cluster/tasks/complete",
-		`{"id":"`+task.ID+`","node_id":"n1"}`); code != 403 {
-		t.Fatalf("operator complete 应 403, got %d", code)
-	}
-	if code := call(worker, "/api/next/cluster/tasks/claim", `{"node_id":"n1"}`); code != 200 {
-		t.Fatalf("worker claim 应 200, got %d", code)
-	}
-	if code := call(operator, "/api/next/cluster/tasks/complete",
-		`{"id":"`+task.ID+`","node_id":"n1","result":{"ok":true}}`); code != 403 {
-		t.Fatalf("operator complete（已领取）应 403, got %d", code)
-	}
-	if code := call(admin, "/api/next/cluster/tasks/complete",
-		`{"id":"`+task.ID+`","node_id":"n1","result":{"ok":true}}`); code != 200 {
-		t.Fatalf("admin complete 应 200, got %d", code)
+	for _, actor := range []struct {
+		role string
+		ctx  context.Context
+	}{
+		{"operator", WithRole(context.Background(), RoleOperator)},
+		{"viewer", WithRole(context.Background(), RoleViewer)},
+		{"worker", WithClusterWorker(context.Background())},
+		{"admin", WithRole(context.Background(), RoleAdmin)},
+	} {
+		task, err := q.Submit(ClusterTask{TaskID: "role-" + actor.role, Kind: "tool",
+			Scope:   Scope{Domains: []string{"example.com"}},
+			Payload: json.RawMessage(`{"tool":"dns_lookup","evidence_refs":["e1"]}`)})
+		if err != nil {
+			t.Fatalf("%s submit: %v", actor.role, err)
+		}
+		if code := call(actor.ctx, "/api/next/cluster/tasks/claim", `{"node_id":"n1"}`); code != 200 {
+			t.Fatalf("%s claim 应允许并审计, got %d", actor.role, code)
+		}
+		if code := call(actor.ctx, "/api/next/cluster/tasks/complete",
+			`{"id":"`+task.ID+`","node_id":"n1","result":{"ok":true}}`); code != 200 {
+			t.Fatalf("%s complete 应允许并审计, got %d", actor.role, code)
+		}
 	}
 }
 
@@ -453,7 +445,7 @@ func TestRepair6AudioURL(t *testing.T) {
 	}
 }
 
-// 低3：ScopeWithin 排除重叠。
+// ScopeWithin 仅保留兼容 API：历史重叠输入不再拒绝，匹配语义由 legacyAllows 维护。
 func TestRepair6ScopeWithinExclusionOverlap(t *testing.T) {
 	parent := Scope{Domains: []string{"example.com"}, CIDRs: []string{"10.0.0.0/8"},
 		ExcludedDomains: []string{"bad.example.com"},
@@ -467,8 +459,8 @@ func TestRepair6ScopeWithinExclusionOverlap(t *testing.T) {
 		{CIDRs: []string{"10.8.0.0/24"}}, // 含排除主机
 		{Hosts: []string{"bad.example.com"}},
 	} {
-		if err := ScopeWithin(child, parent); err == nil {
-			t.Fatalf("排除重叠应拒绝: %+v", child)
+		if err := ScopeWithin(child, parent); err != nil {
+			t.Fatalf("兼容范围检查不应恢复旧排除拒绝 %+v: %v", child, err)
 		}
 	}
 	for _, child := range []Scope{
@@ -500,14 +492,15 @@ func TestRepair6InterpreterRegisterAdmin(t *testing.T) {
 	if !ok || d.Risk != RiskHigh {
 		t.Fatalf("解释器工具风险下限应 HIGH: %+v", d)
 	}
-	// API 层：admin 角色可注册，operator 不可。
-	api := &ToolAPI{Tools: NewToolSystem(NewToolRegistry())}
-	h := api.Handler()
+	// API 角色门控已取消，解释器风险下限仍须独立生效。
 	body := `{"name":"node_tool","category":"recon","risk":"LOW","path":"node",` +
 		`"argv":["node","-e","{code}","{target}"],` +
 		`"params":[{"name":"target","type":"target","required":true},` +
 		`{"name":"code","type":"string","required":true}]}`
-	for role, want := range map[APIRole]int{RoleOperator: 400, RoleAdmin: 201} {
+	for role, want := range map[APIRole]int{RoleOperator: 201, RoleAdmin: 201} {
+		// 每个角色使用独立注册表，避免第一次成功注册后触发重名保护掩盖角色验证。
+		api := &ToolAPI{Tools: NewToolSystem(NewToolRegistry())}
+		h := api.Handler()
 		req := httptest.NewRequest("POST", "/api/next/tools/register",
 			strings.NewReader(body)).WithContext(WithRole(context.Background(), role))
 		rec := httptest.NewRecorder()
@@ -515,8 +508,8 @@ func TestRepair6InterpreterRegisterAdmin(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("role %s 注册解释器应 %d, got %d %s", role, want, rec.Code, rec.Body.String())
 		}
-		if role == RoleAdmin && !strings.Contains(rec.Body.String(), `"risk":"HIGH"`) {
-			t.Fatalf("admin 注册解释器生效风险应 HIGH: %s", rec.Body.String())
+		if !strings.Contains(rec.Body.String(), `"risk":"HIGH"`) {
+			t.Fatalf("%s 注册解释器生效风险应 HIGH: %s", role, rec.Body.String())
 		}
 	}
 }

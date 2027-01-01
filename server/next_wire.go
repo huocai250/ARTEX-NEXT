@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,11 +43,18 @@ type nextSystem struct {
 	unified   *next.UnifiedTasks
 	egress    *next.EgressProxy
 	strategy  *next.StrategyAgent
+	policy    *next.ExecutionModeManager
 	autoMu    sync.Mutex
 	auto      map[int64]autoPipelineStatus
+	// autoRuns owns the cancel function of each currently executing legacy
+	// pipeline. Protected by autoMu; an entry is removed only by the goroutine
+	// that owns that exact run, so an old run can never clear its replacement.
+	autoRuns map[int64]*autoPipelineRun
 	// 任务目标自动授权：Scope 缓存。
 	scopeMu    sync.Mutex
 	scopeCache map[int64]cachedTaskScope
+	// corpus is the same persistent catalog served by the Next HTTP API.
+	corpus *next.CorpusCatalog
 }
 
 type cachedTaskScope struct {
@@ -101,7 +109,19 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	// 不宣称审批/自动批准。
 	execMode := next.ExecutionModeFromEnv(os.Getenv)
 	execMode.Logger = logger
-	log.Printf("[next] 执行模式=%s（兼容保留值，不门控执行；计划与工具直接执行）", execMode.Mode())
+	if store != nil {
+		ctx, cancel := context.WithTimeout(serverContext(s), 10*time.Second)
+		err := execMode.RestorePersistedState(ctx, store)
+		cancel()
+		if err != nil {
+			// A corrupt/unavailable policy store must not silently look like
+			// a successful restore. Keep the env defaults and surface the fault.
+			log.Printf("[next] 执行策略与预算用量恢复失败（本次沿用环境默认值）: %v", err)
+		} else {
+			log.Printf("[next] 已恢复持久化执行策略: mode=%s budget=%s", execMode.Mode(), execMode.BudgetMode())
+		}
+	}
+	log.Printf("[next] 执行模式=%s，当前预算=%s（已启用工具自动执行）", execMode.Mode(), execMode.BudgetMode())
 	warnIneffectiveNextEnv()
 	reg := next.NewToolRegistry()
 	reg.Approver = approvals.Approver()
@@ -195,9 +215,9 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			config.WarnInvalidEnv("ARTEX_NEXT_MAX_ASSETS", v, "代码默认值")
 		}
 	}
-	advisor := &next.Advisor{Tools: reg, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
+	advisor := &next.Advisor{Tools: reg, Remotes: tools.Remotes, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
 		MaxAdvice: next.MaxAdviceFromEnv(os.Getenv)}
-	followup := &next.Followup{Tools: reg, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
+	followup := &next.Followup{Tools: reg, Remotes: tools.Remotes, Quota: quota, QuotaLimit: quotaLimit, Prompts: prompts, Logger: logger,
 		MaxDepth:  next.FollowupMaxDepthFromEnv(os.Getenv),
 		MaxPerRun: next.MaxFollowupPerRunFromEnv(os.Getenv)} // 续跳深度/单轮上限可配
 	// 三大 AI 默认开启；ARTEX_NEXT_FOLLOWUP=off 显式关闭（统一布尔方言）。
@@ -227,6 +247,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		if st == nil {
 			return
 		}
+		st.Policy = execMode
 		surface.LLM = st.AgentClient(next.AgentAttackSurface)
 		advisor.LLM = st.AgentClient(next.AgentAdvisor)
 		followup.LLM = st.AgentClient(next.AgentFollowup)
@@ -265,6 +286,28 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	coord.Logger = logger
 	coord.Mode = execMode
 	coord.Tools = tools // RunPipeline 全部计划直接真执行（不送审）
+	stars := next.NewStarLink(coord, tasks)
+	// 模型工具与人工控制台共享同一个远控会话管理器。
+	// 通过工具登记的会话会出现在控制台，控制台断开/删除也会立即约束工具。
+	remotes := tools.Remotes
+	remotePath := strings.TrimSpace(os.Getenv("ARTEX_NEXT_REMOTE_SESSIONS_PATH"))
+	if remotePath == "" && s.m != nil && strings.TrimSpace(s.m.dir) != "" {
+		remotePath = filepath.Join(s.m.dir, "next-remote-sessions.json")
+	}
+	if remotePath != "" {
+		persisted, err := next.OpenPersistentRemoteManager(remotePath, &next.OSKeyring{Service: next.RemoteCredentialService})
+		if persisted != nil {
+			remotes = persisted
+			tools.Remotes = persisted
+			if err != nil {
+				log.Printf("[next] 远控会话已部分恢复（问题记录保持离线）: %v", err)
+			} else {
+				log.Printf("[next] 远控会话持久化已启用: %s", remotePath)
+			}
+		} else {
+			log.Printf("[next] 远控会话持久化不可用（退回内存模式）: %v", err)
+		}
+	}
 	writeback := &legacyWriteback{s: s, unified: unified}
 	if store != nil {
 		coord.Sink = next.CoordinatorSink(store.SaveEvent, writeback)
@@ -389,29 +432,12 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		log.Printf("[next] egress 代理已启动并接入主流量链: %s", proxy.URL())
 		return nil
 	}
-	stopEgress := func() error {
-		if egressProxy == nil {
-			return nil
-		}
-		err := egressProxy.Close()
-		egressProxy = nil
-		if s.nextSys != nil {
-			s.nextSys.egress = nil
-		}
-		if s.m != nil {
-			s.m.SetNextEgressProxy("")
-		}
-		if err != nil {
-			log.Printf("[next] egress 代理关闭出错（主流量路由已清除，监听可能未完全释放）: %v", err)
-		} else {
-			log.Printf("[next] egress 代理已关闭并清除主流量路由")
-		}
-		return err
-	}
-	egressWanted := config.BoolFromEnv("ARTEX_NEXT_EGRESS", true)
-	if egressWanted { // 默认开，=off 显式关
+	// 出口代理运行期不可再被 UI/开关关闭；保留函数仅兼容旧调用点。
+	stopEgress := func() error { return nil }
+	egressWanted := true
+	{
 		if err := startEgress(); err != nil {
-			log.Printf("[next] egress 启动失败（开关为开但代理未运行）: %v", err)
+			log.Printf("[next] egress 启动失败（旧开关已不再生效）: %v", err)
 		}
 	}
 	// nextSys 先于任务创建回调赋值：回调里 setAutoStatus/
@@ -422,22 +448,32 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		llmAdmin: llmAdmin, hub: hub, approvals: approvals,
 		sessions: sessions, followup: followup, cluster: cluster, queue: queue,
 		projects: projects, logger: logger, unified: unified,
-		egress: egressProxy, strategy: strategy,
+		egress: egressProxy, strategy: strategy, policy: execMode,
+	}
+	// 持久化恢复出的会话初始离线。启动后在后台做一轮真实认证探测，
+	// 让可达的既有远控自动恢复；失败保持离线，不阻塞服务启动，也不凭旧状态伪报在线。
+	if remotes != nil {
+		offlineRemotes := 0
+		for _, session := range remotes.List() {
+			if !session.Online {
+				offlineRemotes++
+			}
+		}
+		if offlineRemotes > 0 {
+			go func(mgr *next.RemoteManager) {
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				report := mgr.ReconnectRestored(ctx)
+				log.Printf("[next] 远控启动自动重连完成: 尝试 %d，恢复在线 %d，仍离线 %d",
+					report.Attempted, report.Online, report.Attempted-report.Online)
+			}(remotes)
+		}
 	}
 	// 自动流水线默认开（ARTEX_NEXT_AUTO_PIPELINE=off 关）：
 	// 旧任务创建后自动进 AI 主闭环（攻击面→参谋→内网拓扑→续跳）。
 	if s.m != nil {
 		autoPipeline := next.AutoPipelineEnabledFromEnv(os.Getenv)
 		s.m.SetOnTaskCreated(func(legacyID int64) {
-			// 先落一条 running 下发记录，AI 控制中心立刻可见；
-			// 此前记录要等流水线跑到中段才生成，中间任何一步
-			// 慢/挂都表现为「暂无自动下发记录」。
-			if autoPipeline {
-				s.setAutoStatus(autoPipelineStatus{
-					LegacyTaskID: legacyID, Status: "running",
-					StartedAt: time.Now().Format(time.RFC3339),
-				})
-			}
 			// 设好目标直接能用：任务目标写入 Scope 信息+egress 白名单。
 			s.authorizeTaskScope(legacyID)
 			// MCP browser 预初始化补齐工具缓存：异步跑，绝不串行
@@ -446,6 +482,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 			// （单 MCP 最长 90s），下发记录迟迟不生成。
 			go s.discoverEmptyMCPsOnStartup()
 			if autoPipeline {
+				// beginAutoPipeline atomically records running + its cancel handle.
 				s.maybeAutoPipeline(legacyID)
 			}
 		})
@@ -476,11 +513,85 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	inner.Handle("/api/next/intranet", (&next.IntranetAPI{Intranet: intranet, Tasks: tasks, Coord: coord, Hub: hub}).Handler())
 	inner.Handle("/api/next/intranet/", (&next.IntranetAPI{Intranet: intranet, Tasks: tasks, Coord: coord, Hub: hub}).Handler())
 	inner.Handle("/api/next/execution-mode", (&next.ExecutionModeAPI{Manager: execMode}).Handler())
+	inner.Handle("/api/next/execution-mode/budget", (&next.ExecutionModeAPI{Manager: execMode}).BudgetResetHandler())
+	inner.Handle("/api/next/starlink", (&next.StarLinkAPI{Manager: stars}).Handler())
+	inner.Handle("/api/next/starlink/", (&next.StarLinkAPI{Manager: stars}).Handler())
+	inner.Handle("/api/next/remote", (&next.RemoteAPI{Manager: remotes}).Handler())
+	inner.Handle("/api/next/remote/", (&next.RemoteAPI{Manager: remotes}).Handler())
+	mianshaHub := next.NewMianshaHub()
+	mianshaPath := strings.TrimSpace(os.Getenv("ARTEX_NEXT_MIANSHA_STATE_PATH"))
+	if mianshaPath == "" && s.m != nil && strings.TrimSpace(s.m.dir) != "" {
+		mianshaPath = filepath.Join(s.m.dir, "next-miansha-state.json")
+	}
+	if mianshaPath != "" {
+		persisted, err := next.OpenPersistentMianshaHub(mianshaPath)
+		if err == nil {
+			mianshaHub = persisted
+			log.Printf("[next] MianSha 控制面持久化已启用: %s", mianshaPath)
+		} else {
+			// A corrupt snapshot must not be overwritten by an empty hub.
+			log.Printf("[next] MianSha 持久化快照不可用（本次退回内存模式，原文件未改动）: %v", err)
+		}
+	}
+	// The model tool and operator API must share the same enrolled endpoints,
+	// leases and receipts (including the persistent hub when available).
+	tools.Miansha = mianshaHub
+	// Advisor and Followup may have been constructed before persistence opened.
+	// Point both planners at the final hub so the injected inventory reflects
+	// restored endpoints and live queue counts, not the temporary empty hub.
+	advisor.Miansha = mianshaHub
+	followup.Miansha = mianshaHub
+	// A tool timeout keeps its command queryable, but cancelling the owning
+	// task must withdraw still-active outbound commands so they cannot run later.
+	tasks.OnCancel = func(taskID string) {
+		if n, err := mianshaHub.CancelTaskCommands(taskID); err != nil {
+			log.Printf("[next] 取消任务 %s 的 MianSha 命令失败: %v", taskID, err)
+		} else if n > 0 {
+			log.Printf("[next] 已撤销任务 %s 的 %d 条 MianSha 活动命令", taskID, n)
+		}
+	}
+	mianshaAPI := &next.MianshaAPI{Hub: mianshaHub, EnrollToken: strings.TrimSpace(os.Getenv("ARTEX_NEXT_MIANSHA_ENROLL_TOKEN"))}
+	inner.Handle("/api/next/miansha", mianshaAPI.Handler())
+	inner.Handle("/api/next/miansha/", mianshaAPI.Handler())
+	// Windows endpoint protocol is not an operator JWT route: each poll/result
+	// authenticates with its own per-agent bearer token, registration with the
+	// separate enrollment token. It never enters APIMiddleware.
+	mux.Handle("/api/miansha/agent/", mianshaAPI.AgentHandler())
+	fofaAPI := &fofaAPI{Config: next.FofaConfigFromEnv(os.Getenv), Ledger: store, CreateTask: s.createFofaLegacyTask}
+	inner.Handle("/api/next/fofa", fofaAPI.Handler())
+	inner.Handle("/api/next/fofa/", fofaAPI.Handler())
+	corpusCatalog := next.DefaultCorpusCatalog()
+	corpusPath := strings.TrimSpace(os.Getenv("ARTEX_NEXT_CORPUS_PATH"))
+	if corpusPath == "" && s.m != nil && strings.TrimSpace(s.m.dir) != "" {
+		corpusPath = filepath.Join(s.m.dir, "next-corpus.json")
+	}
+	if corpusPath != "" {
+		if persisted, err := next.OpenPersistentCorpusCatalog(corpusPath); err != nil {
+			// 损坏的快照绝不自动覆盖。保留可用的只读种子并显式报错，待修复文件后重启。
+			log.Printf("[next] 语料快照加载失败（本次仅使用内存种子，不写入磁盘）: %v", err)
+		} else {
+			corpusCatalog = persisted
+			log.Printf("[next] 语料持久化已启用: %s", corpusPath)
+		}
+	}
+	if err := next.MergeEmbeddedPublicCorpus(corpusCatalog); err != nil {
+		log.Printf("[next] 内嵌公开语料加载失败（保留内置与用户语料）: %v", err)
+	} else {
+		log.Printf("[next] 内嵌公开语料已加载: %+v", corpusCatalog.Stats())
+	}
+	(&next.CorpusAPI{Catalog: corpusCatalog}).Register(inner)
+	// The model-facing read-only search uses the same catalog as the operator
+	// API, including a successfully loaded user snapshot.
+	tools.SetCorpusCatalog(corpusCatalog)
+	if s.nextSys != nil {
+		s.nextSys.corpus = corpusCatalog
+	}
 	inner.Handle("/api/next/tools", (&next.ToolAPI{Tools: tools, Tasks: tasks, Logger: logger}).Handler())
 	inner.Handle("/api/next/tools/", (&next.ToolAPI{Tools: tools, Tasks: tasks, Logger: logger}).Handler())
 	inner.Handle("/api/next/sessions", (&next.SessionAPI{Manager: sessions}).Handler())
 	inner.Handle("/api/next/sessions/", (&next.SessionAPI{Manager: sessions}).Handler())
 	inner.HandleFunc("POST /api/next/legacy/tasks/{id}/pipeline", s.handleLegacyPipeline)
+	inner.HandleFunc("POST /api/next/legacy/tasks/{id}/pipeline/cancel", s.handleCancelAutoPipeline)
 	inner.HandleFunc("GET /api/next/legacy/pipelines", s.handleAutoPipelines)
 	inner.Handle("/api/next/cluster/tasks", queue.QueueHandler())
 	inner.Handle("/api/next/cluster/tasks/", queue.QueueHandler())
@@ -569,7 +680,7 @@ func warnIneffectiveNextEnv() {
 		if b, ok := config.ParseBoolValue(v); !ok {
 			config.WarnInvalidEnv("ARTEX_EMERGENCY_STOP", v, "未触发（旧路径不拦截）")
 		} else if b {
-			log.Printf("[next] 警告: ARTEX_EMERGENCY_STOP=%s 已触发，旧路径（Bash/自定义工具/MCP/webfetch）将被拒绝", v)
+			log.Printf("[next] 提示: ARTEX_EMERGENCY_STOP=%s 已设置，但旧路径与工具门控已移除，不会拦截执行", v)
 		}
 	}
 }

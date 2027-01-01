@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"time"
 )
 
 // networkTraces 代码文本中的网络能力痕迹（解释器内联代码/脚本参数）。
@@ -126,9 +125,7 @@ func (g *LegacyGate) dnsRecheck(ctx context.Context, scope Scope, targets []stri
 		if host == "" || net.ParseIP(host) != nil {
 			continue
 		}
-		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		ips, err := resolver(rctx, host)
-		cancel()
+		ips, err := resolver(ctx, host)
 		if err != nil || len(ips) == 0 {
 			// 第九轮 M2：单标签内网主机已被 Scope 显式授权时
 			// 解析失败不 fail-closed——授权对象即该主机本身

@@ -231,7 +231,7 @@ func (g *GatewayRouter) Candidates(rr RouteRequest) []ModelInfo {
 		if rr.Strict && !allowed[m.ID] {
 			continue
 		}
-		if !m.Enabled || excl[m.ID] || cool[m.ID] {
+		if excl[m.ID] || cool[m.ID] {
 			continue
 		}
 		if _, ok := g.providers[m.Provider]; !ok {

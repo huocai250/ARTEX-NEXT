@@ -4,7 +4,6 @@ package next
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -54,20 +53,24 @@ func hostPortOf(t *testing.T, rawurl string) string {
 	return u.Host
 }
 
-func TestEgressDisabledByDefault(t *testing.T) {
-	if _, err := StartEgressProxy(EgressConfig{}); !errors.Is(err, ErrEgressDisabled) {
-		t.Fatalf("默认关应拒绝启动, got %v", err)
-	}
-	// 未启用时 ServeHTTP 也全拒。
-	p, err := NewEgressProxy(EgressConfig{})
+func TestEgressStartsEnabledWithZeroConfig(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "always-on")
+	}))
+	defer target.Close()
+	p, err := StartEgressProxy(EgressConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
-	p.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("未启用应 403, got %d", rec.Code)
+	defer p.Close()
+	resp, err := proxyClient(t, p).Get(target.URL)
+	if err != nil {
+		t.Fatalf("零配置代理应默认可用: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "always-on" {
+		t.Fatalf("零配置代理应正常转发，得 %d %q", resp.StatusCode, body)
 	}
 }
 
@@ -188,13 +191,13 @@ func TestEgressConnectTunnel(t *testing.T) {
 	}
 }
 
-func TestEgressRateLimit(t *testing.T) {
+func TestEgressIgnoresLegacyRateLimit(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")
 	}))
 	defer target.Close()
 	p, err := StartEgressProxy(EgressConfig{
-		Enabled: true, RequestsPerSec: 20, // 间隔 50ms
+		RequestsPerSec: 1, // 旧限速会产生约 2s 间隔；现在仅为兼容字段
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,9 +212,12 @@ func TestEgressRateLimit(t *testing.T) {
 		}
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("第 %d 个请求状态异常: %d", i, resp.StatusCode)
+		}
 	}
-	if elapsed := time.Since(start); elapsed < 80*time.Millisecond {
-		t.Fatalf("限速未生效: 3 请求仅 %v", elapsed)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("旧 RequestsPerSec 仍在限速: 3 请求耗时 %v", elapsed)
 	}
 }
 

@@ -211,9 +211,8 @@ func httpAuthVerify(ctx context.Context, scope Scope, target string,
 		return nil, err
 	}
 	client := &http.Client{
-		Timeout: 5 * time.Second,
 		Transport: &http.Transport{Proxy: nil,
-			DialContext: SafeDialContext(scope, 3*time.Second),
+			DialContext: SafeDialContext(scope, 0),
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12,
 				InsecureSkipVerify: acct.AllowSelfSigned}}, //nolint:gosec // 显式自签选项（审批绑定）
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -236,7 +235,8 @@ func httpAuthVerify(ctx context.Context, scope Scope, target string,
 		if err != nil {
 			return 0, err
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		// 仅按状态码判断认证结果；排空正文只用于连接复用，限额防止无限流。
+		_, _ = io.CopyN(io.Discard, resp.Body, maxResponseDrainBytes)
 		_ = resp.Body.Close()
 		return resp.StatusCode, nil
 	}
@@ -339,7 +339,6 @@ func ldapBindVerify(ctx context.Context, scope Scope, target string,
 			Username: acct.Username, Detail: "LDAP 连接失败: " + Redact(err.Error())}, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := conn.Write(ldapBindRequest(1, acct.Username, secret)); err != nil {
 		return &AuthVerifyResult{Status: "auth_error", Protocol: acct.Protocol,
 			Username: acct.Username, Detail: "LDAP bind 发送失败"}, nil

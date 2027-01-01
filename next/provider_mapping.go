@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -127,15 +126,9 @@ func newMappedAdapter(cfg ProviderConfig, mapping *ProviderMappingSpec, defPath 
 	if err := mapping.validate(); err != nil {
 		return nil, err
 	}
-	to := cfg.Timeout
-	if to <= 0 {
-		to = 120 * time.Second
-	}
+	// Timeout/MaxConcurrent 仅保留配置兼容；不设内部超时或并发门。
 	a := &mappedAdapter{cfg: cfg, mapping: mapping, path: defPath,
-		client: providerHTTPClient(to), azure: cfg.Kind == "azure"}
-	if cfg.MaxConcurrent > 0 {
-		a.sem = make(chan struct{}, cfg.MaxConcurrent)
-	}
+		client: providerHTTPClient(0), azure: cfg.Kind == "azure"}
 	return a, nil
 }
 
@@ -463,17 +456,8 @@ func (a *mappedAdapter) newHTTPRequest(ctx context.Context, req Request, stream 
 	return httpReq, nil
 }
 
-// Complete 第十二轮 H2：并发门内按 MaxRetries 重试瞬时
-// 错误（与 HTTPAdapter 同口径），RetryCount 回告实际重试数。
+// Complete 按 MaxRetries 重试瞬时错误（仅瞬时错误重试）。
 func (a *mappedAdapter) Complete(ctx context.Context, req Request) (Response, error) {
-	if a.sem != nil {
-		select {
-		case a.sem <- struct{}{}:
-			defer func() { <-a.sem }()
-		case <-ctx.Done():
-			return Response{}, ctx.Err()
-		}
-	}
 	maxRetries := a.cfg.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -513,13 +497,16 @@ func (a *mappedAdapter) completeOnce(ctx context.Context, req Request) (Response
 		return Response{}, fmt.Errorf("next: provider %s 请求失败: %w", a.cfg.Name, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, truncated, err := readProviderResponse(resp.Body)
 	if err != nil {
-		return Response{}, err
+		return Response{}, fmt.Errorf("next: provider %s 响应读取失败: %w", a.cfg.Name, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		return Response{}, fmt.Errorf("next: provider %s HTTP %d: %s",
-			a.cfg.Name, resp.StatusCode, Redact(truncate(string(data), 300)))
+			a.cfg.Name, resp.StatusCode, Redact(string(providerErrorBody(data, truncated))))
+	}
+	if truncated {
+		return Response{}, providerResponseTooLargeError(a.cfg.Name)
 	}
 	var v any
 	if err := json.Unmarshal(data, &v); err != nil {
@@ -540,7 +527,7 @@ func (a *mappedAdapter) completeOnce(ctx context.Context, req Request) (Response
 
 // StreamComplete sse/ndjson 逐行解析 StreamTextPath；未声明
 // 流式形态时降级整段 Complete 一次下发（不假装真流式）。
-// 第十二轮 H2：同受 MaxConcurrent 并发门；首 chunk 前瞬时
+// MaxConcurrent 仅保留配置兼容，不设并发门；首 chunk 前瞬时
 // 失败按 MaxRetries 重试，已下发 chunk 后不重试；流式
 // tool_calls 组装下发（azure delta 分片按 index 累积，
 // ollama/custom 完整数组直接解析），不静默丢弃。
@@ -553,14 +540,6 @@ func (a *mappedAdapter) StreamComplete(ctx context.Context, req Request,
 		}
 		return onChunk(StreamChunk{Text: out.Text, ToolCalls: out.ToolCalls,
 			Usage: &out.Usage, Done: true})
-	}
-	if a.sem != nil {
-		select {
-		case a.sem <- struct{}{}:
-			defer func() { <-a.sem }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	maxRetries := a.cfg.MaxRetries
 	if maxRetries < 0 {
@@ -603,16 +582,16 @@ func (a *mappedAdapter) streamOnce(ctx context.Context, req Request,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		data, truncated, _ := readProviderResponse(resp.Body)
 		return false, fmt.Errorf("next: provider %s HTTP %d: %s",
-			a.cfg.Name, resp.StatusCode, Redact(truncate(string(data), 300)))
+			a.cfg.Name, resp.StatusCode, Redact(string(providerErrorBody(data, truncated))))
 	}
 	textPath := a.mapping.StreamTextPath
 	if textPath == "" {
 		textPath = a.mapping.TextPath
 	}
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	sc := bufio.NewScanner(newBoundedProviderStream(resp.Body))
+	sc.Buffer(make([]byte, 64<<10), int(^uint(0)>>1))
 	var usage *Usage
 	sent := false
 	// azure delta tool_calls 分片累积（index -> 部分调用）。
@@ -694,6 +673,9 @@ func (a *mappedAdapter) streamOnce(ctx context.Context, req Request,
 		}
 	}
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, errProviderStreamTooLarge) {
+			return sent, providerStreamTooLargeError(a.cfg.Name)
+		}
 		return sent, err
 	}
 	// 第十三轮 M4：azure delta index 可稀疏（只出现 2/5 等，

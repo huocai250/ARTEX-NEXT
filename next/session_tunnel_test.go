@@ -128,18 +128,19 @@ func TestSessionCreateRevokeExpire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.State != SessionActive || !s.ExpiresAt.Equal(now.Add(time.Hour)) || s.ID == "" {
+	// SessionTTL 仅保留配置兼容，不再自动过期。
+	if s.State != SessionActive || !s.ExpiresAt.IsZero() || s.ID == "" {
 		t.Fatalf("会话状态/过期错误: %+v", s)
 	}
 	if got := m.ListSessions(); len(got) != 1 || got[0].ID != s.ID {
 		t.Fatalf("ListSessions 状态可见失败: %+v", got)
 	}
-	// 过期清理
-	if n := m.CleanupExpired(now.Add(2 * time.Hour)); n != 1 {
-		t.Fatalf("过期清理应为 1, got %d", n)
+	// 时间推进不会自动过期；会话必须显式撤销。
+	if n := m.CleanupExpired(now.Add(2 * time.Hour)); n != 0 {
+		t.Fatalf("未设过期时间的会话不应被清理, got %d", n)
 	}
-	if got := m.ListSessions(); got[0].State != SessionExpired {
-		t.Fatalf("应标记 expired: %+v", got[0])
+	if got := m.ListSessions(); got[0].State != SessionActive {
+		t.Fatalf("无 TTL 会话应保持 active: %+v", got[0])
 	}
 	// 撤销 + RevokeAll
 	s2, _ := m.CreateSession(context.Background(), CreateSessionRequest{Target: "a.example.com", Purpose: "p"})
@@ -150,8 +151,8 @@ func TestSessionCreateRevokeExpire(t *testing.T) {
 	if err := m.RevokeSession("nope", "x"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("撤销不存在会话: %v", err)
 	}
-	if n := m.RevokeAll("一键终止"); n != 1 {
-		t.Fatalf("RevokeAll 应终止剩余 1 个, got %d (s3=%s)", n, s3.ID)
+	if n := m.RevokeAll("一键终止"); n != 2 {
+		t.Fatalf("RevokeAll 应终止剩余 2 个, got %d (s=%s s3=%s)", n, s.ID, s3.ID)
 	}
 	for _, got := range m.ListSessions() {
 		if got.State == SessionActive {
@@ -160,13 +161,16 @@ func TestSessionCreateRevokeExpire(t *testing.T) {
 	}
 }
 
-func TestSessionMaxSessions(t *testing.T) {
+func TestSessionLegacyMaxSessionsIgnored(t *testing.T) {
 	m := NewSessionManager(SessionConfig{MaxSessions: 1})
 	if _, err := m.CreateSession(context.Background(), CreateSessionRequest{Target: "a.example.com", Purpose: "p"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.CreateSession(context.Background(), CreateSessionRequest{Target: "b.example.com", Purpose: "p"}); !errors.Is(err, ErrMaxSessions) {
-		t.Fatalf("超上限应拒绝: %v", err)
+	if _, err := m.CreateSession(context.Background(), CreateSessionRequest{Target: "b.example.com", Purpose: "p"}); err != nil {
+		t.Fatalf("MaxSessions 仅兼容，不应拒绝新会话: %v", err)
+	}
+	if got := m.ListSessions(); len(got) != 2 {
+		t.Fatalf("两个会话都应保留: %d", len(got))
 	}
 }
 

@@ -2,7 +2,6 @@
 package next
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 )
@@ -31,7 +30,7 @@ func (api *IntranetAPI) Handler() http.Handler {
 
 func (api *IntranetAPI) run(w http.ResponseWriter, r *http.Request) {
 	var req intranetRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}

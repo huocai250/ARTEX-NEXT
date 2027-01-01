@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -96,12 +97,24 @@ func HostToContainerPath(targetRoot, hostPath string) string {
 	return ContainerWorkDir + "/" + filepath.ToSlash(rel)
 }
 
+// cleanHostDataDir keeps a POSIX Docker host path in slash form even when the
+// server itself runs on Windows (for example Docker Desktop during development).
+// Windows drive and UNC paths keep the native filepath rules.
+func cleanHostDataDir(raw string) string {
+	if strings.HasPrefix(raw, "/") {
+		return path.Clean(raw)
+	}
+	return filepath.Clean(raw)
+}
+
 // MapDataPathToHost translates a path inside artex's local DataDir to the
-// corresponding host filesystem path for Docker bind mounts.
+// corresponding host filesystem path for Docker bind mounts. DataDir follows
+// the local OS, while a slash-prefixed HostDataDir is always a POSIX host path
+// and must not be turned into backslashes on Windows.
 func (c Config) MapDataPathToHost(localPath string) string {
 	localClean := filepath.Clean(localPath)
 	dataClean := filepath.Clean(c.DataDir)
-	hostClean := filepath.Clean(c.HostDataDir)
+	hostClean := cleanHostDataDir(c.HostDataDir)
 	if dataClean == hostClean {
 		return localClean
 	}
@@ -111,6 +124,9 @@ func (c Config) MapDataPathToHost(localPath string) string {
 	rel, err := filepath.Rel(dataClean, localClean)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return localClean
+	}
+	if strings.HasPrefix(hostClean, "/") {
+		return path.Join(hostClean, filepath.ToSlash(rel))
 	}
 	return filepath.Join(hostClean, rel)
 }

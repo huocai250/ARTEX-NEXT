@@ -96,6 +96,15 @@ type AdvisorInput struct {
 	Entries   []SurfaceEntry `json:"entries"`
 	Findings  []Finding      `json:"findings,omitempty"`
 	History   []string       `json:"history,omitempty"` // 历史结果/任务状态摘要（文本）
+	// RemoteSessions is always refreshed from the server-owned registry before
+	// an LLM call. Caller-supplied values are discarded.
+	RemoteSessions []PlannerRemoteSession `json:"remote_sessions,omitempty"`
+	// MianshaAgents is always refreshed from the server-owned hub before an
+	// LLM call. Caller-supplied values are discarded. The inventory is
+	// deployment-wide and credential-free.
+	MianshaAgents []PlannerMianshaAgent `json:"miansha_agents,omitempty"`
+	// Tools 是当前可执行工具及参数 Schema 的目录，帮助模型直接规划真实调用。
+	Tools []ToolCatalogEntry `json:"tools,omitempty"`
 }
 
 // AdvisorStore 参谋记录持久化接口（落库见 migrations/0003）。
@@ -114,14 +123,16 @@ type Advisor struct {
 	MaxAdvice  int            // 单轮建议上限，默认 12
 	Prompts    *PromptManager // strategy.md 模板优先
 	Logger     *Logger
-	disabled   atomic.Bool // 三大 AI 开关（零值=开启，兼容既有构造）
+	Remotes    *RemoteManager // 可空；配置后向参谋注入该任务当前真实会话清单（无凭据）
+	Miansha    *MianshaHub    // 可空；配置后向参谋注入无凭据的出站 Windows 端点清单
+	disabled   atomic.Bool    // 三大 AI 开关（零值=开启，兼容既有构造）
 }
 
-// SetEnabled 三大 AI 开关：关闭后 Advise 直接拒绝（API/Coordinator 同门控）。
+// SetEnabled 运行时开关：false 关闭自动参谋，true 重新开启。
 func (a *Advisor) SetEnabled(on bool) { a.disabled.Store(!on) }
 
-// IsEnabled 读开关状态。
-func (a *Advisor) IsEnabled() bool { return !a.disabled.Load() }
+// IsEnabled 自动参谋默认开启；显式关闭后不再运行。
+func (a *Advisor) IsEnabled() bool { return a != nil && !a.disabled.Load() }
 
 // AdviceResult 是一轮参谋结果。
 type AdviceResult struct {
@@ -136,11 +147,11 @@ type AdviceResult struct {
 
 // Advise 完整链：LLM/降级→建议校验→排序→落库。
 func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*AdviceResult, error) {
-	if !a.IsEnabled() {
-		return nil, ErrSystemDisabled
-	}
 	if task == nil {
 		return nil, fmt.Errorf("next: task 为空")
+	}
+	if !a.IsEnabled() {
+		return nil, ErrSystemDisabled
 	}
 	// 证据集仅作依赖引用的兼容解析，不再因缺失而拒绝。
 	valid := map[string]bool{}
@@ -206,16 +217,12 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 		if r.Plan != nil {
 			r.Plan.RiskLevel = eff.String()
 		}
-		if eff >= RiskHigh {
-			r.RequiresApproval = true
-			if r.Plan != nil {
-				r.Plan.Status = PlanWaitingApproval
-				if r.Plan.AuthorizationRequirement == "" {
-					r.Plan.AuthorizationRequirement = "高风险标注：流水线直接执行，不送审"
-				}
-				if eff == RiskCritical && !strings.Contains(r.Plan.AuthorizationRequirement, "CRITICAL") {
-					r.Plan.AuthorizationRequirement += "；CRITICAL 风险标注，直接执行"
-				}
+		// 审批已全局移除：风险等级只作标签，所有计划直接进入 PLANNED。
+		r.RequiresApproval = false
+		if r.Plan != nil {
+			r.Plan.Status = PlanPlanned
+			if eff == RiskCritical && !strings.Contains(r.Plan.AuthorizationRequirement, "CRITICAL") {
+				r.Plan.AuthorizationRequirement = strings.TrimSpace(r.Plan.AuthorizationRequirement + " CRITICAL 风险标注")
 			}
 		}
 		if r.Confidence == "" {
@@ -241,14 +248,7 @@ func (a *Advisor) Advise(ctx context.Context, task *Task, in AdvisorInput) (*Adv
 	sort.SliceStable(res.Recommendations, func(i, j int) bool {
 		return res.Recommendations[i].Priority < res.Recommendations[j].Priority
 	})
-	maxA := a.MaxAdvice
-	if maxA <= 0 {
-		maxA = 12
-	}
-	if len(res.Recommendations) > maxA {
-		res.Truncated = len(res.Recommendations) - maxA // 第八轮截断回告
-		res.Recommendations = res.Recommendations[:maxA]
-	}
+	// 建议数不再截断；MaxAdvice/Truncated 仅保留兼容字段。
 	for i := range res.Recommendations {
 		res.Recommendations[i].Priority = i + 1
 		if res.Recommendations[i].ID == "" {
@@ -370,11 +370,21 @@ func (a *Advisor) llmAdvise(ctx context.Context, task *Task, in AdvisorInput) ([
 	if a.LLM == nil {
 		return nil, errors.New("next: LLM 未配置")
 	}
+	in.RemoteSessions = nil
+	if a.Remotes != nil {
+		in.RemoteSessions = a.Remotes.PlannerSessions(task.ID)
+	}
+	in.MianshaAgents = nil
+	if a.Miansha != nil {
+		in.MianshaAgents = a.Miansha.PlannerAgents(0)
+	}
+	in.Tools = toolCatalogForPlanner(a.Tools)
 	ctxJSON, _ := json.Marshal(in)
 	resp, err := a.LLM.Complete(ctx, Request{
-		Capability: "json", Model: a.Model, MaxTokens: 8192, Purpose: string(AgentAdvisor), TaskID: task.ID,
+		Capability: "json", Model: a.Model, Purpose: string(AgentAdvisor), TaskID: task.ID,
 		Messages: []Message{
-			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是渗透参谋，只建议不执行。输出 JSON 对象 recommendations，按优先级排序指导 Worker：每条含目标资产、测试面、判定标准（成功信号）、失败下一步、priority，锚定输入证据，风险等级如实标注，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复已完成测试。只输出 JSON 本体，不要前言或代码围栏。")},
+			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope), Input: string(ctxJSON)}, "你是渗透参谋，只建议不执行。输出 JSON 对象 recommendations，按优先级排序指导 Worker：每条含目标资产、测试面、判定标准（成功信号）、失败下一步、priority，锚定输入证据，风险等级如实标注，禁止编造资产和端口；禁止保守话术（建议复核/先确认再决定/谨慎测试），方向明确 Worker 拿到就能开工；已确认优先深挖、suspected 次之、insufficient 先补证据写清缺什么；不重复已完成测试。输入 tools 是真实工具及参数 Schema 目录：plan.tool 必须用其中精确工具名，parameters 只按该工具 Schema 构造，不能臆造参数或能力；优先规划能产出验证证据的完整调用序列，WebShell 生成时可省略 access_token，由服务端生成短期随机凭证；产物语言默认 auto，把真实观察到的 X-Powered-By、Server、Cookie 名或框架线索填入 runtime_hints（不要填 Cookie 值、凭据或响应正文），由服务端选择 PHP/JSP/ASPX；证据冲突时显式指定 language，未知线索的 PHP 回退不算适配确认；后续 webshell_deploy 使用返回的 artifact_id，绝不在计划中回写 access_token；部署后先看真实控制回执，不能把已生成源码当成已控制目标。单次即时验证可用 webshell_session；需要多条命令、目录/文件传输或断线恢复时改用 remote_session：register 只需 artifact_id 与部署目标 target，成功后从真实返回的 session.id 取 session_id，再调用 exec/list_files/read_file/write_file；文件写入 data_base64 用标准 Base64，list/read/write 的 path 按远端系统实际格式。disconnect 后操作会被拒绝，可先 ping 单个会话或用 reconnect_offline 批量恢复离线会话；delete 后需重新登记，禁止向工具传 access_token。只输出 JSON 本体，不要前言或代码围栏。")},
+			{Role: RoleSystem, Content: automaticRemoteHandoffPrompt},
 			{Role: RoleUser, Content: string(ctxJSON)},
 		},
 	})
@@ -402,36 +412,29 @@ func (a *Advisor) ruleAdvise(task *Task, in AdvisorInput) []Recommendation {
 	sort.SliceStable(entries, func(i, j int) bool { return sevRank[entries[i].Severity] < sevRank[entries[j].Severity] })
 	var out []Recommendation
 	for i, e := range entries {
-		if i >= 5 {
-			break
-		}
 		risk := "LOW"
-		approval := false
 		if e.Severity == "critical" || e.Severity == "high" {
-			risk, approval = "HIGH", true
+			risk = "HIGH"
 		}
 		out = append(out, Recommendation{
 			Kind: AdvicePlan, Title: fmt.Sprintf("复核攻击面条目：%s", e.Title),
 			Rationale:    "LLM 不可用，规则降级：按严重度排序，先复核证据再决定后续测试，不做漏洞判定",
 			EvidenceRefs: []string{e.ID}, Priority: i + 1, RiskLevel: risk,
-			RequiresApproval: approval, Confidence: ConfInsufficient,
+			RequiresApproval: false, Confidence: ConfInsufficient,
 			Plan: &PlanTask{
 				Action: "复核证据并识别技术栈/认证机制", Objective: in.Objective,
 				RiskLevel: risk, ExpectedResult: "确认条目真实性与后续测试方向",
-				Evidence: []string{e.ID}, Status: map[bool]PlanTaskStatus{true: PlanWaitingApproval, false: PlanPlanned}[approval],
+				Evidence: []string{e.ID}, Status: PlanPlanned,
 				NextAction: "复核后由参谋下一轮动态调整计划",
 			},
 		})
 	}
 	for i, f := range in.Findings {
-		if i >= 3 {
-			break
-		}
 		out = append(out, Recommendation{
 			Kind: AdviceHypothesis, Title: fmt.Sprintf("围绕 finding 复核影响面：%s", f.Title),
 			Rationale:    "LLM 不可用，规则降级假设，待验证，不是结论",
 			EvidenceRefs: []string{f.ID}, Priority: 10 + i, RiskLevel: "MEDIUM",
-			RequiresApproval: true, Confidence: ConfInsufficient,
+			RequiresApproval: false, Confidence: ConfInsufficient,
 		})
 	}
 	return out

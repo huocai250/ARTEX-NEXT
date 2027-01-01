@@ -15,7 +15,20 @@ import (
 	"testing"
 )
 
+// requireSymlinkSupport skips only the symlink-dependent assertions on hosts
+// where the process cannot create symbolic links (common on Windows without
+// Developer Mode or elevation). All path-containment code is still built and
+// exercised by the non-symlink tests on those hosts.
+func requireSymlinkSupport(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "target"), filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symbolic links are unavailable to this test process: %v", err)
+	}
+}
+
 func TestResolveConfinedBlocksTraversalAndSymlinkEscape(t *testing.T) {
+	requireSymlinkSupport(t)
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "tasks", "42")
 	outside := filepath.Join(tmp, "secret.txt")
@@ -69,6 +82,7 @@ func TestResolveConfinedBlocksTraversalAndSymlinkEscape(t *testing.T) {
 }
 
 func TestCopyRegularFileSafeSkipsSymlinksAndDeduplicates(t *testing.T) {
+	requireSymlinkSupport(t)
 	tmp := t.TempDir()
 	srcRoot := filepath.Join(tmp, "sessions", "conv-1")
 	dstRoot := filepath.Join(tmp, "tasks", "99")
@@ -140,6 +154,16 @@ func TestHostToContainerAndDataPathMapping(t *testing.T) {
 	if got := HostToContainerPath("/app/data/tasks/12", "/app/data/tasks/12"); got != "/workspace" {
 		t.Fatalf("HostToContainerPath root = %q", got)
 	}
+	// A native local DataDir may be mapped onto a POSIX host bind path. The
+	// returned host path must stay slash-separated on Windows too.
+	nativeData := t.TempDir()
+	mixed := Config{DataDir: nativeData, HostDataDir: "/srv/artex/data/"}
+	if got := mixed.MapDataPathToHost(filepath.Join(nativeData, "tasks", "12")); got != "/srv/artex/data/tasks/12" {
+		t.Fatalf("mixed local/POSIX MapDataPathToHost = %q", got)
+	}
+	if got := cleanHostDataDir("/srv/artex/data/"); got != "/srv/artex/data" {
+		t.Fatalf("POSIX host path was normalized with native separators: %q", got)
+	}
 }
 
 func TestManagerContainerIPMap(t *testing.T) {
@@ -188,6 +212,7 @@ func TestConfigFromEnvAllowNetRaw(t *testing.T) {
 }
 
 func TestEnsureWritableDirMigratesNestedFilesWithoutFollowingSymlinks(t *testing.T) {
+	requireSymlinkSupport(t)
 	tmp := t.TempDir()
 	outside := filepath.Join(tmp, "outside-secret.txt")
 	if err := os.WriteFile(outside, []byte("secret"), 0o400); err != nil {

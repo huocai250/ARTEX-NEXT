@@ -27,11 +27,15 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// maxAuthVerifyBodyBytes 限制一次账户验证读取的 HTTP 响应体。
+// 表单验证只检查登录页/提交结果中的密码框标记；超过上限时只保留
+// 已读前缀，并禁止仅凭“没在前缀里看到密码框”宣布认证成功。
+const maxAuthVerifyBodyBytes = maxResponseDrainBytes
+
 func authHTTPClient(scope Scope, acct *TestAccountAuth) *http.Client {
 	return &http.Client{
-		Timeout: 5 * time.Second,
 		Transport: &http.Transport{Proxy: nil,
-			DialContext: SafeDialContext(scope, 3*time.Second),
+			DialContext: SafeDialContext(scope, 0),
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12,
 				InsecureSkipVerify: acct.AllowSelfSigned}}, //nolint:gosec // 显式自签选项（审批绑定）
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -72,8 +76,13 @@ func httpFormVerify(ctx context.Context, scope Scope, target string,
 		res.Detail = "表单基线请求失败: " + Redact(err.Error())
 		return res, nil
 	}
-	baseBody, _ := io.ReadAll(io.LimitReader(baseResp.Body, 256<<10))
+	baseBody, baseTruncated, baseReadErr := readHTTPBodyLimited(baseResp.Body, maxAuthVerifyBodyBytes)
 	_ = baseResp.Body.Close()
+	if baseReadErr != nil {
+		res.Status = "auth_error"
+		res.Detail = "表单基线响应读取失败: " + Redact(baseReadErr.Error())
+		return res, nil
+	}
 	uf := acct.FormUsernameField
 	if uf == "" {
 		uf = "username"
@@ -92,8 +101,13 @@ func httpFormVerify(ctx context.Context, scope Scope, target string,
 		res.Detail = "表单登录请求失败: " + Redact(err.Error())
 		return res, nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	body, postTruncated, postReadErr := readHTTPBodyLimited(resp.Body, maxAuthVerifyBodyBytes)
 	_ = resp.Body.Close()
+	if postReadErr != nil {
+		res.Status = "auth_error"
+		res.Detail = "表单登录响应读取失败: " + Redact(postReadErr.Error())
+		return res, nil
+	}
 	if loginPath == "" {
 		loginPath = "/login"
 	}
@@ -117,12 +131,16 @@ func httpFormVerify(ctx context.Context, scope Scope, target string,
 			res.Status = "auth_rejected"
 			res.Detail = "测试账户表单登录后仍重定向回登录页"
 		}
-	case resp.StatusCode >= 200 && resp.StatusCode < 300 && hasPw(baseBody) && !hasPw(body):
+	case resp.StatusCode >= 200 && resp.StatusCode < 300 && hasPw(baseBody) && !hasPw(body) && !postTruncated:
 		res.Status = "auth_validated"
 		res.Detail = "测试账户表单登录通过（响应不再含密码框）"
 	case resp.StatusCode >= 200 && resp.StatusCode < 300 && hasPw(body):
 		res.Status = "auth_rejected"
 		res.Detail = "测试账户表单登录后仍回登录表单"
+	case resp.StatusCode >= 200 && resp.StatusCode < 300 && (baseTruncated || postTruncated):
+		res.Status = "auth_inconclusive"
+		res.Detail = fmt.Sprintf("表单登录响应超过 %d 字节验证读取上限，仅检查了响应前缀，无法确认认证结果",
+			maxAuthVerifyBodyBytes)
 	default:
 		res.Status = "auth_inconclusive"
 		res.Detail = fmt.Sprintf("表单登录响应不确定（基线 HTTP %d，提交 %d）",
@@ -212,7 +230,9 @@ func winrmVerify(ctx context.Context, scope Scope, target string,
 		if err != nil {
 			return 0, "", err
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		// WinRM 只依据状态码和认证挑战头判断；排空正文仅用于复用连接。
+		// 最多读取固定窗口，避免超大响应或无限流拖住验证。
+		_, _ = io.CopyN(io.Discard, resp.Body, maxResponseDrainBytes)
 		_ = resp.Body.Close()
 		return resp.StatusCode, resp.Header.Get("WWW-Authenticate"), nil
 	}
@@ -263,7 +283,7 @@ func sshVerify(ctx context.Context, scope Scope, target string,
 		}
 	}
 	res := &AuthVerifyResult{Protocol: acct.Protocol, Username: acct.Username}
-	dial := SafeDialContext(scope, 3*time.Second)
+	dial := SafeDialContext(scope, 0)
 	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		res.Status = "auth_error"
@@ -271,12 +291,10 @@ func sshVerify(ctx context.Context, scope Scope, target string,
 		return res, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	var fingerprint string
 	cfg := &ssh.ClientConfig{
-		User:    acct.Username,
-		Auth:    []ssh.AuthMethod{ssh.Password(secret)},
-		Timeout: 5 * time.Second,
+		User: acct.Username,
+		Auth: []ssh.AuthMethod{ssh.Password(secret)},
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)
 			if acct.AllowSelfSigned {
@@ -492,7 +510,7 @@ func smbVerify(ctx context.Context, scope Scope, target string,
 		}
 	}
 	res := &AuthVerifyResult{Protocol: acct.Protocol, Username: acct.Username}
-	dial := SafeDialContext(scope, 3*time.Second)
+	dial := SafeDialContext(scope, 0)
 	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		res.Status = "auth_error"
@@ -500,7 +518,6 @@ func smbVerify(ctx context.Context, scope Scope, target string,
 		return res, nil
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	// NEGOTIATE（SMB 2.0.2/2.1，避免 3.1.1 预认证上下文）。
 	negBody := make([]byte, 36)
 	binary.LittleEndian.PutUint16(negBody[0:], 36)

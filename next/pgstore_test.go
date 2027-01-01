@@ -59,11 +59,13 @@ func (r *fakeRows) Close() error { return nil }
 func (r *fakeRows) Err() error   { return nil }
 
 type fakePGDB struct {
-	execs   []string
-	applied map[int]string
-	quota   map[string]int
-	limit   int
-	txCount int
+	execs    []string
+	applied  map[int]string
+	quota    map[string]int
+	limit    int
+	txCount  int
+	fofaRows [][]any
+	fofaExec [][]any
 }
 
 func newFakePGDB() *fakePGDB { return &fakePGDB{applied: map[int]string{}, quota: map[string]int{}} }
@@ -78,6 +80,9 @@ func (f *fakePGDB) ExecContext(ctx context.Context, q string, args ...any) (sql.
 	}
 	if strings.Contains(q, "DROP TABLE IF EXISTS next_schema_migrations") {
 		f.applied = map[int]string{}
+	}
+	if strings.Contains(q, "INSERT INTO next_fofa_targets") {
+		f.fofaExec = append(f.fofaExec, args)
 	}
 	return nil, nil
 }
@@ -111,6 +116,8 @@ func (f *fakePGDB) QueryContext(ctx context.Context, q string, args ...any) (Row
 		return &fakeRows{data: [][]any{{int64(2), int64(100), int64(50),
 			int64(0), int64(0), int64(0), 0.01, int64(0), int64(0),
 			int64(0), int64(0), int64(0)}}}, nil
+	case strings.Contains(q, "FROM next_fofa_targets"):
+		return &fakeRows{data: f.fofaRows}, nil
 	case strings.Contains(q, "count(*)"):
 		return &fakeRows{data: [][]any{{3}}}, nil
 	default:
@@ -140,7 +147,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(done) != 9 || f.txCount != 9 { // 0001-0009
+	if len(done) != 11 || f.txCount != 11 { // 0001-0011
 		t.Fatalf("migrate done=%v tx=%d", done, f.txCount)
 	}
 	// 幂等：再跑无待迁移
@@ -162,7 +169,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rolled) != 4 || rolled[0] != 9 || rolled[1] != 8 || rolled[2] != 7 || rolled[3] != 6 {
+	if len(rolled) != 6 || rolled[0] != 11 || rolled[1] != 10 || rolled[2] != 9 || rolled[3] != 8 || rolled[4] != 7 || rolled[5] != 6 {
 		t.Fatalf("rollback=%v", rolled)
 	}
 	if _, ok := f.applied[7]; ok {
@@ -180,8 +187,10 @@ func TestPGQuotaAndStores(t *testing.T) {
 			t.Fatalf("consume %d used=%d err=%v", i, used, err)
 		}
 	}
-	if _, err := s.Consume(ctx, "task-1", AgentAdvisor, 2); !errors.Is(err, ErrQuotaExceeded) {
-		t.Fatalf("want quota exceeded, got %v", err)
+	// 旧的代理配额上限已移除；超出历史 limit 仍只记录真实用量，不拒绝调用。
+	used, err := s.Consume(ctx, "task-1", AgentAdvisor, 2)
+	if err != nil || used != 3 {
+		t.Fatalf("legacy quota must only account usage: used=%d err=%v", used, err)
 	}
 	if err := s.SaveEntries(ctx, "task-1", []SurfaceEntry{{ID: "e1", AssetID: "a1", EvidenceRef: "ev1"}}); err != nil {
 		t.Fatal(err)

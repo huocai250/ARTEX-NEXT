@@ -9,6 +9,7 @@ import (
 // A task sandbox can write its own workspace, so it can replace "uploads" with a
 // symlink. The control-plane copy must not follow it out of dstRoot.
 func TestCopyRegularFileSafeRefusesSymlinkedDestination(t *testing.T) {
+	requireSymlinkSupport(t)
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -27,6 +28,7 @@ func TestCopyRegularFileSafeRefusesSymlinkedDestination(t *testing.T) {
 }
 
 func TestOpenRegularInRootRefusesSymlinkAndFIFO(t *testing.T) {
+	requireSymlinkSupport(t)
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "jwt.key")
 	if err := os.WriteFile(secret, []byte("s"), 0o600); err != nil {

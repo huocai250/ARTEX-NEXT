@@ -274,8 +274,9 @@ func TestStreamHTTPErrorRedactsKey(t *testing.T) {
 	if strings.Contains(err.Error(), "sk-live-secret-value") {
 		t.Fatalf("错误信息泄漏密钥: %v", err)
 	}
-	if len(err.Error()) > 400 {
-		t.Fatalf("错误信息未截断: %d 字节", len(err.Error()))
+	// 未达到配置上限的错误体保留完整上下文；只有超限才追加截断标记。
+	if !strings.Contains(err.Error(), strings.Repeat("x", 1000)) {
+		t.Fatalf("未超限错误信息不应被截断: %d 字节", len(err.Error()))
 	}
 	// Complete 同样不泄漏。
 	if _, err := a.Complete(context.Background(), Request{

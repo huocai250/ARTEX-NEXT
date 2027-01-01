@@ -190,7 +190,7 @@ type Intranet struct {
 	Logger     *Logger
 }
 
-// SetDiscover 发现运行时开关（六项开关之一（默认开））：nil=关。
+// SetDiscover 更新发现实现；传入 nil 显式关闭内网发现。
 func (in *Intranet) SetDiscover(fn func(ctx context.Context, task *Task) ([]HostAsset, error)) {
 	in.discoverMu.Lock()
 	in.Discover = fn
@@ -218,13 +218,7 @@ func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput)
 		}
 		input.Hosts = hosts
 	}
-	max := in.MaxHosts
-	if max <= 0 {
-		max = 1000
-	}
-	if len(input.Hosts) > max {
-		return nil, fmt.Errorf("next: 主机数 %d 超上限 %d", len(input.Hosts), max)
-	}
+	// 主机数不再截断；MaxHosts 仅为兼容字段。
 	// 凭据记录不含明文标记的脱敏校验仍保留。
 	hostByID := map[string]HostAsset{}
 	for _, h := range input.Hosts {
@@ -570,7 +564,7 @@ func (in *Intranet) Assess(ctx context.Context, task *Task, input IntranetInput)
 			Title: task.Title, Scope: scopeSummary(task.Scope), Input: string(summaryInput),
 		}, "你是授权内网评估分析器，只分析不执行，输出 JSON 摘要，禁止编造。")
 		resp, err := in.LLM.Complete(ctx, Request{
-			Capability: "json", MaxTokens: 8192, Model: in.Model, Purpose: string(AgentIntranet), TaskID: task.ID,
+			Capability: "json", Model: in.Model, Purpose: string(AgentIntranet), TaskID: task.ID,
 			Messages: []Message{
 				{Role: RoleSystem, Content: system},
 				{Role: RoleUser, Content: string(summaryInput)},

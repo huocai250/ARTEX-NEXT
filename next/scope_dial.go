@@ -61,11 +61,9 @@ var lookupIPs = func(ctx context.Context, host string) ([]net.IP, error) {
 }
 
 // SafeDialContext 返回普通拨号函数：不按 Scope 拒绝，允许私网/回环；
-// 保留解析后逐 IP 钉住拨号（正常 DNS 行为）与端口合法性/超时处理。
-func SafeDialContext(_ Scope, timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
+// 保留解析后逐 IP 钉住拨号（正常 DNS 行为）与端口合法性。
+// timeout 仅为签名兼容保留；拨号不设内部超时，由调用方 ctx 管理。
+func SafeDialContext(_ Scope, _ time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -86,7 +84,7 @@ func SafeDialContext(_ Scope, timeout time.Duration) func(ctx context.Context, n
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("next: %s 无解析结果", host)
 		}
-		dialer := &net.Dialer{Timeout: timeout}
+		dialer := &net.Dialer{}
 		var lastErr error
 		for _, ip := range ips {
 			conn, err := dialer.DialContext(ctx, network,
@@ -163,13 +161,10 @@ func validatedDial(ctx context.Context, _ Scope, dialer DialFunc, addr string) (
 
 // providerHTTPClient LLM Provider HTTP client：跨主机重定向剥敏感头
 // （Authorization/Cookie/API Key 类），防密钥随重定向外送。
-func providerHTTPClient(timeout time.Duration) *http.Client {
+func providerHTTPClient(_ time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: timeout,
+		// Timeout 仅保留签名兼容；请求生命周期由调用方 ctx 管理。
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return http.ErrUseLastResponse
-			}
 			stripSensitiveOnCrossHostRedirect(req, via)
 			return nil
 		},

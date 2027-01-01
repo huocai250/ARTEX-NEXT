@@ -38,8 +38,53 @@ func TestToolRegisterValidateInjection(t *testing.T) {
 	if err := sys.RegisterBuiltins(); err != nil {
 		t.Fatal(err)
 	}
-	if len(sys.Defs()) != 10 {
-		t.Fatalf("内置工具应 10 个，实际 %d", len(sys.Defs()))
+	if len(sys.Defs()) != 30 {
+		t.Fatalf("内置工具应 30 个（含 web_surface、api_surface、param_probe、sqli_probe、cors_probe、redirect_probe、ssti_probe、xss_probe、command_injection_probe、path_traversal_probe、crlf_probe、webshell_deploy、remote_session、payload_transform、corpus_search、security_skill 与 miansha_control），实际 %d", len(sys.Defs()))
+	}
+	if ok, _ := sys.Health("web_surface"); !ok {
+		t.Fatal("web_surface 应映射到进程内只读接口线索采集适配器")
+	}
+	if ok, _ := sys.Health("api_surface"); !ok {
+		t.Fatal("api_surface 应映射到进程内同源 OpenAPI/Swagger 只读契约发现适配器")
+	}
+	if ok, _ := sys.Health("crlf_probe"); !ok {
+		t.Fatal("crlf_probe 应映射到进程内匿名响应头注入信号探测适配器")
+	}
+	if ok, _ := sys.Health("param_probe"); !ok {
+		t.Fatal("param_probe 应映射到进程内查询参数有界探测适配器")
+	}
+	if ok, _ := sys.Health("sqli_probe"); !ok {
+		t.Fatal("sqli_probe 应映射到进程内 GET 参数 SQL 注入信号探测适配器")
+	}
+	if ok, _ := sys.Health("cors_probe"); !ok {
+		t.Fatal("cors_probe 应映射到进程内匿名 CORS 响应头策略探测适配器")
+	}
+	if ok, _ := sys.Health("redirect_probe"); !ok {
+		t.Fatal("redirect_probe 应映射到进程内匿名 Location 重定向信号探测适配器")
+	}
+	if ok, _ := sys.Health("ssti_probe"); !ok {
+		t.Fatal("ssti_probe 应映射到进程内匿名模板算术求值信号探测适配器")
+	}
+	if ok, _ := sys.Health("xss_probe"); !ok {
+		t.Fatal("xss_probe 应映射到进程内匿名 HTML 惰性反射信号探测适配器")
+	}
+	if ok, _ := sys.Health("command_injection_probe"); !ok {
+		t.Fatal("command_injection_probe 应映射到进程内无害 shell 算术回显信号探测适配器")
+	}
+	if ok, _ := sys.Health("path_traversal_probe"); !ok {
+		t.Fatal("path_traversal_probe 应映射到进程内匿名路径遍历证明结构信号探测适配器")
+	}
+	if ok, _ := sys.Health("remote_session"); !ok {
+		t.Fatal("remote_session 应映射到进程内真实远控适配器")
+	}
+	if ok, _ := sys.Health("payload_transform"); !ok {
+		t.Fatal("payload_transform 应映射到进程内真实变形适配器")
+	}
+	if ok, _ := sys.Health("security_skill"); !ok {
+		t.Fatal("security_skill 应映射到进程内方法卡目录")
+	}
+	if ok, _ := sys.Health("miansha_control"); !ok {
+		t.Fatal("miansha_control 应映射到共享的 MianSha 控制面")
 	}
 	if ok, _ := sys.Health("dns_lookup"); !ok {
 		t.Fatal("内置适配器工具应 healthy")
@@ -128,8 +173,13 @@ func TestToolMockExecuteParseRedact(t *testing.T) {
 	if res.ExecutionStatus != "ok" || len(res.Findings) != 1 || res.ExitCode != 0 {
 		t.Fatalf("结构化结果错误: %+v", res)
 	}
-	if strings.Contains(res.RawOutput, "abc123secret") || !strings.Contains(res.RawOutput, "[truncated]") {
-		t.Fatalf("输出应脱敏截断: %q", res.RawOutput)
+	// MaxOutput 现仅兼容保留，报告输出不再按旧上限截断；凭据脱敏仍必须生效，
+	// 并如实披露未截断，不能伪装成保存了完整原始输出。
+	if strings.Contains(res.RawOutput, "abc123secret") || !strings.Contains(res.RawOutput, "***") {
+		t.Fatalf("输出应保持脱敏: %q", res.RawOutput)
+	}
+	if res.OutputTruncated || res.RawOutput != `{"findings":[{"title":"x"}],"note":"token=***"}` {
+		t.Fatalf("当前契约应保留完整且脱敏的报告输出: %+v", res)
 	}
 	if len(runner.argv) != 3 || runner.argv[2] != "a.example.com" {
 		t.Fatalf("mock 应收到参数数组: %v", runner.argv)

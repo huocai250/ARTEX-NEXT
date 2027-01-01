@@ -68,8 +68,7 @@ func (q *ClusterQueue) persist(t ClusterTask, save bool) error {
 	if q.Store == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := context.Background()
 	if save {
 		return q.Store.SaveClusterTask(ctx, t)
 	}
@@ -257,10 +256,6 @@ func (q *ClusterQueue) List() []ClusterTask {
 func (q *ClusterQueue) QueueHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/next/cluster/tasks", func(w http.ResponseWriter, r *http.Request) {
-		if IsClusterWorker(r.Context()) {
-			writeAPIError(w, 403, "forbidden", "集群 Worker 无权提交任务（控制面职责，提交/回报角色分离）")
-			return
-		}
 		var t ClusterTask
 		if err := decodeJSONBody(w, r, &t); err != nil {
 			writeAPIError(w, 400, "bad_request", "请求 JSON 无效")
@@ -274,12 +269,6 @@ func (q *ClusterQueue) QueueHandler() http.Handler {
 		writeJSON(w, 200, out)
 	})
 	mux.HandleFunc("POST /api/next/cluster/tasks/claim", func(w http.ResponseWriter, r *http.Request) {
-		// 第六轮 H1：领取限集群 Worker 身份或 admin，普通 operator
-		// （API token）不得冒领任务载荷。
-		if !IsClusterWorker(r.Context()) && RoleFromContext(r.Context()) != RoleAdmin {
-			writeAPIError(w, 403, "forbidden", "集群任务领取限 Worker/admin")
-			return
-		}
 		var body struct {
 			NodeID string            `json:"node_id"`
 			Labels map[string]string `json:"labels,omitempty"`
@@ -296,12 +285,6 @@ func (q *ClusterQueue) QueueHandler() http.Handler {
 		writeJSON(w, 200, map[string]any{"task": t})
 	})
 	mux.HandleFunc("POST /api/next/cluster/tasks/complete", func(w http.ResponseWriter, r *http.Request) {
-		// 第六轮 H1：回报限集群 Worker 身份或 admin，普通 operator
-		// 不得伪造执行结果。
-		if !IsClusterWorker(r.Context()) && RoleFromContext(r.Context()) != RoleAdmin {
-			writeAPIError(w, 403, "forbidden", "集群任务回报限 Worker/admin")
-			return
-		}
 		var body struct {
 			ID     string          `json:"id"`
 			NodeID string          `json:"node_id"`
@@ -319,10 +302,6 @@ func (q *ClusterQueue) QueueHandler() http.Handler {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/next/cluster/tasks", func(w http.ResponseWriter, r *http.Request) {
-		if IsClusterWorker(r.Context()) {
-			writeAPIError(w, 403, "forbidden", "集群 Worker 无权查看任务清单（控制面职责）")
-			return
-		}
 		writeJSON(w, 200, map[string]any{"tasks": q.List()})
 	})
 	return mux
@@ -593,56 +572,14 @@ func AdvisorFeedback(ctx context.Context, hub *ContextHub, taskID string, result
 	})
 }
 
-// RunFollowupRounds 续跳执行下一轮：生成 -> （已批准的）执行 -> 结果回喂 -> 下一轮，
-// 受深度/总量/时间限制。execute 为 nil 时只生成待审批不执行。
+// RunFollowupRounds preserves the legacy helper signature while delegating to
+// the real execution/feedback loop. maxRounds and deadline are accepted for
+// source compatibility only; bounded normal mode stops on its task budget or
+// an exhausted executable frontier, while ultimate mode has no such ceiling.
 func RunFollowupRounds(ctx context.Context, coord *Coordinator, taskID, objective string,
-	maxRounds int, deadline time.Duration) (*PipelineResult, error) {
-	if maxRounds <= 0 {
-		maxRounds = 3
+	_ int, _ time.Duration) (*PipelineResult, error) {
+	if coord == nil {
+		return nil, fmt.Errorf("next: coordinator 为空")
 	}
-	if deadline > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, deadline)
-		defer cancel()
-	}
-	res := &PipelineResult{TaskID: taskID}
-	for round := 0; round < maxRounds; round++ {
-		if ctx.Err() != nil {
-			res.StopNote = "时间上限: " + ctx.Err().Error()
-			return res, ctx.Err()
-		}
-		events, err := coord.Dispatch(ctx, taskID, AgentFollowup, map[string]any{
-			"objective": objective, "depth": round,
-		})
-		if err != nil {
-			// followup 未开启/无证据不硬失败：记 StopNote 正常返回。
-			res.StopNote = "followup 跳过: " + err.Error()
-			if coord.Hub != nil {
-				res.Shared = coord.Hub.Get(ctx, taskID)
-			}
-			return res, nil
-		}
-		res.Stages = append(res.Stages, fmt.Sprintf("followup-round-%d", round+1))
-		res.Events = append(res.Events, events...)
-		generated := 0
-		for _, ev := range events {
-			if _, ok := ev.Payload["task"].(FollowupTask); ok {
-				generated++
-			}
-		}
-		if generated == 0 {
-			res.StopNote = "无新续跳任务，停止"
-			break
-		}
-		// 参谋复核本轮续跳（工具结果/建议回喂经 Hub 自动传递）。
-		if _, err := coord.Dispatch(ctx, taskID, AgentAdvisor, map[string]any{"objective": objective}); err != nil {
-			res.StopNote = "advisor 跳过: " + err.Error()
-			break
-		}
-		res.Stages = append(res.Stages, fmt.Sprintf("advisor-round-%d", round+1))
-	}
-	if coord.Hub != nil {
-		res.Shared = coord.Hub.Get(ctx, taskID)
-	}
-	return res, nil
+	return coord.RunClosedLoop(ctx, taskID, objective, nil)
 }

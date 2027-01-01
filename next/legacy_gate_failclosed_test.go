@@ -485,7 +485,7 @@ func TestRealArgvMatching(t *testing.T) {
 	}
 }
 
-// Strategy 独立编排：规则计划含依赖链与审批分级。
+// Strategy 独立编排：规则计划含依赖链与风险标签，但审批已移除。
 func TestStrategyAgentPlan(t *testing.T) {
 	reg := NewToolRegistry()
 	tools := NewToolSystem(reg)
@@ -506,13 +506,19 @@ func TestStrategyAgentPlan(t *testing.T) {
 	if len(res.Plans) == 0 || len(res.Waves) == 0 {
 		t.Fatalf("策略计划为空: %+v", res)
 	}
-	var sawApproval bool
+	var sawHigh, sawPlanned bool
 	for _, p := range res.Plans {
 		if p.Status == PlanWaitingApproval {
-			sawApproval = true
+			t.Fatalf("审批已移除，计划不应等待审批: %+v", p)
+		}
+		if p.Status == PlanPlanned {
+			sawPlanned = true
+		}
+		if p.RiskLevel == "HIGH" && p.Tool == "vuln_scan" {
+			sawHigh = true
 		}
 	}
-	if !sawApproval {
-		t.Fatalf("high 条目应有待审批计划: %+v", res.Plans)
+	if !sawPlanned || !sawHigh {
+		t.Fatalf("应生成直接执行的 PLANNED 计划并保留 HIGH/vuln_scan 风险标签: %+v", res.Plans)
 	}
 }

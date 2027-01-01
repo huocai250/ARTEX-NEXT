@@ -229,14 +229,7 @@ func (c LLMConfig) Validate() error {
 				return fmt.Errorf("next: provider %s 请求头 %s 的密钥引用无效", p.Name, k)
 			}
 		}
-		// 第十一轮低项：LLM 上限放宽（重试 10→32、并发 256→4096，
-		// 仍保留 sanity 天花板防误填；部署方显式配置优先）。
-		if p.MaxRetries < 0 || p.MaxRetries > 32 || p.MaxConcurrent < 0 || p.MaxConcurrent > 4096 {
-			return fmt.Errorf("next: provider %s 重试/并发配置越界（重试<=32、并发<=4096）", p.Name)
-		}
-		if p.TimeoutSec < 0 || p.TimeoutSec > 3600 {
-			return fmt.Errorf("next: provider %s timeout_sec 越界（<=3600）", p.Name)
-		}
+		// 重试/并发/超时字段仅兼容保存，不在此按数值设门槛。
 	}
 	models := map[string]bool{}
 	for _, m := range c.Models {
@@ -312,6 +305,9 @@ type LLMStack struct {
 	Prices      *PriceTable
 	Gateways    map[string]*GatewayRuntime // GatewayEntry 生产消费（配额/审计/健康）
 	Budget      *BudgetGuard               // Agent/任务/项目用量统计（永不阻断）
+	// Policy enforces the operator's selected task budget at model-call time.
+	// Nil keeps legacy library/test callers unbudgeted.
+	Policy *ExecutionModeManager
 	// TaskResolver 按任务 ID 解析任务（用来补 ProjectID 归集用量），
 	// 生产接线注入 TaskManager.Get；为空时只用配置预算。
 	TaskResolver func(taskID string) (*Task, error)
@@ -331,14 +327,11 @@ func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback 
 	gwRuntimes := map[string]*GatewayRuntime{}
 	for _, g := range cfg.Gateways {
 		rt := &GatewayRuntime{Entry: g, Healthy: g.Enabled}
-		// 网关并发配额：MaxConcurrent 经 Provider 配置传导，此处默认 8。
-		rt.sem = make(chan struct{}, 8)
+		// 网关不设并发配额。
 		gwRuntimes[g.Name] = rt
 	}
 	for _, p := range cfg.Providers {
-		if !p.Enabled {
-			continue
-		}
+		// enabled 仅展示；所有已配置 Provider 均接入运行栈。
 		to := time.Duration(p.TimeoutSec) * time.Second
 		adapter, err := NewProviderClient(ProviderConfig{
 			Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
@@ -352,8 +345,8 @@ func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback 
 		if gw == "" {
 			gw = p.Name
 		}
-		// GatewayEntry 真接线：网关 BaseURL/AuthEnv 覆盖 Provider 入口，
-		// 停用网关阻断其下全部 Provider，请求经网关配额/审计/健康记录。
+		// GatewayEntry 真接线：网关 BaseURL/AuthEnv 覆盖 Provider 入口；
+		// enabled 仅展示，不再阻断，请求照常记录审计/健康/用量。
 		if rt, ok := gwRuntimes[gw]; ok {
 			if rt.Entry.BaseURL != "" || rt.Entry.AuthEnv != "" {
 				ov := ProviderConfig{
@@ -496,14 +489,15 @@ func (c agentClient) route(req Request) (RouteRequest, Request, error) {
 	return rr, req, nil
 }
 
-func (c agentClient) charge(req Request, resp Response) {
+func (c agentClient) charge(req Request, resp Response) (cost float64, priced bool) {
 	s := c.stack
-	if s.Budget == nil {
-		return
-	}
 	rec := UsageRecord{TaskID: req.TaskID, Purpose: req.Purpose, Model: resp.Model, Usage: resp.Usage}
 	if info, ok := s.Registry.Get(resp.Model); ok {
 		rec.Cost = info.Cost(resp.Usage)
+		cost, priced = rec.Cost, true
+	}
+	if s.Budget == nil {
+		return cost, priced
 	}
 	_ = s.Budget.Charge("agent:"+string(c.kind), rec)
 	if req.TaskID != "" {
@@ -512,6 +506,33 @@ func (c agentClient) charge(req Request, resp Response) {
 	if req.ProjectID != "" {
 		_ = s.Budget.Charge("project:"+req.ProjectID, rec)
 	}
+	return cost, priced
+}
+
+func (c agentClient) admit(req Request) (*BudgetPermit, error) {
+	if c.stack.Policy == nil || req.TaskID == "" || req.Purpose == "connection-test" {
+		return nil, nil
+	}
+	return c.stack.Policy.BeginTaskCall(req.TaskID, EstimateNextRequestTokens(req), req.MaxTokens)
+}
+
+func settleNextPermit(permit *BudgetPermit, req Request, resp Response, cost float64, priced bool) {
+	if permit == nil {
+		return
+	}
+	total := int64(resp.Usage.Total())
+	out := int64(resp.Usage.OutputTokens)
+	in := total - out
+	if total == 0 {
+		// Some OpenAI-compatible relays omit usage. Never account such a call
+		// as free: fall back to the preflight estimate and produced text.
+		in = int64(EstimateNextRequestTokens(req))
+		out = int64(EstimateTokens(resp.Text))
+		if out == 0 && len(resp.ToolCalls) > 0 {
+			out = int64(len(resp.ToolCalls) * 16)
+		}
+	}
+	permit.Settle(BudgetSettlement{InputTokens: in, OutputTokens: out, Cost: cost, Priced: priced, EstOutput: int64(EstimateTokens(resp.Text))})
 }
 
 func (c agentClient) Complete(ctx context.Context, req Request) (Response, error) {
@@ -519,11 +540,23 @@ func (c agentClient) Complete(ctx context.Context, req Request) (Response, error
 	if err != nil {
 		return Response{}, err
 	}
-	resp, err := c.stack.Router.Complete(ctx, rr, req)
-	if err == nil {
-		c.charge(req, resp)
+	permit, err := c.admit(req)
+	if err != nil {
+		return Response{}, err
 	}
-	return resp, err
+	if permit != nil && permit.MaxOutput > 0 && (req.MaxTokens <= 0 || req.MaxTokens > permit.MaxOutput) {
+		req.MaxTokens = permit.MaxOutput
+	}
+	resp, err := c.stack.Router.Complete(ctx, rr, req)
+	if err != nil {
+		if permit != nil {
+			permit.Release()
+		}
+		return resp, err
+	}
+	cost, priced := c.charge(req, resp)
+	settleNextPermit(permit, req, resp, cost, priced)
+	return resp, nil
 }
 
 // StreamComplete 流式主链路：Router 流式选路→用量记账（不做预算拦截）。
@@ -533,11 +566,27 @@ func (c agentClient) StreamComplete(ctx context.Context, req Request,
 	if err != nil {
 		return err
 	}
-	resp, err := c.stack.Router.StreamComplete(ctx, rr, req, onChunk)
-	if err == nil {
-		c.charge(req, resp)
+	permit, err := c.admit(req)
+	if err != nil {
+		return err
 	}
-	return err
+	if permit != nil && permit.MaxOutput > 0 && (req.MaxTokens <= 0 || req.MaxTokens > permit.MaxOutput) {
+		req.MaxTokens = permit.MaxOutput
+	}
+	resp, err := c.stack.Router.StreamComplete(ctx, rr, req, onChunk)
+	if err != nil {
+		if permit != nil {
+			if resp.Usage.Total() > 0 {
+				settleNextPermit(permit, req, resp, 0, false)
+			} else {
+				permit.Release()
+			}
+		}
+		return err
+	}
+	cost, priced := c.charge(req, resp)
+	settleNextPermit(permit, req, resp, cost, priced)
+	return nil
 }
 
 // ModelIDs 返回已启用模型 ID（排序，供管理中心展示）。

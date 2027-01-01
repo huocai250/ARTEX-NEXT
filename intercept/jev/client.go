@@ -446,5 +446,11 @@ func (c Config) TestConnection(ctx context.Context) (time.Duration, string, erro
 	if err != nil {
 		return 0, "", err
 	}
-	return time.Since(start), a.Message, nil
+	elapsed := time.Since(start)
+	if elapsed <= 0 {
+		// Windows' wall clock can be coarser than a loopback round trip. Keep
+		// successful probes strictly positive for latency displays and callers.
+		elapsed = time.Nanosecond
+	}
+	return elapsed, a.Message, nil
 }

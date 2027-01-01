@@ -14,6 +14,7 @@ import (
 // Regression for the task #13 follow-up review: a sandbox can plant symlinks in
 // its workspace; the control-plane file tools must never follow them out.
 func TestConfinedFileToolsRefuseSymlinkEscape(t *testing.T) {
+	requireSymlinkSupport(t)
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "jwt.key")
 	if err := os.WriteFile(secret, []byte("TOPSECRET-KEY\n"), 0o600); err != nil {

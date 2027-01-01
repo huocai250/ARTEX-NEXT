@@ -8,7 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
@@ -219,11 +219,14 @@ func detectDeployDir(hostDataDir string) string {
 	if raw == "" {
 		return ""
 	}
-	clean := filepath.Clean(raw)
-	if !filepath.IsAbs(clean) || clean == "/path/to/ARTEX/data" || filepath.Base(clean) != "data" {
+	// ARTEX_HOST_DATA_DIR is the path inside the Linux host used for bind
+	// mounts. Parse it with the slash-path package even when the server binary
+	// runs on Windows (for example during local development or tests).
+	clean := path.Clean(raw)
+	if !path.IsAbs(clean) || clean == "/path/to/ARTEX/data" || path.Base(clean) != "data" {
 		return ""
 	}
-	dir := filepath.Dir(clean)
+	dir := path.Dir(clean)
 	if dir == "" || dir == "/" || dir == "." {
 		return ""
 	}

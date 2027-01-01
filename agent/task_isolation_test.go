@@ -12,6 +12,7 @@ import (
 )
 
 func TestLocalFileToolsIsolateTaskAFromTaskBAndHostTmp(t *testing.T) {
+	requireSymlinkSupport(t)
 	base := t.TempDir()
 	taskARoot := ensureRunDir(base, 1, 0)
 	taskARun := ensureRunDir(base, 1, 11)

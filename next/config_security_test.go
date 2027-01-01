@@ -17,7 +17,7 @@ import (
 	"testing"
 )
 
-// H1+低7: llm/test 纳入 admin，viewer 不可读 LLM 配置。
+// H1+低7: requiredRole 保留审计标签，但 APIMiddleware 不再按角色拒绝请求。
 func TestLLMTestAdminAndViewerConfig(t *testing.T) {
 	if got := requiredRole("POST", "/api/next/llm/test"); got != RoleAdmin {
 		t.Fatalf("llm/test 最低角色应 admin，得 %s", got)
@@ -48,10 +48,10 @@ func TestLLMTestAdminAndViewerConfig(t *testing.T) {
 		body   string
 		want   int
 	}{
-		{RoleViewer, "GET", "/api/next/llm/config", "", 403},
+		{RoleViewer, "GET", "/api/next/llm/config", "", 200},
 		{RoleOperator, "GET", "/api/next/llm/config", "", 200},
-		{RoleOperator, "POST", "/api/next/llm/test", `{"provider":"local","model":"m1"}`, 403},
-		{RoleViewer, "POST", "/api/next/llm/test", `{"provider":"local","model":"m1"}`, 403},
+		{RoleOperator, "POST", "/api/next/llm/test", `{"provider":"local","model":"m1"}`, 200},
+		{RoleViewer, "POST", "/api/next/llm/test", `{"provider":"local","model":"m1"}`, 200},
 		{RoleAdmin, "POST", "/api/next/llm/test", `{"provider":"local","model":"m1"}`, 200},
 	} {
 		role := tc.role
@@ -462,19 +462,25 @@ func TestEgressNoDNSGate(t *testing.T) {
 	}
 }
 
-// 低8: 集群提交/回报角色分离 + node 绑定。
-func TestClusterRoleSeparationAndNodeBinding(t *testing.T) {
+// 低8: 集群兼容队列不按身份拒绝，但必须保持领取节点绑定。
+func TestClusterQueueNodeBindingWithoutRoleGates(t *testing.T) {
 	reg := NewClusterRegistry()
 	q := NewClusterQueue(reg)
 	h := q.QueueHandler()
 	workerCtx := WithClusterWorker(context.Background())
-	// Worker 身份提交：403。
+	// Worker 身份上下文中的兼容提交仍可进入队列。
 	req := httptest.NewRequest("POST", "/api/next/cluster/tasks",
 		strings.NewReader(`{"task_id":"t1","kind":"tool"}`)).WithContext(workerCtx)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 403 {
-		t.Fatalf("Worker 提交应 403，得 %d", rec.Code)
+	if rec.Code != 200 {
+		t.Fatalf("集群兼容提交不应因 Worker 身份拒绝，got %d", rec.Code)
+	}
+	var workerOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &workerOut); err != nil || workerOut.ID == "" {
+		t.Fatalf("兼容提交应返回任务 ID: %s (%v)", rec.Body.String(), err)
 	}
 	// 控制面提交（无节点，pending）：200。
 	code, out := call(t, h, "POST", "/api/next/cluster/tasks",
@@ -483,6 +489,9 @@ func TestClusterRoleSeparationAndNodeBinding(t *testing.T) {
 		t.Fatalf("控制面提交应 200，得 %d %v", code, out)
 	}
 	taskID := out["id"].(string)
+	if taskID == "" || taskID == workerOut.ID {
+		t.Fatalf("两次兼容提交应有各自任务 ID: worker=%q control=%q", workerOut.ID, taskID)
+	}
 	// 未领取直接回报：拒。
 	if err := q.Complete(taskID, "n1", nil, ""); err == nil {
 		t.Fatal("未领取任务回报应拒")
@@ -491,24 +500,24 @@ func TestClusterRoleSeparationAndNodeBinding(t *testing.T) {
 	_ = reg.Register(Node{ID: "n1", Addr: "http://n1", Capacity: 1})
 	_ = reg.Register(Node{ID: "n2", Addr: "http://n2", Capacity: 1})
 	claimed, ok := q.Claim("n2", nil)
-	if !ok || claimed.NodeID != "n2" {
+	if !ok || claimed.ID != workerOut.ID || claimed.NodeID != "n2" {
 		t.Fatalf("Claim 应绑定领取者 n2: %+v %v", claimed, ok)
 	}
 	// 空 node / 错 node 回报：拒；绑定 node 回报：成功。
-	if err := q.Complete(taskID, "", nil, ""); err == nil {
+	if err := q.Complete(workerOut.ID, "", nil, ""); err == nil {
 		t.Fatal("空 node_id 回报应拒")
 	}
-	if err := q.Complete(taskID, "n1", nil, ""); err == nil {
+	if err := q.Complete(workerOut.ID, "n1", nil, ""); err == nil {
 		t.Fatal("错 node 回报应拒")
 	}
-	if err := q.Complete(taskID, "n2", json.RawMessage(`{"ok":true}`), ""); err != nil {
+	if err := q.Complete(workerOut.ID, "n2", json.RawMessage(`{"ok":true}`), ""); err != nil {
 		t.Fatalf("绑定 node 回报应成功: %v", err)
 	}
-	// Worker 身份看清单：403。
+	// 同一身份上下文读取兼容清单也不应被令牌或角色门拒绝。
 	req = httptest.NewRequest("GET", "/api/next/cluster/tasks", nil).WithContext(workerCtx)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 403 {
-		t.Fatalf("Worker 看清单应 403，得 %d", rec.Code)
+	if rec.Code != 200 {
+		t.Fatalf("集群兼容清单不应因 Worker 身份拒绝，got %d", rec.Code)
 	}
 }

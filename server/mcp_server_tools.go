@@ -43,7 +43,7 @@ func intParam(desc string) map[string]any {
 }
 
 func (s *Server) mcpTools() []mcpTool {
-	return []mcpTool{
+	return append([]mcpTool{
 		{
 			Name: "list_tasks", Scope: db.APIScopeRead,
 			Description: "列出任务，最新的在前。可按企业、任务分类、状态筛选——「某个项目的任务」即某企业或某分类下的任务。" +
@@ -156,7 +156,7 @@ func (s *Server) mcpTools() []mcpTool {
 			}, "task_id"),
 			Run: s.mcpAddTaskHint,
 		},
-	}
+	}, s.mcpNextTools()...)
 }
 
 // --- access ---

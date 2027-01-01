@@ -376,11 +376,25 @@ func TestRepair13L1OpenAPIAndLimits(t *testing.T) {
 	if got := ExecMaxOutputFromEnv(func(string) string { return "" }); got != MaxExecOutput {
 		t.Fatalf("默认捕获上限应 1MiB，得 %d", got)
 	}
-	// ExecRunner 显式上限真截断。
-	out, _, err := ExecRunner{MaxOutput: 16}.Run(context.Background(),
-		[]string{"sh", "-c", "printf '0123456789abcdefghijklmnopqrstuvwxyz'"})
-	if err != nil || !strings.Contains(out, "truncated") || len(out) > 64 {
-		t.Fatalf("ExecRunner 上限未生效: %q %v", out, err)
+	// MaxOutput 仅为兼容字段，旧捕获上限不再截断真实命令输出。
+	// 用测试进程自身作为跨平台 helper，避免依赖 Windows 上不存在的 sh。
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = os.Getenv
+	t.Setenv("ARTEX_NEXT_EXEC_HELPER", "1")
+	want := "0123456789abcdefghijklmnopqrstuvwxyz"
+	out, code, err := ExecRunner{MaxOutput: 16}.Run(context.Background(),
+		[]string{exe, "-test.run=^TestExecRunnerUnlimitedOutputHelper$"})
+	if err != nil || code != 0 || out != want {
+		t.Fatalf("ExecRunner 不应再截断: code=%d len=%d out=%q err=%v", code, len(out), out, err)
+	}
+}
+
+func TestExecRunnerUnlimitedOutputHelper(t *testing.T) {
+	if os.Getenv("ARTEX_NEXT_EXEC_HELPER") != "1" {
+		return
+	}
+	fmt.Fprint(os.Stdout, "0123456789abcdefghijklmnopqrstuvwxyz")
+	os.Exit(0)
 }

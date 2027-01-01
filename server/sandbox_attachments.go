@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	reDraftUploadPath   = regexp.MustCompile(`(?:[^\s"'\x60<>()]*?/)?drafts/([A-Za-z0-9_-]+)/uploads/([^\s"'\x60<>()（），,;；]+)`)
-	reSessionUploadPath = regexp.MustCompile(`(?:[^\s"'\x60<>()]*?/)?sessions/([A-Za-z0-9_-]+)/([^\s"'\x60<>()（），,;；]+)`)
+	reDraftUploadPath   = regexp.MustCompile(`(?:[^\s"'\x60<>()]*?[\\/])?drafts[\\/]([A-Za-z0-9_-]+)[\\/]uploads[\\/]([^\s"'\x60<>()（），,;；]+)`)
+	reSessionUploadPath = regexp.MustCompile(`(?:[^\s"'\x60<>()]*?[\\/])?sessions[\\/]([A-Za-z0-9_-]+)[\\/]([^\s"'\x60<>()（），,;；]+)`)
 	reContainerFilePath = regexp.MustCompile(`/workspace/([^\s"'\x60<>()（），,;；]+)`)
 )
 

@@ -261,6 +261,9 @@ type ToolSpec struct {
 	Name        string
 	Description string
 	Risk        RiskLevel
+	// Parameters is a copy of the registry's argument schema, exposed to the
+	// planner so models can construct valid calls instead of guessing keys.
+	Parameters []ParamSpec
 	// Targets 从参数中提取目标列表做范围校验；无目标工具（如本地计算）返回 nil。
 	Targets func(args map[string]any) []string
 	Run     func(ctx context.Context, args map[string]any) (any, error)

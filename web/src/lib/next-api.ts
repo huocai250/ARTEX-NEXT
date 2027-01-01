@@ -38,11 +38,46 @@ async function requestJSON<T>(method: string, url: string, body?: unknown): Prom
   return (await r.json()) as T;
 }
 
+// 语料导入正文是 JSONL 文本，不能再被 JSON.stringify 包成一个字符串。
+async function postRawText<T>(url: string, body: string): Promise<T> {
+  const token = auth.getToken();
+  const headers: Record<string, string> = { "Content-Type": "application/x-ndjson" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let r: Response;
+  try {
+    r = await fetch(url, { method: "POST", headers, body });
+  } catch (e) {
+    throw new NextApiError(`请求 ${url} 失败：${e instanceof Error ? e.message : String(e)}`, 0);
+  }
+  if (!r.ok) {
+    let detail = "";
+    try {
+      const b = (await r.json()) as { error?: unknown };
+      if (typeof b.error === "string" && b.error.trim()) detail = b.error.trim();
+    } catch {
+      // 非 JSON 错误响应：只报状态码。
+    }
+    throw new NextApiError(detail ? `${url} 返回 ${r.status}：${detail}` : `${url} 返回 ${r.status}`, r.status);
+  }
+  return (await r.json()) as T;
+}
+
 const getJSON = <T>(url: string) => requestJSON<T>("GET", url);
 const postJSON = <T>(url: string, body: unknown = {}) => requestJSON<T>("POST", url, body);
 
 const q = (taskId: string) => (taskId ? `?task_id=${encodeURIComponent(taskId)}` : "");
 const opt = (v: string | undefined) => (v?.trim() ? v.trim() : undefined);
+function corpusQuery(input: CorpusSearchInput): string {
+  const p = new URLSearchParams();
+  for (const key of ["query", "component", "tag", "cwe", "cve"] as const) {
+    const value = input[key]?.trim();
+    if (value) p.set(key === "query" ? "q" : key, value);
+  }
+  if (input.limit !== undefined && Number.isInteger(input.limit) && input.limit > 0)
+    p.set("limit", String(input.limit));
+  const encoded = p.toString();
+  return encoded ? `?${encoded}` : "";
+}
 
 export interface Health {
   ok: boolean;
@@ -217,8 +252,30 @@ export interface AutoPipelineStatus {
   error?: string;
   pending_approvals?: number;
   executions?: number;
+  mode?: string;
+  rounds?: number;
+  stop_reason?: string;
+  achieved?: boolean;
+  verified_evidence?: string[];
   started_at?: string;
   finished_at?: string;
+}
+export interface AutoLoopResult {
+  task_id?: string;
+  stages?: string[];
+  executions?: unknown[];
+  pending_approvals?: number;
+  deduped?: number;
+  stop_note?: string;
+  mode?: string;
+  rounds?: number;
+  round_trace?: unknown[];
+  stop_reason?: string;
+  achieved?: boolean;
+  verified_evidence?: string[];
+  remote_recovery?: RemoteReconnectReport | null;
+  error?: string;
+  code?: string;
 }
 export interface RunResult {
   run_id?: string;
@@ -594,8 +651,7 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
         provider: providerName(m.providerId),
         // m.name 是显示名（如「magpie · group/never-stuck」），未改名时
         // 保留后端 upstream_model，不能把显示名当上游模型名回写污染配置。
-        upstream_model:
-          prev.upstream_model && m.name.trim() === str(prev.name) ? prev.upstream_model : m.name.trim(),
+        upstream_model: prev.upstream_model && m.name.trim() === str(prev.name) ? prev.upstream_model : m.name.trim(),
         name: m.name.trim(),
         gateway: m.gatewayId ? gatewayName(m.gatewayId) : undefined,
         context_tokens: toInt(m.contextWindow),
@@ -614,6 +670,384 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
     fallback_model: opt(clean.fallbackModelId),
     failover_enabled: clean.failoverEnabled,
   };
+}
+
+export type ExecutionMode = "fast" | "ultimate";
+export type BudgetMode = "saver" | "balanced" | "max";
+export interface ExecutionModeOption {
+  id: ExecutionMode;
+  name: string;
+  description: string;
+  risk: string;
+}
+export interface BudgetLimits {
+  max_tokens_per_task?: number;
+  max_output_tokens?: number;
+  max_cost_per_task?: number;
+  currency: string;
+}
+export interface BudgetProfileInfo {
+  id: BudgetMode;
+  name: string;
+  description: string;
+  limits: BudgetLimits;
+}
+export interface BudgetUsage {
+  task_id: string;
+  input_tokens: number;
+  output_tokens: number;
+  reserved_tokens: number;
+  used_tokens: number;
+  cost: number;
+  priced_calls: number;
+  unpriced_calls: number;
+  completed_calls: number;
+  rejected_calls: number;
+  last_reject_reason?: string;
+}
+export interface BudgetSnapshot {
+  mode: BudgetMode;
+  currency: string;
+  profiles: BudgetProfileInfo[];
+  usage: BudgetUsage[] | null;
+}
+export interface ExecutionPolicy {
+  mode: ExecutionMode;
+  modes: ExecutionModeOption[];
+  budget: BudgetSnapshot;
+}
+export interface CorpusStats {
+  knowledge_count: number;
+  poc_count: number;
+  knowledge_target: number;
+  poc_target: number;
+  knowledge_target_met: boolean;
+  poc_target_met: boolean;
+  goals_met: boolean;
+}
+export interface CorpusSearchInput {
+  query?: string;
+  component?: string;
+  tag?: string;
+  cwe?: string;
+  cve?: string;
+  limit?: number;
+}
+export interface KnowledgeCard {
+  id: string;
+  title: string;
+  category: string;
+  component?: string;
+  cwe?: string;
+  tags?: string[];
+  summary: string;
+  body: string;
+  references?: string[];
+  source?: string;
+}
+export interface PoCRecipe {
+  id: string;
+  title: string;
+  cve?: string;
+  component: string;
+  product?: string;
+  affected_versions?: string;
+  tags?: string[];
+  summary: string;
+  verification: string;
+  prerequisites?: string[];
+  references?: string[];
+  source?: string;
+}
+export interface CorpusSearchResult<T> {
+  total: number;
+  count: number;
+  items: T[];
+}
+export interface CorpusImportReport {
+  added: number;
+  duplicates: number;
+  total: number;
+}
+export type StarLinkStatus = "running" | "completed" | "failed" | "cancelled";
+export type StarNodeStatus = "running" | "succeeded" | "failed" | "cancelled";
+export interface StarNode {
+  id: string;
+  kind: "stage" | "tool";
+  stage?: string;
+  tool?: string;
+  target?: string;
+  title?: string;
+  status: StarNodeStatus;
+  round: number;
+  started_at: string;
+  finished_at?: string;
+  duration_ms?: number;
+  events?: number;
+  recommendations?: number;
+  followup_tasks?: number;
+  findings?: number;
+  evidence?: number;
+  execution_status?: string;
+  exit_code?: number;
+  output_bytes?: number;
+  error?: string;
+}
+export interface StarEdge {
+  from: string;
+  to: string;
+  label: string;
+}
+export interface StarChain {
+  id: string;
+  task_id: string;
+  task_title?: string;
+  objective: string;
+  status: StarLinkStatus;
+  mode?: ExecutionMode;
+  rounds: number;
+  nodes: StarNode[];
+  edges: StarEdge[];
+  executed: number;
+  succeeded: number;
+  failed: number;
+  deduped?: number;
+  findings: number;
+  achieved: boolean;
+  verified_evidence?: string[];
+  stop_reason?: string;
+  stop_note?: string;
+  error?: string;
+  cancel_requested?: boolean;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+}
+export interface StarLinkList {
+  chains: StarChain[];
+  running: number;
+}
+export interface FofaStatus {
+  configured: boolean;
+  email_configured: boolean;
+  endpoint: string;
+  limits: {
+    max_queries: number;
+    max_pages: number;
+    max_page_size: number;
+    max_targets: number;
+    max_group_size: number;
+    default_group_size: number;
+  };
+}
+export interface FofaImportInput {
+  queries: string[];
+  page?: number;
+  pages?: number;
+  page_size?: number;
+  group_size?: number;
+}
+export interface FofaTaskResult {
+  id: string;
+  title: string;
+  targets: string[];
+}
+export interface FofaImportResult {
+  searched_pages: number;
+  received: number;
+  invalid: number;
+  duplicates: number;
+  already_imported: number;
+  new_targets: number;
+  imported: number;
+  truncated: boolean;
+  tasks: FofaTaskResult[];
+  warnings: string[];
+}
+
+export interface RemoteOperation {
+  id: string;
+  action: string;
+  started_at: string;
+  duration_ms: number;
+  ok: boolean;
+  exit_code?: number;
+  entries?: number;
+  bytes?: number;
+  error?: string;
+}
+
+export interface RemoteSession {
+  id: string;
+  name: string;
+  target: string;
+  task_id?: string;
+  online: boolean;
+  created_at: string;
+  updated_at: string;
+  last_seen_at?: string;
+  latency_ms?: number;
+  os?: string;
+  runtime?: string;
+  user?: string;
+  cwd?: string;
+  last_error?: string;
+  recent_operations?: RemoteOperation[];
+}
+
+export interface RemoteSessionList {
+  sessions: RemoteSession[];
+  total: number;
+  online: number;
+}
+
+export interface RemoteReconnectResult {
+  id: string;
+  name: string;
+  online: boolean;
+  error?: string;
+}
+
+export interface RemoteReconnectReport {
+  attempted: number;
+  online: number;
+  results: RemoteReconnectResult[];
+}
+
+interface RemoteRegistrationBase {
+  name: string;
+  target: string;
+  task_id: string;
+}
+
+/**
+ * 人工登记直接提交目标访问令牌；自动链路提交 webshell_generate 返回的
+ * artifact_id。二者互斥，由服务端兑换为远控会话凭据；凭据不会回传给浏览器。
+ */
+export type RemoteRegistration = RemoteRegistrationBase &
+  ({ access_token: string; artifact_id?: never } | { artifact_id: string; access_token?: never });
+
+export interface RemoteFileEntry {
+  name: string;
+  type: string;
+  size?: number;
+  writable?: boolean;
+}
+
+export interface RemoteResult {
+  ok: boolean;
+  action: string;
+  authenticated?: boolean;
+  endpoint?: string;
+  http_status?: number;
+  exit_code?: number | null;
+  function?: string;
+  output_text?: string;
+  output_base64?: string;
+  output_bytes?: number;
+  output_text_truncated?: boolean;
+  path?: string;
+  entries?: RemoteFileEntry[];
+  entry_count?: number;
+  data_base64?: string;
+  bytes?: number;
+  sha256?: string;
+  text?: string;
+  text_truncated?: boolean;
+  bytes_written?: number;
+  os?: string;
+  runtime?: string;
+  user?: string;
+  cwd?: string;
+}
+
+export type RemoteActionInput =
+  | { action: "exec"; command: string; timeout_sec?: number }
+  | { action: "list"; path: string; timeout_sec?: number }
+  | { action: "read"; path: string; timeout_sec?: number }
+  | { action: "write"; path: string; data_base64: string; timeout_sec?: number };
+
+export interface MianshaAgent {
+  id: string;
+  name: string;
+  hostname: string;
+  username: string;
+  os: string;
+  arch: string;
+  version: string;
+  last_seen?: string;
+  online: boolean;
+  pending: number;
+  inflight: number;
+  result_count: number;
+}
+
+export interface MianshaAgentList {
+  agents: MianshaAgent[];
+  total: number;
+  online: number;
+}
+
+export interface MianshaCommand {
+  id: string;
+  action: "ping" | "info" | "exec" | "list_files" | "read_file" | "write_file" | "tcp_exchange" | "tcp_scan" | "http_request";
+  task_id?: string;
+  command?: string;
+  path?: string;
+  data_base64?: string;
+  target?: string;
+  ports?: string;
+  max_bytes?: number;
+  url?: string;
+  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+  headers?: Record<string, string>;
+  insecure_tls?: boolean;
+  timeout_sec?: number;
+  created_at?: string;
+  attempts?: number;
+  lease_until?: string;
+  retry_of?: string;
+}
+
+export type MianshaCommandInput = Omit<MianshaCommand, "id" | "created_at" | "attempts" | "lease_until" | "retry_of">;
+
+export interface MianshaResult {
+  command_id: string;
+  ok: boolean;
+  exit_code?: number;
+  output?: string;
+  data_base64?: string;
+  error?: string;
+  received_at?: string;
+  cancelled?: boolean;
+}
+
+export interface MianshaCommandView {
+  id: string;
+  action?: MianshaCommand["action"];
+  task_id?: string;
+  command?: string;
+  path?: string;
+  target?: string;
+  ports?: string;
+  max_bytes?: number;
+  url?: string;
+  method?: string;
+  insecure_tls?: boolean;
+  timeout_sec?: number;
+  retry_of?: string;
+  created_at?: string;
+  attempts?: number;
+  lease_until?: string;
+  status: "pending" | "inflight" | "succeeded" | "failed" | "cancelled";
+  result?: MianshaResult;
+}
+
+export interface MianshaRevocation {
+  agent_id: string;
+  discarded_pending: number;
+  discarded_inflight: number;
+  discarded_results: number;
 }
 
 export const nextApi = {
@@ -664,13 +1098,70 @@ export const nextApi = {
     ),
   toggleSession: (enabled: boolean) =>
     postJSON<{ ok: boolean; enabled: boolean }>("/api/next/sessions/enabled", { enabled }),
-  executionMode: () =>
-    getJSON<{
-      mode: "approval" | "scoped_auto";
-      modes: { id: string; name: string; description: string; risk: string }[];
-    }>("/api/next/execution-mode"),
-  setExecutionMode: (mode: "approval" | "scoped_auto") =>
-    postJSON<{ mode: string }>("/api/next/execution-mode", { mode, confirm: true }),
+  executionMode: () => getJSON<ExecutionPolicy>("/api/next/execution-mode"),
+  setExecutionMode: (mode: ExecutionMode, budget?: BudgetMode) =>
+    postJSON<ExecutionPolicy>("/api/next/execution-mode", { mode, budget, confirm: true }),
+  resetBudgetUsage: (taskId = "") =>
+    postJSON<{ ok: boolean; task_id: string; budget: BudgetSnapshot }>("/api/next/execution-mode/budget", {
+      task_id: taskId,
+    }),
+  corpusStats: () => getJSON<CorpusStats>("/api/next/corpus/stats"),
+  searchKnowledgeCards: (input: CorpusSearchInput = {}) =>
+    getJSON<CorpusSearchResult<KnowledgeCard>>(`/api/next/corpus/knowledge${corpusQuery(input)}`),
+  searchPoCRecipes: (input: CorpusSearchInput = {}) =>
+    getJSON<CorpusSearchResult<PoCRecipe>>(`/api/next/corpus/poc${corpusQuery(input)}`),
+  importCorpus: (kind: "knowledge" | "poc", jsonl: string) =>
+    postRawText<{ ok: boolean; report: CorpusImportReport }>(
+      kind === "knowledge" ? "/api/next/corpus/knowledge/import" : "/api/next/corpus/poc/import",
+      jsonl,
+    ),
+  starlinkChains: (taskId = "") => getJSON<StarLinkList>(`/api/next/starlink${q(taskId)}`),
+  starlinkChain: (id: string) => getJSON<{ chain: StarChain }>(`/api/next/starlink/${encodeURIComponent(id)}`),
+  startStarlink: (taskId: string, objective: string) =>
+    postJSON<{ chain: StarChain }>("/api/next/starlink/run", { task_id: taskId, objective }),
+  cancelStarlink: (id: string) => postJSON<{ chain: StarChain }>(`/api/next/starlink/${encodeURIComponent(id)}/cancel`),
+  remoteSessions: () => getJSON<RemoteSessionList>("/api/next/remote/sessions"),
+  remoteSession: (id: string) =>
+    getJSON<{ session: RemoteSession }>(`/api/next/remote/sessions/${encodeURIComponent(id)}`),
+  registerRemote: (input: RemoteRegistration) =>
+    postJSON<{ session: RemoteSession }>("/api/next/remote/sessions", input),
+  pingRemote: (id: string) =>
+    postJSON<{ session: RemoteSession }>(`/api/next/remote/sessions/${encodeURIComponent(id)}/ping`),
+  reconnectRemotes: () => postJSON<RemoteReconnectReport>("/api/next/remote/reconnect"),
+  offlineRemote: (id: string) =>
+    postJSON<{ session: RemoteSession }>(`/api/next/remote/sessions/${encodeURIComponent(id)}/offline`),
+  removeRemote: (id: string) =>
+    requestJSON<{ deleted: boolean; id: string }>("DELETE", `/api/next/remote/sessions/${encodeURIComponent(id)}`),
+  runRemote: (id: string, input: RemoteActionInput) =>
+    postJSON<{ result: RemoteResult; session: RemoteSession }>(
+      `/api/next/remote/sessions/${encodeURIComponent(id)}/actions`,
+      input,
+    ),
+  mianshaAgents: () => getJSON<MianshaAgentList>("/api/next/miansha/agents"),
+  enqueueMiansha: (agentId: string, input: MianshaCommandInput) =>
+    postJSON<{ command: MianshaCommand }>("/api/next/miansha/commands", { agent_id: agentId, ...input }),
+  mianshaResults: (agentId: string) =>
+    getJSON<{ agent_id: string; results: MianshaResult[]; total: number }>(
+      `/api/next/miansha/results?agent_id=${encodeURIComponent(agentId)}`,
+    ),
+  mianshaCommands: (agentId: string) =>
+    getJSON<{ agent_id: string; commands: MianshaCommandView[]; total: number }>(
+      `/api/next/miansha/commands?agent_id=${encodeURIComponent(agentId)}`,
+    ),
+  cancelMiansha: (agentId: string, commandId: string) =>
+    postJSON<{ cancelled: boolean; result: MianshaResult }>("/api/next/miansha/commands/cancel", {
+      agent_id: agentId,
+      command_id: commandId,
+    }),
+  retryMiansha: (agentId: string, commandId: string) =>
+    postJSON<{ command: MianshaCommand }>("/api/next/miansha/commands/retry", {
+      agent_id: agentId,
+      command_id: commandId,
+    }),
+  revokeMiansha: (agentId: string) =>
+    requestJSON<MianshaRevocation>("DELETE", `/api/next/miansha/agents/${encodeURIComponent(agentId)}`),
+  fofaStatus: () => getJSON<FofaStatus>("/api/next/fofa/status"),
+  importFofa: (input: FofaImportInput) => postJSON<FofaImportResult>("/api/next/fofa/import", input),
   toggleCritical: (enabled: boolean) =>
     postJSON<{ ok: boolean; critical_enabled: boolean }>("/api/next/tools/critical", { enabled }),
   emergencyStop: (stop: boolean) =>
@@ -686,8 +1177,12 @@ export const nextApi = {
     ),
   task: (id: string) => getJSON<NextTask>(`/api/next/tasks/${encodeURIComponent(id)}`),
   tasks: () => getJSON<{ tasks: NextTask[] }>("/api/next/tasks"),
-  autoPipelines: () =>
-    getJSON<{ pipelines: AutoPipelineStatus[] }>("/api/next/legacy/pipelines"),
+  autoPipelines: () => getJSON<{ pipelines: AutoPipelineStatus[] }>("/api/next/legacy/pipelines"),
+  cancelAutoPipeline: (legacyTaskId: number) =>
+    postJSON<{ ok: boolean; legacy_task_id: number; status: string }>(
+      `/api/next/legacy/tasks/${legacyTaskId}/pipeline/cancel`,
+      {},
+    ),
   cancelTask: (id: string) => postJSON<{ ok: boolean }>(`/api/next/tasks/${encodeURIComponent(id)}/cancel`, {}),
   projects: () => getJSON<{ projects: NextProject[] }>("/api/next/projects"),
   createProject: (p: Omit<NextProject, "id">) => postJSON<NextProject>("/api/next/projects", p),
@@ -703,7 +1198,7 @@ export const nextApi = {
   promptDebug: (taskId = "") => getJSON<{ records: Record<string, unknown>[] }>(`/api/next/prompt-debug${q(taskId)}`),
   clusterTasks: () => getJSON<{ tasks: Record<string, unknown>[] }>("/api/next/cluster/tasks"),
   runPipeline: (taskId: string, objective: string, assets: unknown[] = []) =>
-    postJSON<Record<string, unknown>>("/api/next/pipeline", { task_id: taskId, objective, assets }),
+    postJSON<AutoLoopResult>("/api/next/pipeline", { task_id: taskId, objective, assets }),
   followupRounds: (taskId: string, objective: string, maxRounds = 3) =>
     postJSON<Record<string, unknown>>("/api/next/followup/rounds", {
       task_id: taskId,
@@ -791,13 +1286,9 @@ export const nextApi = {
       reason: opt(note) ?? "",
     }),
   // 第十二轮：批准档案导出/导入（后端整档校验，不复活已消费/过期）。
-  exportApprovalArchive: () =>
-    getJSON<Record<string, unknown>>("/api/next/approvals/archive"),
+  exportApprovalArchive: () => getJSON<Record<string, unknown>>("/api/next/approvals/archive"),
   importApprovalArchive: (archive: Record<string, unknown>) =>
-    postJSON<{ ok: boolean; imported: number; skipped: number }>(
-      "/api/next/approvals/archive",
-      archive,
-    ),
+    postJSON<{ ok: boolean; imported: number; skipped: number }>("/api/next/approvals/archive", archive),
   reject: (id: string, note?: string) =>
     postJSON<Approval>(`/api/next/approvals/${encodeURIComponent(id)}/decide`, {
       approve: false,

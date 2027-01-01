@@ -2,7 +2,6 @@
 package next
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 )
@@ -30,7 +29,7 @@ func (api *AdvisorAPI) Handler() http.Handler {
 
 func (api *AdvisorAPI) advise(w http.ResponseWriter, r *http.Request) {
 	var req advisorRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}

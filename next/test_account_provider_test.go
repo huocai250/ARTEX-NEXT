@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -206,11 +207,19 @@ func TestRepair12H2Provider(t *testing.T) {
 	if err != nil || len(cresp.ToolCalls) != 1 || customBody["top_p"] != 0.7 {
 		t.Fatalf("custom 映射下发/解析失败: %v %+v %v", err, cresp, customBody)
 	}
-	// 流式并发门：MaxConcurrent=1 时第二路流式须等待。
+	// MaxConcurrent 仅保留配置兼容，不再限制并发。两路流应同时到达上游；
+	// 用同步屏障验证，并保证失败路径也会释放 handler，避免测试清理挂死。
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseStreams := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseStreams()
+	arrived := make(chan struct{})
+	var arrivedOnce sync.Once
 	var streamCalls atomic.Int32
 	ssrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		streamCalls.Add(1)
+		if streamCalls.Add(1) >= 2 {
+			arrivedOnce.Do(func() { close(arrived) })
+		}
 		<-release
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"scan\",\"arguments\":\"{\\\"h\\\":\"}}]}}]}\n"))
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]}}]}\n"))
@@ -234,13 +243,13 @@ func TestRepair12H2Provider(t *testing.T) {
 			func(c StreamChunk) error { chunksMu <- c; return nil })
 	}
 	go run()
-	time.Sleep(100 * time.Millisecond)
 	go run()
-	time.Sleep(150 * time.Millisecond)
-	if got := streamCalls.Load(); got != 1 {
-		t.Fatalf("流式并发门未生效: 上游并发 %d", got)
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("已移除的 MaxConcurrent 门仍在阻塞请求: 上游并发 %d", streamCalls.Load())
 	}
-	close(release)
+	releaseStreams()
 	for i := 0; i < 2; i++ {
 		if err := <-done; err != nil {
 			t.Fatalf("流式失败: %v", err)
@@ -582,12 +591,12 @@ func repair12SMBServer(t *testing.T, accept bool) string {
 
 // 中低：流水线去重/截断回告/档案校验/上限可配/OpenAPI。
 func TestRepair12MediumLow(t *testing.T) {
-	// 工具输出截断回告。
+	// 旧工具输出上限字段仅兼容，不能截断真实结果。
 	ts := NewToolSystem(NewToolRegistry())
 	ts.MaxOutput = 10
 	out, truncated, n := ts.capOutputReport(strings.Repeat("x", 100))
-	if !truncated || n != 100 || !strings.Contains(out, "[truncated]") {
-		t.Fatalf("截断回告失败: %q %v %d", out, truncated, n)
+	if truncated || n != 100 || out != strings.Repeat("x", 100) || strings.Contains(out, "[truncated]") {
+		t.Fatalf("旧输出上限不应截断完整结果: len=%d %v %d", len(out), truncated, n)
 	}
 	// 上限可配。
 	env := func(k string) string {

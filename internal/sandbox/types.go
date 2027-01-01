@@ -128,7 +128,7 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	}
 	instanceID := strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_INSTANCE"))
 	if instanceID == "" {
-		sum := sha256.Sum256([]byte(filepath.Clean(hostDataDir)))
+		sum := sha256.Sum256([]byte(cleanHostDataDir(hostDataDir)))
 		instanceID = hex.EncodeToString(sum[:4])
 	}
 	return Config{
@@ -139,7 +139,7 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 		Network:            network,
 		Runtime:            strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_RUNTIME")),
 		DataDir:            filepath.Clean(dataDir),
-		HostDataDir:        filepath.Clean(hostDataDir),
+		HostDataDir:        cleanHostDataDir(hostDataDir),
 		ProxyURL:           strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_PROXY_URL")),
 		CACertPath:         strings.TrimSpace(caCertPath),
 		TransparentGateway: envBool("ARTEX_SANDBOX_TRANSPARENT", true),

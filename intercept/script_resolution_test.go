@@ -88,6 +88,7 @@ func TestGeneratedRelativeAndAppendedSnapshots(t *testing.T) {
 }
 
 func TestPythonModuleSourceResolutionWithoutExecution(t *testing.T) {
+	requireUnixReviewEnvironment(t)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	library := filepath.Join(root, "lib", "python3.12")

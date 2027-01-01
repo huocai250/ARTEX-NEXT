@@ -8,6 +8,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -154,6 +155,11 @@ type autoPipelineStatus struct {
 	Error            string   `json:"error,omitempty"`
 	PendingApprovals int      `json:"pending_approvals"`
 	Executions       int      `json:"executions,omitempty"`
+	Mode             string   `json:"mode,omitempty"`
+	Rounds           int      `json:"rounds,omitempty"`
+	StopReason       string   `json:"stop_reason,omitempty"`
+	Achieved         bool     `json:"achieved"`
+	VerifiedEvidence []string `json:"verified_evidence,omitempty"`
 	StartedAt        string   `json:"started_at,omitempty"`
 	FinishedAt       string   `json:"finished_at,omitempty"`
 }
@@ -167,21 +173,149 @@ func (s *Server) setAutoStatus(st autoPipelineStatus) {
 	if s.nextSys.auto == nil {
 		s.nextSys.auto = map[int64]autoPipelineStatus{}
 	}
-	if old, ok := s.nextSys.auto[st.LegacyTaskID]; ok {
-		if st.NextTaskID == "" {
-			st.NextTaskID = old.NextTaskID
-		}
-		if st.Title == "" {
-			st.Title = old.Title
-		}
-		if len(st.Targets) == 0 {
-			st.Targets = old.Targets
-		}
-		if st.StartedAt == "" {
-			st.StartedAt = old.StartedAt
-		}
+	s.nextSys.auto[st.LegacyTaskID] = mergeAutoPipelineStatus(s.nextSys.auto[st.LegacyTaskID], st)
+}
+
+// autoPipelineRun 是一次正在执行的旧任务自动推进。它由 autoMu 保护；取消只发出
+// context 取消信号，不把状态伪装成已停止，最终由持有该 run 的执行协程落终态。
+type autoPipelineRun struct {
+	cancel     context.CancelFunc
+	cancelling bool
+}
+
+func mergeAutoPipelineStatus(old, st autoPipelineStatus) autoPipelineStatus {
+	if st.NextTaskID == "" {
+		st.NextTaskID = old.NextTaskID
 	}
-	s.nextSys.auto[st.LegacyTaskID] = st
+	if st.Title == "" {
+		st.Title = old.Title
+	}
+	if len(st.Targets) == 0 {
+		st.Targets = old.Targets
+	}
+	if st.StartedAt == "" {
+		st.StartedAt = old.StartedAt
+	}
+	return st
+}
+
+// beginAutoPipeline 原子地登记运行实例并写入新的 running 状态。同一个旧任务
+// 同时只允许一个推进（无论自动回调还是手动重跑）；真正的停止以 ctx.Done 为准。
+func (s *Server) beginAutoPipeline(parent context.Context, legacyID int64) (context.Context, *autoPipelineRun, bool) {
+	ctx, cancel := context.WithCancel(parent)
+	run := &autoPipelineRun{cancel: cancel}
+	if s.nextSys == nil {
+		return ctx, run, true
+	}
+	ns := s.nextSys
+	ns.autoMu.Lock()
+	defer ns.autoMu.Unlock()
+	if ns.autoRuns == nil {
+		ns.autoRuns = map[int64]*autoPipelineRun{}
+	}
+	if ns.autoRuns[legacyID] != nil {
+		cancel()
+		return ctx, nil, false
+	}
+	if ns.auto == nil {
+		ns.auto = map[int64]autoPipelineStatus{}
+	}
+	ns.autoRuns[legacyID] = run
+	old := ns.auto[legacyID]
+	ns.auto[legacyID] = autoPipelineStatus{
+		LegacyTaskID: legacyID, NextTaskID: old.NextTaskID, Title: old.Title,
+		Targets: old.Targets, Status: "running", StartedAt: time.Now().Format(time.RFC3339),
+	}
+	return ctx, run, true
+}
+
+// cancelAutoPipeline 请求取消正在执行的推进。重复请求幂等；没有运行实例时
+// 返回 false，不会把一个已经正常结束的任务改写成“已取消”。
+func (s *Server) cancelAutoPipeline(legacyID int64) (autoPipelineStatus, bool) {
+	if s.nextSys == nil {
+		return autoPipelineStatus{}, false
+	}
+	ns := s.nextSys
+	ns.autoMu.Lock()
+	run := ns.autoRuns[legacyID]
+	if run == nil {
+		ns.autoMu.Unlock()
+		return autoPipelineStatus{}, false
+	}
+	st := ns.auto[legacyID]
+	if run.cancelling {
+		ns.autoMu.Unlock()
+		return st, true
+	}
+	run.cancelling = true
+	st.Status = "cancelling"
+	st.StopNote = "已请求取消，等待当前操作安全返回"
+	ns.auto[legacyID] = st
+	cancel := run.cancel
+	ns.autoMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return st, true
+}
+
+// finishAutoPipeline 只允许当前登记的 run 落终态，避免旧协程覆盖同任务的
+// 新一轮推进。无论成功、失败还是取消，运行实例都会在此时被清理。
+func (s *Server) finishAutoPipeline(legacyID int64, run *autoPipelineRun, st autoPipelineStatus) {
+	if s.nextSys == nil {
+		return
+	}
+	ns := s.nextSys
+	ns.autoMu.Lock()
+	defer ns.autoMu.Unlock()
+	if ns.autoRuns[legacyID] != run {
+		return
+	}
+	delete(ns.autoRuns, legacyID)
+	st.LegacyTaskID = legacyID
+	if ns.auto == nil {
+		ns.auto = map[int64]autoPipelineStatus{}
+	}
+	ns.auto[legacyID] = mergeAutoPipelineStatus(ns.auto[legacyID], st)
+}
+
+// updateAutoPipelineMeta 只补充展示元数据，不改变 running/cancelling 控制状态。
+func (s *Server) updateAutoPipelineMeta(legacyID int64, nextTaskID, title string, targets []string) {
+	if s.nextSys == nil {
+		return
+	}
+	ns := s.nextSys
+	ns.autoMu.Lock()
+	defer ns.autoMu.Unlock()
+	st := ns.auto[legacyID]
+	if nextTaskID != "" {
+		st.NextTaskID = nextTaskID
+	}
+	if title != "" {
+		st.Title = title
+	}
+	if len(targets) > 0 {
+		st.Targets = append([]string(nil), targets...)
+	}
+	ns.auto[legacyID] = st
+}
+
+func autoPipelineResultStatus(legacyID int64, res *next.PipelineResult) autoPipelineStatus {
+	st := autoPipelineStatus{LegacyTaskID: legacyID}
+	if res == nil {
+		return st
+	}
+	st.NextTaskID = res.TaskID
+	st.Stages = res.Stages
+	st.StopNote = res.StopNote
+	st.PendingApprovals = res.PendingApprovals
+	st.Executions = len(res.Executions)
+	st.Mode = string(res.Mode)
+	st.Rounds = res.Rounds
+	st.StopReason = string(res.StopReason)
+	st.Achieved = res.Achieved
+	st.VerifiedEvidence = res.VerifiedEvidence
+	return st
 }
 
 func (s *Server) autoStatuses() []autoPipelineStatus {
@@ -199,7 +333,9 @@ func (s *Server) autoStatuses() []autoPipelineStatus {
 }
 
 var (
-	reAutoURL    = regexp.MustCompile(`https?://[^\s'"<>\])}，。；;]+`)
+	// URL 主机可以是普通字符，也可以是带方括号的 IPv6 字面量；后者必须把
+	// 右方括号一起匹配，否则 url.Parse 会把截断的地址判为无效并漏出 Scope。
+	reAutoURL    = regexp.MustCompile(`https?://(?:\[[0-9A-Fa-f:.]+\]|[^\s'"<>\])}，。；;])+`)
 	reAutoCIDR   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\b`)
 	reAutoIP     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
 	reAutoDomain = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?::\d{1,5})?\b`)
@@ -419,28 +555,18 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 		return nil, err
 	}
 	s.authorizeTaskScope(legacyID)
-	title0 := task.Name
-	if title0 == "" {
-		title0 = task.Description
-	}
-	s.setAutoStatus(autoPipelineStatus{
-		LegacyTaskID: legacyID, Title: title0, Targets: targets,
-		Status: "running", StartedAt: time.Now().Format(time.RFC3339),
-	})
 	title := task.Name
 	if title == "" {
 		title = task.Description
 	}
+	s.updateAutoPipelineMeta(legacyID, "", title, targets)
 	nt, err := ns.unified.Ensure(next.LegacyTaskRef{
 		LegacyID: strconv.FormatInt(legacyID, 10), Title: title, Scope: scope,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.setAutoStatus(autoPipelineStatus{
-		LegacyTaskID: legacyID, NextTaskID: nt.ID, Title: title,
-		Targets: targets, Status: "running",
-	})
+	s.updateAutoPipelineMeta(legacyID, nt.ID, title, targets)
 	// 自动启动：Ensure 建的任务是 pending，Dispatch 要求 running，
 	// 不启动三大 AI 一步都跑不了（此前自动流水线在此静默失败）。
 	if nt.State == next.TaskPending || nt.State == next.TaskPaused {
@@ -512,51 +638,105 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	if objective == "" {
 		objective = task.Description
 	}
-	return ns.coord.RunPipeline(ctx, nt.ID, objective, assets)
+	// 真实闭环：执行结果回喂共享上下文后继续参谋/续跳，直到证据确认成功、
+	// 普通预算/可执行前沿耗尽，或任务被显式停止。终极模式没有人为轮次超时。
+	return ns.coord.RunClosedLoop(ctx, nt.ID, objective, assets)
 }
 
 // handleLegacyPipeline POST /api/next/legacy/tasks/{id}/pipeline
 func (s *Server) handleLegacyPipeline(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
+	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "任务 id 无效")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
+	// 生命周期由请求取消、显式取消接口或任务停止控制；普通预算限制与终极
+	// 无限制语义不靠固定墙钟时间截断。
+	ctx, run, ok := s.beginAutoPipeline(r.Context(), id)
+	if !ok {
+		writeErr(w, http.StatusConflict, "该任务已有自动推进在执行，拒绝重复启动")
+		return
+	}
+	defer run.cancel()
 	res, err := s.runLegacyPipeline(ctx, id)
+	st := autoPipelineResultStatus(id, res)
 	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			st.Status = "cancelled"
+			st.StopReason = string(next.AutomationCancelled)
+			if st.StopNote == "" {
+				st.StopNote = "自动推进已取消"
+			}
+			st.FinishedAt = time.Now().Format(time.RFC3339)
+			s.finishAutoPipeline(id, run, st)
+			writeErr(w, http.StatusConflict, st.StopNote)
+			return
+		}
+		st.Status = "failed"
+		st.Error = err.Error()
+		st.FinishedAt = time.Now().Format(time.RFC3339)
+		s.finishAutoPipeline(id, run, st)
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	if ctx.Err() != nil || (res != nil && res.StopReason == next.AutomationCancelled) {
+		st.Status = "cancelled"
+		st.StopReason = string(next.AutomationCancelled)
+		if st.StopNote == "" {
+			st.StopNote = "自动推进已取消"
+		}
+	} else {
+		st.Status = "done"
+	}
+	st.FinishedAt = time.Now().Format(time.RFC3339)
+	s.finishAutoPipeline(id, run, st)
 	writeJSON(w, http.StatusOK, res)
 }
 
 // maybeAutoPipeline 自动流水线（第十一轮 M4 默认开，=off 关）旧任务创建后自动跑闭环。
 func (s *Server) maybeAutoPipeline(legacyID int64) {
-	// 入口先落 running 记录：runLegacyPipeline 前段（子系统检查/
-	// 读任务/推导 Scope）失败时也要有记录，不能只剩日志。
-	s.setAutoStatus(autoPipelineStatus{
-		LegacyTaskID: legacyID, Status: "running",
-		StartedAt: time.Now().Format(time.RFC3339),
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
+	// beginAutoPipeline 先落 running 并登记可取消实例：即使前段（子系统
+	// 检查/读任务/推导 Scope）失败，也有完整记录且可以立即请求取消。
+	ctx, run, ok := s.beginAutoPipeline(context.Background(), legacyID)
+	if !ok {
+		return // 同一旧任务已有推进（手动或自动），不能并行跑两份。
+	}
+	defer run.cancel()
 	res, err := s.runLegacyPipeline(ctx, legacyID)
+	st := autoPipelineResultStatus(legacyID, res)
 	if err != nil {
-		s.setAutoStatus(autoPipelineStatus{
-			LegacyTaskID: legacyID, Status: "failed", Error: err.Error(),
-			FinishedAt: time.Now().Format(time.RFC3339),
-		})
+		st.FinishedAt = time.Now().Format(time.RFC3339)
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			st.Status = "cancelled"
+			st.StopReason = string(next.AutomationCancelled)
+			if st.StopNote == "" {
+				st.StopNote = "自动推进已取消"
+			}
+			s.finishAutoPipeline(legacyID, run, st)
+			log.Printf("[next] 自动流水线任务 %d 已取消", legacyID)
+			return
+		}
+		st.Status = "failed"
+		st.Error = err.Error()
+		s.finishAutoPipeline(legacyID, run, st)
 		log.Printf("[next] 自动流水线任务 %d 失败: %v", legacyID, err)
 		return
 	}
-	s.setAutoStatus(autoPipelineStatus{
-		LegacyTaskID: legacyID, NextTaskID: res.TaskID, Status: "done",
-		Stages: res.Stages, StopNote: res.StopNote,
-		PendingApprovals: res.PendingApprovals, Executions: len(res.Executions),
-		FinishedAt: time.Now().Format(time.RFC3339),
-	})
+	if ctx.Err() != nil || (res != nil && res.StopReason == next.AutomationCancelled) {
+		st.Status = "cancelled"
+		st.StopReason = string(next.AutomationCancelled)
+		if st.StopNote == "" {
+			st.StopNote = "自动推进已取消"
+		}
+	} else {
+		st.Status = "done"
+	}
+	st.FinishedAt = time.Now().Format(time.RFC3339)
+	s.finishAutoPipeline(legacyID, run, st)
+	if st.Status == "cancelled" {
+		log.Printf("[next] 自动流水线任务 %d 已取消", legacyID)
+		return
+	}
 	raw, _ := json.Marshal(res)
 	log.Printf("[next] 自动流水线任务 %d 完成: %s", legacyID, string(raw))
 }
@@ -565,4 +745,34 @@ func (s *Server) maybeAutoPipeline(legacyID int64) {
 // AI 控制中心回显：旧任务自动下发三大 AI 的状态列表。
 func (s *Server) handleAutoPipelines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pipelines": s.autoStatuses()})
+}
+
+// handleCancelAutoPipeline POST /api/next/legacy/tasks/{id}/pipeline/cancel
+// 只终止指定旧任务的推进。工具执行通过 context 接收取消；不强制杀死不响应
+// context 的底层调用，因此受理响应为 202 cancelling，最终状态由执行协程落定。
+func (s *Server) handleCancelAutoPipeline(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "任务 id 无效")
+		return
+	}
+	st, ok := s.cancelAutoPipeline(id)
+	if !ok {
+		known := false
+		for _, item := range s.autoStatuses() {
+			if item.LegacyTaskID == id {
+				known = true
+				break
+			}
+		}
+		if known {
+			writeErr(w, http.StatusConflict, "该任务没有正在执行的自动推进")
+		} else {
+			writeErr(w, http.StatusNotFound, "未找到该任务的自动推进记录")
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok": true, "legacy_task_id": id, "status": st.Status,
+	})
 }

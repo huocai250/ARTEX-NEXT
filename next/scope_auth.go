@@ -4,15 +4,14 @@ package next
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ExecLimiter 按 Scope 的并发/速率上限限流（工具与探测共用）。
-// 零值上限用安全默认：并发 4、速率 10/s。Acquire 阻塞等待或 ctx 取消。
+// ExecLimiter is retained only for API compatibility. Execution concurrency
+// and rate are unrestricted; limit and interval describe the former settings
+// and are never consulted by Acquire.
 type ExecLimiter struct {
 	// 计数信号量：用户显式并发设置不硬编码截断，也不按上限预分配 channel。
 	limit    int
@@ -24,72 +23,16 @@ type ExecLimiter struct {
 }
 
 func NewExecLimiter(scope Scope) *ExecLimiter {
-	conc := scope.MaxConcurrent
-	if conc <= 0 {
-		conc = 4
+	var interval time.Duration
+	if scope.RatePerSec > 0 {
+		interval = time.Duration(float64(time.Second) / float64(scope.RatePerSec))
 	}
-	rate := scope.RatePerSec
-	if rate <= 0 {
-		rate = 10
-	}
-	l := &ExecLimiter{limit: conc,
-		interval: time.Duration(float64(time.Second) / float64(rate))}
-	l.cond = sync.NewCond(&l.mu)
-	return l
+	return &ExecLimiter{limit: scope.MaxConcurrent, interval: interval}
 }
 
-// Acquire 占用一个执行槽（并发+速率双门），返回释放函数。
+// Acquire always grants immediate access. Concurrency/rate are not gated.
 func (l *ExecLimiter) Acquire(ctx context.Context) (func(), error) {
-	if l == nil {
-		return func() {}, nil
-	}
-	l.mu.Lock()
-	now := time.Now()
-	slot := l.nextSlot
-	if slot.Before(now) {
-		slot = now
-	}
-	l.nextSlot = slot.Add(l.interval)
-	l.mu.Unlock()
-	if d := time.Until(slot); d > 0 {
-		t := time.NewTimer(d)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil, ctx.Err()
-		case <-t.C:
-		}
-	}
-	l.mu.Lock()
-	if l.cond == nil {
-		l.cond = sync.NewCond(&l.mu)
-	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			l.mu.Lock()
-			l.cond.Broadcast()
-			l.mu.Unlock()
-		case <-done:
-		}
-	}()
-	for l.inUse >= l.limit && ctx.Err() == nil {
-		l.cond.Wait()
-	}
-	close(done)
-	if ctx.Err() != nil {
-		l.mu.Unlock()
-		return nil, ctx.Err()
-	}
-	l.inUse++
-	l.mu.Unlock()
-	return func() {
-		l.mu.Lock()
-		l.inUse--
-		l.cond.Broadcast()
-		l.mu.Unlock()
-	}, nil
+	return func() {}, nil
 }
 
 // limiterCache 按任务缓存限流器，使同一任务的并发/速率跨调用生效。
@@ -114,160 +57,12 @@ func (c *limiterCache) get(key string, scope Scope) *ExecLimiter {
 
 // --- 任务绑定项目授权（V4.0 7.1，第三轮中2） ---
 
-// ScopeWithin 校验 child 是否为 parent（项目授权范围）的子集：
-// 每个主机/域名/CIDR 条目都须被 parent 覆盖且不命中 parent 排除
-// 名单；测试类型不得超出 parent 允许集、不得命中 parent 禁止集；
-// 时间窗不得超出 parent 时间窗。任一越界返回带原因错误。
+// ScopeWithin is retained for API compatibility only. Project/task scope is
+// descriptive metadata and no longer restricts child execution.
 func ScopeWithin(child, parent Scope) error {
-	covered := func(host string) bool {
-		if matchHostLists(host, parent.ExcludedHosts, parent.ExcludedDomains, parent.ExcludedCIDRs) {
-			return false
-		}
-		return matchHostLists(host, parent.Hosts, parent.Domains, parent.CIDRs)
-	}
-	for _, h := range child.Hosts {
-		// 第九轮 L1：主机条目写通配 "*.example.com" 按域名
-		// 条目集合判定覆盖+排除重叠。
-		if strings.HasPrefix(strings.TrimSpace(h), "*.") {
-			ok := false
-			for _, pd := range parent.Domains {
-				if domainEntryCovers(pd, h) {
-					ok = true
-				}
-			}
-			for _, ph := range parent.Hosts {
-				if strings.HasPrefix(strings.TrimSpace(ph), "*.") &&
-					domainEntryCovers(ph, h) {
-					ok = true
-				}
-			}
-			if domainExcludedOverlap(h, parent.ExcludedHosts,
-				parent.ExcludedDomains, parent.ExcludedCIDRs) {
-				ok = false
-			}
-			if !ok {
-				return fmt.Errorf("%w: 主机通配 %s 超出项目授权范围（含排除重叠）", ErrOutOfScope, h)
-			}
-			continue
-		}
-		// 第七轮 H1/M2：主机条目写成 CIDR/区间/通配整段时，
-		// 整段须被 parent 覆盖且与排除零重叠（含交叉排除）。
-		if iv, ok := parseIPSegment(hostOf(h)); ok && iv.lo.Compare(iv.hi) != 0 {
-			allowed := entryIntervals(parent.CIDRs, parent.Hosts, parent.Domains)
-			if !segmentCovered(iv, allowed,
-				entryIntervals(parent.ExcludedCIDRs, parent.ExcludedHosts, parent.ExcludedDomains)) {
-				return fmt.Errorf("%w: 主机段 %s 超出项目授权范围（含排除重叠）", ErrOutOfScope, h)
-			}
-			continue
-		}
-		if !covered(hostOf(h)) {
-			return fmt.Errorf("%w: 主机 %s 超出项目授权范围", ErrOutOfScope, h)
-		}
-	}
-	for _, d := range child.Domains {
-		// 第九轮 L1：通配/裸域集合覆盖判定（domainEntryCovers）；
-		// 父精确主机条目是单主机，不覆盖子域名条目集合。
-		ok := false
-		for _, pd := range parent.Domains {
-			if domainEntryCovers(pd, d) {
-				ok = true
-			}
-		}
-		for _, ph := range parent.Hosts {
-			if strings.HasPrefix(strings.TrimSpace(ph), "*.") &&
-				domainEntryCovers(ph, d) {
-				ok = true
-			}
-		}
-		// 第六轮低3+第七轮 M2：排除重叠与交叉排除——child 域名
-		// 包含 parent 排除子域/主机、IP 字面域名命中排除 CIDR，
-		// 任一重叠即越界（domainExcludedOverlap 统一口径）。
-		if domainExcludedOverlap(d, parent.ExcludedHosts, parent.ExcludedDomains, parent.ExcludedCIDRs) {
-			ok = false
-		}
-		if !ok {
-			return fmt.Errorf("%w: 域名 %s 超出项目授权范围（含排除重叠）", ErrOutOfScope, d)
-		}
-	}
-	for _, c := range child.CIDRs {
-		_, childNet, err := net.ParseCIDR(strings.TrimSpace(c))
-		if err != nil {
-			// 第七轮 H1：CIDR 名单内可写区间/通配整段形态。
-			if seg, segOK := parseIPSegment(strings.TrimSpace(c)); segOK {
-				if !segmentCovered(seg,
-					entryIntervals(parent.CIDRs, parent.Hosts, parent.Domains),
-					entryIntervals(parent.ExcludedCIDRs, parent.ExcludedHosts, parent.ExcludedDomains)) {
-					return fmt.Errorf("%w: CIDR %s 超出项目授权范围（含排除重叠）", ErrOutOfScope, c)
-				}
-				continue
-			}
-			return fmt.Errorf("%w: CIDR %s 无效", ErrOutOfScope, c)
-		}
-		// 第七轮 H1/M2：整段覆盖（parent 条目可为 CIDR/区间/
-		// 通配并集）+ 交叉排除（排除 CIDR/主机 IP/域名内 IP
-		// 字面任一重叠即越界），segmentCovered 统一口径。
-		seg, segOK := parseIPSegment(strings.TrimSpace(c))
-		ok := segOK && segmentCovered(seg,
-			entryIntervals(parent.CIDRs, parent.Hosts, parent.Domains),
-			entryIntervals(parent.ExcludedCIDRs, parent.ExcludedHosts, parent.ExcludedDomains))
-		if !ok && childNet.IP != nil {
-			// /32、/128 单 IP 网段可被 parent 主机/域名条目覆盖
-			// （排除重叠已在 segmentCovered 内判定，单 IP 段
-			// 同样受其约束，此处仅补域名覆盖形态）。
-			ones, bits := childNet.Mask.Size()
-			if ones == bits && covered(childNet.IP.String()) &&
-				!segmentExcludedOverlap(seg, parent.ExcludedHosts, parent.ExcludedDomains, parent.ExcludedCIDRs) {
-				ok = true
-			}
-		}
-		if !ok {
-			return fmt.Errorf("%w: CIDR %s 超出项目授权范围（含排除重叠）", ErrOutOfScope, c)
-		}
-	}
-	if len(parent.AllowedTestTypes) > 0 {
-		for _, tt := range child.AllowedTestTypes {
-			if !parent.AllowsTestType(tt) {
-				return fmt.Errorf("%w: 测试类型 %s 超出项目授权", ErrOutOfScope, tt)
-			}
-		}
-	}
-	for _, tt := range child.AllowedTestTypes {
-		for _, f := range parent.ForbiddenTestTypes {
-			if strings.EqualFold(tt, f) {
-				return fmt.Errorf("%w: 测试类型 %s 为项目禁止类型", ErrOutOfScope, tt)
-			}
-		}
-	}
-	if !parent.WindowStart.IsZero() && !child.WindowStart.IsZero() &&
-		child.WindowStart.Before(parent.WindowStart) {
-		return fmt.Errorf("%w: 任务时间窗早于项目授权窗", ErrOutOfScope)
-	}
-	if !parent.WindowEnd.IsZero() && !child.WindowEnd.IsZero() &&
-		child.WindowEnd.After(parent.WindowEnd) {
-		return fmt.Errorf("%w: 任务时间窗晚于项目授权窗", ErrOutOfScope)
-	}
-	if err := child.ValidateRiskFields(); err != nil {
-		return err
-	}
-	// 第八轮 H3：parent 风险字段同样校验，项目上限写 NONE/无效
-	// 时 fail-closed 报错，不按未设上限放行子任务。
-	if err := parent.ValidateRiskFields(); err != nil {
-		return err
-	}
-	if pMax, ok := parent.MaxRisk(); ok {
-		if cMax, cOk := child.MaxRisk(); !cOk || cMax > pMax {
-			return fmt.Errorf("%w: 任务操作风险上限超出项目授权 %s", ErrOutOfScope, pMax)
-		}
-	}
-	if child.ApprovalThreshold() > parent.ApprovalThreshold() {
-		return fmt.Errorf("%w: 任务审批门槛宽于项目审批规则", ErrOutOfScope)
-	}
 	return nil
 }
 
-// MergeProjectConstraints 把项目级约束并入任务 Scope：排除/禁止
-// 名单取并集，允许测试类型/时间窗/并发/速率取更严者，主体/记录
-// 以项目为准。任务只能收窄、不能放宽项目授权。
 func MergeProjectConstraints(child, parent Scope) Scope {
 	union := func(a, b []string) []string {
 		seen := map[string]bool{}

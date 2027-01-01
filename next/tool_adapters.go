@@ -1,8 +1,7 @@
-// 内置工具真实适配（V4.0 第十一章）：进程内 Adapter 实现常规识别类工具，
-// 不依赖外部二进制；高风险工具（vuln_scan/credential_audit/
-// lateral_validation）不内置假实现，须配置外部 Path 后经 ExecRunner 执行。
-// 作者：火柴(huocai250)，AGPL-3.0。全部适配器只做授权范围内常规识别，
-// 调用前已经 ToolSystem 门控（范围/参数/审批）。
+// 内置工具真实适配：进程内 Adapter 实现常规识别、验证与报告工具，
+// 不依赖外部二进制；配置了外部 Path 时可经 ExecRunner 执行。
+// 作者：火柴(huocai250)，AGPL-3.0。适配器只做常规识别；
+// 不做范围/审批门控，也不设置超时或并发上限。
 package next
 
 import (
@@ -10,7 +9,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"sort"
@@ -111,7 +109,6 @@ func dnsLookupAdapter(ctx context.Context, args map[string]any) (any, []any, err
 
 func httpProbeAdapter(ctx context.Context, args map[string]any) (any, []any, error) {
 	target := argString(args, "target")
-	timeout := time.Duration(argInt(args, "timeout_sec", 10)) * time.Second
 	url := target
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		url = "https://" + url
@@ -120,8 +117,8 @@ func httpProbeAdapter(ctx context.Context, args map[string]any) (any, []any, err
 	if err != nil {
 		return nil, nil, err
 	}
-	// H1：重定向逐跳查 Scope、拨号逐 IP 校验防 rebinding。
-	client := SafeHTTPClient(scope, timeout, 3)
+	// 重定向跨主机剥离敏感头；响应正文保留有界前缀，避免被扫描目标用无限流耗尽内存。
+	client := SafeHTTPClient(scope, 0, 0)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		// https 失败回退 http（目标可能只有 80）。
@@ -143,7 +140,10 @@ func httpProbeAdapter(ctx context.Context, args map[string]any) (any, []any, err
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, truncated, err := readHTTPBodyLimited(resp.Body, maxHTTPProbeBodyBytes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("http_probe 读取响应体失败: %w", err)
+	}
 	title := ""
 	if i := strings.Index(strings.ToLower(string(body)), "<title>"); i >= 0 {
 		rest := string(body)[i+7:]
@@ -160,8 +160,12 @@ func httpProbeAdapter(ctx context.Context, args map[string]any) (any, []any, err
 	return map[string]any{
 		"url": url, "status": resp.StatusCode, "title": Redact(title),
 		"headers": headers, "body_bytes_read": len(body),
+		"body_truncated": truncated, "body_limit_bytes": maxHTTPProbeBodyBytes,
 	}, nil, nil
 }
+
+// maxHTTPProbeBodyBytes 足以提取常规页面标题与指纹，又不让单个响应无限占用内存。
+const maxHTTPProbeBodyBytes int64 = 512 << 10
 
 // parsePorts 解析 ports 参数：top100 展开为常规端口集，逗号/区间列表按用户显式设置展开（不硬编码截断）。
 func parsePorts(spec string) ([]int, error) {
@@ -219,26 +223,12 @@ func portScanAdapter(ctx context.Context, args map[string]any) (any, []any, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	conc := argInt(args, "concurrency", 16)
-	if conc < 1 {
-		conc = 1
-	}
-	if conc > len(ports) {
-		conc = len(ports) // 超过端口数的并发无意义，非覆盖用户设置
-	}
-	sem := make(chan struct{}, conc)
 	var wg sync.WaitGroup
-	dial := SafeDialContext(scope, 800*time.Millisecond)
+	dial := SafeDialContext(scope, 0)
 	for i, port := range ports {
 		wg.Add(1)
 		go func(i, port int) {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
 			name, _ := WellKnownService(port)
 			results[i] = result{Port: port, Service: name}
 			conn, err := dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -269,7 +259,7 @@ func tlsCheckAdapter(ctx context.Context, args map[string]any) (any, []any, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	rawConn, err := SafeDialContext(scope, 5*time.Second)(ctx, "tcp", net.JoinHostPort(host, port))
+	rawConn, err := SafeDialContext(scope, 0)(ctx, "tcp", net.JoinHostPort(host, port))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -329,12 +319,11 @@ func serviceFingerprintAdapter(ctx context.Context, args map[string]any) (any, [
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := SafeDialContext(scope, 3*time.Second)(ctx, "tcp", net.JoinHostPort(host, portStr))
+	conn, err := SafeDialContext(scope, 0)(ctx, "tcp", net.JoinHostPort(host, portStr))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	buf := make([]byte, 1024)
 	n, _ := conn.Read(buf)
 	banner := Redact(strings.TrimSpace(string(buf[:n])))
@@ -344,18 +333,34 @@ func serviceFingerprintAdapter(ctx context.Context, args map[string]any) (any, [
 	}, nil, nil
 }
 
-// builtinAdapters 内置适配器表（高风险工具不在内，防假执行）。
+// builtinAdapters 内置适配器表（每个适配器执行真实操作或返回真实错误）。
 var builtinAdapters = map[string]ToolAdapter{
-	"dns_lookup":          dnsLookupAdapter,
-	"http_probe":          httpProbeAdapter,
-	"port_scan":           portScanAdapter,
-	"tls_check":           tlsCheckAdapter,
-	"service_fingerprint": serviceFingerprintAdapter,
-	"asset_import":        assetImportReal,
-	"report_generate":     reportGenerateReal,
-	"vuln_scan":           vulnScanReal,
-	"credential_audit":    credentialAuditReal,
-	"lateral_validation":  lateralValidationReal,
+	"dns_lookup":              dnsLookupAdapter,
+	"http_probe":              httpProbeAdapter,
+	"port_scan":               portScanAdapter,
+	"tls_check":               tlsCheckAdapter,
+	"service_fingerprint":     serviceFingerprintAdapter,
+	"web_surface":             webSurfaceAdapter,
+	"api_surface":             apiSurfaceAdapter,
+	"crlf_probe":              crlfProbeAdapter,
+	"param_probe":             paramProbeAdapter,
+	"sqli_probe":              sqliProbeAdapter,
+	"cors_probe":              corsProbeAdapter,
+	"redirect_probe":          redirectProbeAdapter,
+	"ssti_probe":              sstiProbeAdapter,
+	"xss_probe":               xssProbeAdapter,
+	"command_injection_probe": commandProbeAdapter,
+	"path_traversal_probe":    traversalProbeAdapter,
+	"http_replay":             httpReplayAdapter,
+	"asset_import":            assetImportReal,
+	"report_generate":         reportGenerateReal,
+	"vuln_scan":               vulnScanReal,
+	"credential_audit":        credentialAuditReal,
+	"lateral_validation":      lateralValidationReal,
+	"webshell_generate":       webshellGenerateReal,
+	"webshell_session":        webshellSessionReal,
+	"webshell_deploy":         webShellDeployReal,
+	"payload_transform":       payloadTransformAdapter,
 }
 
 // marshalAdapterResult 适配器结果转 JSON 原始输出（保留 raw_output 复核）。

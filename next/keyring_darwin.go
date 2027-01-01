@@ -13,15 +13,12 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"time"
 )
 
 const securityBin = "/usr/bin/security"
 
 func runSecurity(ctx context.Context, stdin string, args ...string) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, securityBin, args...)
+	cmd := exec.CommandContext(ctx, securityBin, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

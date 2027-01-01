@@ -57,6 +57,12 @@ type Coordinator struct {
 	// DisableAutoExecute 关闭闭环自动执行（只生成计划/审批）。
 	DisableAutoExecute bool
 	Mode               *ExecutionModeManager // 执行模式（scoped_auto 时范围内 HIGH 自动执行）
+	// activeLoops prevents two auto-advance loops from concurrently executing
+	// the same task's frontier. sync.Map zero value is usable.
+	activeLoops sync.Map
+	// progress receives optional, ordered observations from real stage and
+	// tool execution. It is installed once by StarLink and is nil otherwise.
+	progress PipelineProgressSink
 }
 
 func NewCoordinator(tasks *TaskManager) *Coordinator {
@@ -225,6 +231,22 @@ type PipelineResult struct {
 	// Deduped 第十二轮中低项：流水线内去重跳过的重复计划数
 	// （同工具+目标+参数哈希，跨阶段只执行一次并回告）。
 	Deduped int `json:"deduped,omitempty"`
+	// Closed-loop audit: RunPipeline is one pass; RunClosedLoop continues until
+	// verified control, exhausted budget/frontier, cancellation or task stop.
+	Mode       ExecutionMode     `json:"mode,omitempty"`
+	Rounds     int               `json:"rounds,omitempty"`
+	RoundTrace []AutomationRound `json:"round_trace,omitempty"`
+	// RemoteRecovery records task-scoped persisted sessions that the closed
+	// loop attempted to restore before planning. Failed probes stay offline.
+	RemoteRecovery   *RemoteReconnectReport `json:"remote_recovery,omitempty"`
+	StopReason       AutomationStopReason   `json:"stop_reason,omitempty"`
+	Achieved         bool                   `json:"achieved"`
+	VerifiedEvidence []string               `json:"verified_evidence,omitempty"`
+	executedKeys     map[string]bool        `json:"-"`
+	// failedExecutionKeys tracks transport/protocol failures separately from
+	// completed attempts. A verified remote-session recovery may reopen only
+	// these failed keys so the same post-exploitation action can be retried.
+	failedExecutionKeys map[string]string `json:"-"`
 }
 
 // RunPipeline 闭环：攻击面 -> 参谋 -> 内网拓扑 -> 续跳（消费执行结果）-> 执行续跳计划。
@@ -240,69 +262,21 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 		return res, err
 	}
 	executed := map[string]bool{}
+	res.executedKeys = executed
 	runStage := func(kind AgentKind, input map[string]any) error {
+		c.notifyStageStarted(taskID, kind)
 		events, err := c.Dispatch(ctx, taskID, kind, input)
 		if err != nil {
 			res.StopNote = string(kind) + ": " + err.Error()
+			c.notifyStageFinished(taskID, kind, nil, err)
 			return err
 		}
 		res.Stages = append(res.Stages, string(kind))
 		res.Events = append(res.Events, events...)
-		// 直接执行本阶段产出的全部计划（不送审、不按风险分流）。
-		for _, ev := range events {
-			var plans []PlanTask
-			if rec, ok := ev.Payload["recommendation"].(Recommendation); ok && rec.Plan != nil {
-				plans = append(plans, *rec.Plan)
-			}
-			if ft, ok := ev.Payload["task"].(FollowupTask); ok {
-				plans = append(plans, ft.Plan)
-			}
-			if plan, ok := ev.Payload["plan"].(PlanTask); ok {
-				plans = append(plans, plan)
-			}
-			for _, plan := range plans {
-				if c.Tools == nil || c.DisableAutoExecute || plan.Tool == "" {
-					continue
-				}
-				// 第十二轮：去重键含参数哈希——同工具同目标
-				// 不同参数是不同计划不得误去重；跨阶段
-				// （参谋/续跳 TaskID 不同）同计划只执行一次。
-				key := plan.Tool + "|" + normalizeTarget(plan.Target) +
-					"|" + ArgsHash(plan.Tool, plan.Target, plan.Parameters)
-				if executed[key] {
-					res.Deduped++
-					continue
-				}
-				executed[key] = true
-				toolRes, execErr := c.Tools.ExecutePlan(ctx, task, plan, string(kind))
-				res.Executions = append(res.Executions, toolRes)
-				if c.Hub != nil {
-					c.Hub.Update(ctx, taskID, func(sc *SharedContext) {
-						sc.History = append(sc.History, fmt.Sprintf(
-							"pipeline execute %s -> %s status=%s exit=%d err=%v",
-							plan.Tool, plan.Target, toolRes.ExecutionStatus, toolRes.ExitCode, execErr))
-						for i, f := range toolRes.Findings {
-							if m, ok := f.(map[string]any); ok {
-								title, _ := m["title"].(string)
-								sev, _ := m["severity"].(string)
-								evRef, _ := m["evidence"].(string)
-								if title != "" {
-									sc.Findings = append(sc.Findings, Finding{
-										ID:    fmt.Sprintf("exec-%s-%d", plan.Tool, i),
-										Title: title, Severity: sev, Target: plan.Target,
-										EvidenceRef: evRef,
-									})
-								}
-							}
-						}
-					})
-				}
-				if c.Logger != nil {
-					c.Logger.WithCategory(LogTool).Info(ctx, "pipeline auto-execute",
-						"tool", plan.Tool, "target", plan.Target, "status", toolRes.ExecutionStatus)
-				}
-			}
-		}
+		// 直接执行本阶段产出的全部计划（不送审、不按风险分流）。去重键含参数
+		// 哈希；跨阶段同计划只执行一次，不同参数的调用是不同动作。
+		c.executeStagePlans(ctx, task, taskID, kind, events, executed, res)
+		c.notifyStageFinished(taskID, kind, events, nil)
 		return nil
 	}
 	if err := runStage(AgentAttackSurface, map[string]any{"assets": assets}); err != nil {

@@ -64,6 +64,10 @@ type TaskManager struct {
 	tasks map[string]*Task
 	store TaskStore // 可空（纯内存）
 	seq   int
+	// OnCancel is an optional startup-wired cleanup hook (for example, to
+	// withdraw queued outbound endpoint commands owned by the cancelled task).
+	// It runs after the cancelled state is persisted and inflight tools aborted.
+	OnCancel func(taskID string)
 }
 
 func NewTaskManager(store TaskStore) *TaskManager {
@@ -232,5 +236,8 @@ func (m *TaskManager) Cancel(id string) error {
 	}
 	CancelInflight(id)
 	CancelInflight("task:" + id)
+	if m.OnCancel != nil {
+		m.OnCancel(id)
+	}
 	return nil
 }

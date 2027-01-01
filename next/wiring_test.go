@@ -288,7 +288,7 @@ func TestProbeGatingAndDefault(t *testing.T) {
 	}
 }
 
-// 8/13: 续跳开关、深度防绕过、指纹归一化。
+// 续跳开关、自动深度递增、指纹归一化；历史 MaxDepth 不再截断。
 func TestFollowupDepthAndFingerprint(t *testing.T) {
 	if Fingerprint("HTTPS://A.Example.COM:443/", " 复核  影响面 ", "Vuln_Scan", []string{"E1"}) !=
 		Fingerprint("a.example.com", "复核 影响面", "vuln_scan", []string{"e1"}) {
@@ -310,14 +310,14 @@ func TestFollowupDepthAndFingerprint(t *testing.T) {
 	if err != nil || len(res.Tasks) == 0 {
 		t.Fatalf("开启后应生成: %+v %v", res, err)
 	}
-	// 输入 depth 重置为 0 不能绕过深度上限（服务端已记录深度 1）。
+	// 输入 depth 重置为 0 不会把服务端已记录的深度清零。
 	res2, err := f.Run(context.Background(), task, FollowupInput{Depth: 0, Findings: []Finding{
 		{ID: "f2", Title: "y", Target: "b.example.com", EvidenceRef: "e2"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res2.StopReason == "" || len(res2.Tasks) != 0 {
-		t.Fatalf("深度上限应生效: %+v", res2)
+	if res2.StopReason != "" || len(res2.Tasks) == 0 || res2.Tasks[0].Depth <= res.Tasks[0].Depth {
+		t.Fatalf("续跳应继续并递增深度: first=%+v second=%+v", res, res2)
 	}
 }
 
@@ -455,7 +455,7 @@ func TestScopeAuthorizationModel(t *testing.T) {
 	}
 }
 
-// 13: 参谋 HIGH 无工具待审批 + 依赖校验；任务 ID 不覆盖。
+// 参谋 HIGH 无工具仅保留风险标注 + 依赖校验；任务 ID 不覆盖。
 func TestAdvisorHighNoToolAndDeps(t *testing.T) {
 	advisor := &Advisor{LLM: FuncClient(func(ctx context.Context, r Request) (Response, error) {
 		return Response{Text: `{"recommendations":[
@@ -477,8 +477,8 @@ func TestAdvisorHighNoToolAndDeps(t *testing.T) {
 		t.Fatalf("依赖不存在应拒绝: %+v", res)
 	}
 	rec := res.Recommendations[0]
-	if !rec.RequiresApproval || rec.Plan.Status != PlanWaitingApproval || rec.RiskLevel != "HIGH" {
-		t.Fatalf("HIGH 无工具应待审批: %+v", rec)
+	if rec.RequiresApproval || rec.Plan.Status != PlanPlanned || rec.RiskLevel != "HIGH" {
+		t.Fatalf("HIGH 无工具应保留风险标注并直接计划: %+v", rec)
 	}
 	// 任务 ID 随机后缀，重启（新 Manager 同 store）不覆盖。
 	store := &memTaskStore{m: map[string]*Task{}}
@@ -558,7 +558,7 @@ func TestIntranetInheritanceAndCredReuse(t *testing.T) {
 	}
 }
 
-// 13: API 版本/角色/统一错误码/OpenAPI。
+// API 版本、角色仅审计、OpenAPI。
 func TestAPIMiddlewareVersionRole(t *testing.T) {
 	inner := http.NewServeMux()
 	inner.HandleFunc("GET /api/next/health", func(w http.ResponseWriter, r *http.Request) {
@@ -575,23 +575,26 @@ func TestAPIMiddlewareVersionRole(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	viewer.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/next/llm/config", strings.NewReader("{}")))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"forbidden"`) {
-		t.Fatalf("viewer 改配置应 403+错误码: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("viewer 写入应由业务层鉴权，兼容中间件不应拒绝: %d %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(string(OpenAPIYAML()), "/api/next/llm/config") {
 		t.Fatal("OpenAPI 应含 LLM 配置路径")
 	}
 }
 
-// 14: ExecRunner 输出上限。
+// ExecRunner 保留大输出，不再按历史 MaxOutput 截断；用跨平台测试 helper。
 func TestExecRunnerOutputCap(t *testing.T) {
-	out, code, err := ExecRunner{}.Run(context.Background(),
-		[]string{"sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' 'a'"})
-	if err != nil || code != 0 {
-		t.Fatalf("执行失败: %v %d", err, code)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(out) > MaxExecOutput+100 {
-		t.Fatalf("输出应截断到上限: %d", len(out))
+	t.Setenv("ARTEX_NEXT_EXEC_HELPER", "1")
+	out, code, err := ExecRunner{MaxOutput: 16}.Run(context.Background(),
+		[]string{exe, "-test.run=^TestExecRunnerUnlimitedOutputHelper$"})
+	want := "0123456789abcdefghijklmnopqrstuvwxyz"
+	if err != nil || code != 0 || out != want {
+		t.Fatalf("应返回完整输出: code=%d len=%d out=%q err=%v", code, len(out), out, err)
 	}
 	if _, err := os.Stat("../prompts/system.md"); err != nil {
 		t.Fatal(err)

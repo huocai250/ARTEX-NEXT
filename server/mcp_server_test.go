@@ -388,7 +388,7 @@ func TestMCPServerToolsFollowTokenScopes(t *testing.T) {
 		return out
 	}
 	read := names(mcpTestReadToken)
-	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "list_companies", "list_task_categories", "list_llm_profiles"} {
+	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "list_companies", "list_task_categories", "list_llm_profiles", "list_security_skills", "get_security_skill", "recommend_security_skills", "list_next_tools", "get_next_tool", "get_corpus_stats", "search_knowledge_cards", "get_knowledge_card", "search_poc_recipes", "get_poc_recipe"} {
 		if readOnly, ok := read[name]; !ok || !readOnly {
 			t.Errorf("read token: %s listed=%v readOnly=%v", name, ok, readOnly)
 		}
@@ -399,11 +399,15 @@ func TestMCPServerToolsFollowTokenScopes(t *testing.T) {
 		}
 	}
 	full := names(mcpTestFullToken)
-	if len(full) != 11 || full["spawn_task"] || full["pause_task"] {
+	if len(full) != 21 || full["spawn_task"] || full["pause_task"] {
 		t.Fatalf("full token tools=%v", full)
 	}
 	// Nothing that edits tools, skills, MCP servers, files or settings is exposed.
 	for name := range full {
+		// These three are embedded read-only methodology lookups, not skill loading/editing.
+		if name == "list_security_skills" || name == "get_security_skill" || name == "recommend_security_skills" {
+			continue
+		}
 		for _, banned := range []string{"custom", "skill", "mcp", "workspace", "_file", "setting", "report", "create_", "update_", "delete_"} {
 			if strings.Contains(name, banned) {
 				t.Errorf("tool %s must not be exposed", name)

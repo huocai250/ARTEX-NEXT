@@ -518,9 +518,9 @@ func audioMIME(format string) string {
 	}
 }
 
-// httpError 构造非 2xx 错误：截断错误体并抹掉可能被回显的密钥。
+// httpError 构造非 2xx 错误：保留完整错误体并抹掉可能被回显的密钥。
 func (a *HTTPAdapter) httpError(status int, data []byte) error {
-	msg := truncate(string(data), 300)
+	msg := string(data)
 	if key := a.apiKey(); key != "" {
 		msg = strings.ReplaceAll(msg, key, "***")
 	}
@@ -684,24 +684,30 @@ func (a *HTTPAdapter) StreamComplete(ctx context.Context, req Request, onChunk f
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return a.httpError(resp.StatusCode, data)
+		data, truncated, _ := readProviderResponse(resp.Body)
+		return a.httpError(resp.StatusCode, providerErrorBody(data, truncated))
 	}
+	stream := newBoundedProviderStream(resp.Body)
+	var streamErr error
 	switch a.cfg.Kind {
 	case "anthropic":
-		return streamAnthropic(ctx, resp.Body, onChunk)
+		streamErr = streamAnthropic(ctx, stream, onChunk)
 	case "gemini":
-		return streamGemini(ctx, resp.Body, onChunk)
+		streamErr = streamGemini(ctx, stream, onChunk)
 	default:
-		return streamOpenAI(ctx, resp.Body, onChunk)
+		streamErr = streamOpenAI(ctx, stream, onChunk)
 	}
+	if errors.Is(streamErr, errProviderStreamTooLarge) {
+		return providerStreamTooLargeError(a.cfg.Name)
+	}
+	return streamErr
 }
 
 // readSSE 按 SSE 规范读事件：data: 行累积、空行派发、EOF 派发残余。
 // handler 返回错误即中止并原样返回。
 func readSSE(r io.Reader, handler func(payload string) error) error {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), int(^uint(0)>>1))
 	var data strings.Builder
 	flush := func() error {
 		if data.Len() == 0 {

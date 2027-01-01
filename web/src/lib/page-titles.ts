@@ -1,5 +1,5 @@
 /**
- * Per-route document titles for every page under src/app (42 routes).
+ * Per-route document titles for every page under src/app (46 routes).
  *
  * Pages are almost all client components, so they cannot export Next
  * `metadata`; instead `PageTitle` (mounted in the root layout) resolves the
@@ -36,9 +36,16 @@ export const PAGE_TITLES: Record<string, PageTitleLabel> = {
   "/next/advisor": { zh: "自动参谋", en: "Auto advisor" },
   "/next/ai": { zh: "AI 控制中心", en: "AI control center" },
   "/next/attack-surface": { zh: "自动攻击面", en: "Auto attack surface" },
+  "/next/corpus": { zh: "知识与 PoC 语料", en: "Knowledge & PoC corpus" },
   "/next/followup": { zh: "自动续跳", en: "Auto follow-up" },
+  "/next/starlink": { zh: "星链协同", en: "StarLink orchestration" },
+  "/next/execution": { zh: "执行模式与预算", en: "Execution modes & budgets" },
+  "/next/automation": { zh: "自动主链路", en: "Autonomous attack loop" },
+  "/next/fofa": { zh: "FOFA 批量导入", en: "FOFA batch import" },
   "/next/intranet": { zh: "内网拓扑", en: "Intranet topology" },
   "/next/llm": { zh: "LLM 管理中心", en: "LLM management" },
+  "/next/remote": { zh: "远控工作台", en: "Remote sessions" },
+  "/next/miansha": { zh: "MianSha 端点控制台", en: "MianSha endpoint console" },
   "/next/task": { zh: "任务详情增强", en: "Enhanced task detail" },
   "/next/tools": { zh: "工具系统", en: "Tool system" },
   "/system/agents": { zh: "Agent", en: "Agents" },

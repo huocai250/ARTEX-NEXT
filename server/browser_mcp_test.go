@@ -72,6 +72,9 @@ func TestResolveStdioMCPCommand(t *testing.T) {
 }
 
 func TestStdioMCPClientUsesWorkingDirectoryAndCapturesStderr(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("fixture is a POSIX shell script; stdio MCP is exercised on Unix")
+	}
 	workDir := t.TempDir()
 	script := filepath.Join(t.TempDir(), "fake-mcp.sh")
 	body := `#!/bin/sh

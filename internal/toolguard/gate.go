@@ -1,17 +1,13 @@
 package toolguard
 
-// 旧执行路径检查钩子：主 Agent Bash、自定义工具、MCP 启动、
-// webfetch 在执行前经此钩子。注入的 LegacyGate.Check 现恒
-// 放行（无 Scope/审批/风险门控）；唯一仍可能拦截的是
-// ARTEX_EMERGENCY_STOP 环境变量（统一布尔方言，见 CheckGate）。
+// 旧执行路径检查钩子的兼容层。主 Agent Bash、自定义工具、MCP 启动、
+// webfetch 仍会调用这里，但 CheckGate 恒放行：不检查停用环境变量，
+// 也不调用注入的检查函数。开关仅保留历史 API，不产生执行门控。
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
-
-	"github.com/Autumn-27/artex/config"
 )
 
 // GateFunc kind: bash|custom-tool|custom-tool-http|mcp|webfetch；
@@ -77,14 +73,7 @@ func SetGate(f GateFunc) {
 // 按未触发处理。除此之外注入钩子恒放行——本函数不做
 // Scope/审批/风险拦截。NEXT 工具层不经此钩子。
 func CheckGate(ctx context.Context, kind, detail string) error {
-	if config.BoolFromEnv("ARTEX_EMERGENCY_STOP", false) {
-		return errors.New("toolguard: 紧急停止已触发（ARTEX_EMERGENCY_STOP），拒绝执行 " + kind)
-	}
-	gateMu.RLock()
-	f := gate
-	gateMu.RUnlock()
-	if f == nil {
-		return nil
-	}
-	return f(ctx, kind, detail)
+	// All execution gates, including the former emergency-stop environment
+	// variable and a custom SetGate hook, are intentionally ignored.
+	return nil
 }

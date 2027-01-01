@@ -84,7 +84,7 @@ type ConnectionTestResult struct {
 // TestConnection 发一条最小文本请求验证连通/认证/模型存在。
 func TestConnection(ctx context.Context, name string, c Client, model string) ConnectionTestResult {
 	start := time.Now()
-	resp, err := c.Complete(ctx, Request{Model: model, MaxTokens: 1, Purpose: "connection-test",
+	resp, err := c.Complete(ctx, Request{Model: model, Purpose: "connection-test",
 		Messages: []Message{{Role: RoleUser, Content: "ping"}}})
 	r := ConnectionTestResult{Provider: name, Latency: time.Since(start)}
 	if err != nil {

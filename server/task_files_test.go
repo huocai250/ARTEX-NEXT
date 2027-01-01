@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,6 +106,9 @@ func TestTaskFilesValidationAndMissing(t *testing.T) {
 	}
 }
 func TestTaskFilesSymlinkIsolationAndZip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires unprivileged symlinks and treats backslash as a path separator")
+	}
 	s, run, get := taskFilesFixture(t)
 	taskFileWrite(t, run, "nested/hello.txt", []byte("hello"))
 	taskFileWrite(t, run, ".hidden", []byte("hidden"))
@@ -191,7 +195,9 @@ func TestTaskFilesTextAndPreview(t *testing.T) {
 		binary, large bool
 	}{
 		{"empty", nil, false, false}, {"utf8", []byte("文本\n"), false, false},
-		{"nul", []byte{'a', 0}, true, false}, {"invalid", []byte{0xff}, true, false},
+		// "nul" is a reserved device name on Windows and cannot be used as a
+		// portable test filename; the fixture tests NUL bytes, not the name.
+		{"with-nul-byte", []byte{'a', 0}, true, false}, {"invalid", []byte{0xff}, true, false},
 		{"boundary", bytes.Repeat([]byte{'a'}, maxWorkspaceRead), false, false},
 		{"large", bytes.Repeat([]byte{'a'}, maxWorkspaceRead+1), true, true},
 	}

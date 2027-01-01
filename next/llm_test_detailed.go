@@ -43,7 +43,7 @@ func newTestProviderClient(p ProviderEntry) (Client, error) {
 	return NewProviderClient(ProviderConfig{
 		Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
 		APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
-		Timeout: 30 * time.Second, MaxRetries: 0,
+		MaxRetries: 0,
 	})
 }
 
@@ -71,7 +71,7 @@ func TestProviderQuick(ctx context.Context, p ProviderEntry, m ModelEntry, clien
 	}
 	start := time.Now()
 	resp, err := client.Complete(ctx, Request{
-		Model: upstream, MaxTokens: 1, Purpose: "connection-test",
+		Model: upstream, Purpose: "connection-test", MaxTokens: 1,
 		Messages: []Message{{Role: RoleUser, Content: "ping"}},
 	})
 	out.LatencyMS = time.Since(start).Milliseconds()
@@ -130,12 +130,13 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 		if err != nil {
 			add("base_url", false, false, err.Error(), start)
 		} else {
-			hc := providerHTTPClient(10 * time.Second)
+			hc := providerHTTPClient(0)
 			resp, err := hc.Do(req)
 			if err != nil {
 				add("base_url", false, false, err.Error(), start)
 			} else {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				// 连通性只看是否收到 HTTP 响应，不能为了等 EOF 而无限读取正文。
+				_, _ = io.CopyN(io.Discard, resp.Body, maxResponseDrainBytes)
 				resp.Body.Close()
 				baseOK = true
 				add("base_url", true, false, fmt.Sprintf("HTTP %d", resp.StatusCode), start)
@@ -168,13 +169,13 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 			for k, v := range resolveHeaders(p.CustomHeaders) {
 				req.Header.Set(k, v)
 			}
-			hc := providerHTTPClient(10 * time.Second)
+			hc := providerHTTPClient(0)
 			resp, err := hc.Do(req)
 			if err != nil {
 				add("auth", false, false, err.Error(), start)
 				add("model_exists", false, true, "认证请求失败，未能核对模型列表", start)
 			} else {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				body, truncated, readErr := readProviderResponse(resp.Body)
 				resp.Body.Close()
 				authChecked = true
 				if resp.StatusCode == 401 || resp.StatusCode == 403 {
@@ -185,25 +186,33 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 					add("model_exists", false, true, "模型列表接口异常", start)
 				} else {
 					add("auth", true, false, fmt.Sprintf("HTTP %d", resp.StatusCode), start)
-					var list struct {
-						Data []struct {
-							ID string `json:"id"`
-						} `json:"data"`
-					}
-					found := false
-					if json.Unmarshal(body, &list) == nil {
-						for _, d := range list.Data {
-							if d.ID == upstream {
-								found = true
+					if readErr != nil || truncated {
+						reason := "模型列表响应读取失败"
+						if truncated {
+							reason = fmt.Sprintf("模型列表响应超过 %d 字节上限", maxProviderResponseBytes)
+						}
+						add("model_exists", false, true, reason+"，未判断模型是否存在", start)
+					} else {
+						var list struct {
+							Data []struct {
+								ID string `json:"id"`
+							} `json:"data"`
+						}
+						found := false
+						if json.Unmarshal(body, &list) == nil {
+							for _, d := range list.Data {
+								if d.ID == upstream {
+									found = true
+								}
 							}
 						}
-					}
-					if len(list.Data) == 0 {
-						add("model_exists", false, true, "上游未返回模型列表，无法核对", start)
-					} else {
-						add("model_exists", found, false,
-							fmt.Sprintf("上游 %d 个模型，%s %s", len(list.Data), upstream,
-								map[bool]string{true: "存在", false: "不存在"}[found]), start)
+						if len(list.Data) == 0 {
+							add("model_exists", false, true, "上游未返回模型列表，无法核对", start)
+						} else {
+							add("model_exists", found, false,
+								fmt.Sprintf("上游 %d 个模型，%s %s", len(list.Data), upstream,
+									map[bool]string{true: "存在", false: "不存在"}[found]), start)
+						}
 					}
 				}
 			}
@@ -216,7 +225,7 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 	// 5) 普通文本请求（同时判定认证与 Usage）。
 	start = time.Now()
 	resp, err := client.Complete(ctx, Request{
-		Model: upstream, MaxTokens: 16, Purpose: "connection-test",
+		Model: upstream, Purpose: "connection-test",
 		Messages: []Message{{Role: RoleUser, Content: "ping，只回复 pong"}},
 	})
 	textOK := err == nil && (resp.Text != "" || len(resp.ToolCalls) > 0)
@@ -253,7 +262,7 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 	if sc, ok := client.(StreamClient); ok {
 		chunks := 0
 		serr := sc.StreamComplete(ctx, Request{
-			Model: upstream, MaxTokens: 16, Purpose: "connection-test",
+			Model: upstream, Purpose: "connection-test",
 			Messages: []Message{{Role: RoleUser, Content: "ping，只回复 pong"}},
 		}, func(StreamChunk) error { chunks++; return nil })
 		add("stream", serr == nil && chunks > 0, false,
@@ -265,7 +274,7 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 	// 7) JSON 输出。
 	start = time.Now()
 	jresp, jerr := client.Complete(ctx, Request{
-		Model: upstream, MaxTokens: 64, Purpose: "connection-test",
+		Model: upstream, Purpose: "connection-test",
 		Capability: "json", ResponseFormat: "json",
 		Messages: []Message{{Role: RoleUser, Content: `只输出 JSON 对象 {"ok":true}`}},
 	})
@@ -288,7 +297,7 @@ func TestProviderDetailed(ctx context.Context, p ProviderEntry, m ModelEntry, cl
 		add("tool_calling", false, true, "模型未声明 tool-use 能力", start)
 	} else {
 		tresp, terr := client.Complete(ctx, Request{
-			Model: upstream, MaxTokens: 128, Purpose: "connection-test",
+			Model: upstream, Purpose: "connection-test",
 			Capability: "tool-use",
 			Messages:   []Message{{Role: RoleUser, Content: "调用 ping 工具，参数 msg=hi"}},
 			Tools: []LLMTool{{Name: "ping", Description: "回显",

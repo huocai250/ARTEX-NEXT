@@ -126,11 +126,13 @@ func (api *SystemAPI) pipeline(w http.ResponseWriter, r *http.Request) {
 	if _, ok := api.runningTask(w, req.TaskID); !ok {
 		return
 	}
-	res, err := api.Coord.RunPipeline(r.Context(), req.TaskID, req.Objective, req.Assets)
+	res, err := api.Coord.RunClosedLoop(r.Context(), req.TaskID, req.Objective, req.Assets)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"task_id": res.TaskID, "stages": res.Stages, "shared": res.Shared,
 			"stop_note": res.StopNote, "error": err.Error(), "code": errorCode(err),
+			"stop_reason": res.StopReason, "rounds": res.Rounds,
+			"remote_recovery": res.RemoteRecovery,
 		})
 		return
 	}
@@ -141,6 +143,10 @@ func (api *SystemAPI) pipeline(w http.ResponseWriter, r *http.Request) {
 		"task_id": res.TaskID, "stages": res.Stages, "shared": res.Shared,
 		"executions": res.Executions, "pending_approvals": res.PendingApprovals,
 		"deduped": res.Deduped, "stop_note": res.StopNote,
+		"mode": res.Mode, "rounds": res.Rounds, "round_trace": res.RoundTrace,
+		"stop_reason": res.StopReason, "achieved": res.Achieved,
+		"verified_evidence": res.VerifiedEvidence,
+		"remote_recovery":   res.RemoteRecovery,
 	})
 }
 

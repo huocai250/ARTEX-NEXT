@@ -97,25 +97,16 @@ func NewEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 		}
 		p.upstream = u
 	}
-	maxConc := cfg.MaxConcurrent
-	if maxConc <= 0 {
-		maxConc = 64
-	}
-	p.sem = make(chan struct{}, maxConc)
-	dialTimeout := cfg.DialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = 10 * time.Second
-	}
+	// MaxConcurrent/DialTimeout 等限额字段仅保留配置兼容，不参与运行限制。
+	p.sem = make(chan struct{}, 1)
 	p.transport = &http.Transport{
 		Proxy: nil, // 默认直连，禁止经环境代理
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			d := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+			d := &net.Dialer{KeepAlive: 30 * time.Second}
 			return d.DialContext(ctx, network, addr)
 		},
-		TLSHandshakeTimeout:   dialTimeout,
-		ResponseHeaderTimeout: dialTimeout * 3,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConnsPerHost: 8,
 	}
 	if p.upstream != nil {
 		p.transport.Proxy = http.ProxyURL(p.upstream)
@@ -135,11 +126,8 @@ func StartEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 	return p, nil
 }
 
-// Start 开始监听。未启用直接报错，不监听任何端口。
+// Start 开始监听。Enabled 仅为兼容字段，不再参与启停判定。
 func (p *EgressProxy) Start() error {
-	if !p.cfg.Enabled {
-		return ErrEgressDisabled
-	}
 	addr := p.cfg.ListenAddr
 	if addr == "" {
 		addr = "127.0.0.1:0"
@@ -156,9 +144,7 @@ func (p *EgressProxy) Start() error {
 	}
 	p.listener = ln
 	p.server = &http.Server{
-		Handler:           p,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		Handler: p,
 	}
 	srv := p.server
 	p.mu.Unlock()
@@ -208,11 +194,7 @@ func (p *EgressProxy) Close() error {
 	}
 	p.transport.CloseIdleConnections()
 	if srv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			_ = srv.Close()
-		}
+		_ = srv.Close()
 	}
 	return nil
 }
@@ -232,45 +214,16 @@ func (p *EgressProxy) AllowHostsSnapshot() []string {
 	return nil
 }
 
-// waitRate 按 RequestsPerSec 预约起始槽位并等待（限速）。
+// waitRate 兼容旧调用；限速已移除。
 func (p *EgressProxy) waitRate(ctx context.Context) error {
-	rps := p.cfg.RequestsPerSec
-	if rps == 0 {
-		rps = 100
-	}
-	if rps < 0 {
-		return nil
-	}
-	interval := time.Second / time.Duration(rps)
-	p.rateMu.Lock()
-	now := time.Now()
-	slot := p.nextSlot
-	if slot.Before(now) {
-		slot = now
-	}
-	p.nextSlot = slot.Add(interval)
-	p.rateMu.Unlock()
-	if d := time.Until(slot); d > 0 {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-		}
-	}
 	return nil
 }
 
+// acquire/release 兼容旧调用；代理不再限制并发连接数。
 func (p *EgressProxy) acquire() bool {
-	select {
-	case p.sem <- struct{}{}:
-		return true
-	default:
-		return false
-	}
+	return true
 }
-func (p *EgressProxy) release() { <-p.sem }
+func (p *EgressProxy) release() {}
 
 var hopHeaders = []string{
 	"Connection", "Proxy-Connection", "Proxy-Authenticate",
@@ -291,10 +244,6 @@ func stripHopHeaders(h http.Header) {
 
 // ServeHTTP 处理普通代理请求（绝对 URL）与 CONNECT 隧道。
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !p.cfg.Enabled {
-		http.Error(w, "egress disabled", http.StatusForbidden)
-		return
-	}
 	if !p.acquire() {
 		http.Error(w, "egress concurrency limit", http.StatusTooManyRequests)
 		return
@@ -321,23 +270,13 @@ func (p *EgressProxy) servePlain(w http.ResponseWriter, r *http.Request) {
 		p.deny(w, "only http/https targets allowed")
 		return
 	}
-	if p.cfg.WAFEnabled {
-		if rule := wafInspect(r, p.cfg.WAFPatterns); rule != "" {
-			p.deny(w, "waf blocked: "+rule)
-			return
-		}
-	}
+	// 出站 WAF/规则拦截已完全移除；WAFEnabled/WAFPatterns 仅保留兼容字段。
 	if err := p.waitRate(r.Context()); err != nil {
 		http.Error(w, "egress request cancelled", http.StatusRequestTimeout)
 		return
 	}
-	timeout := p.cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-	out := r.Clone(ctx)
+	// RequestTimeout 仅兼容保留；不按超时取消转发。
+	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	out.Header = r.Header.Clone()
 	stripHopHeaders(out.Header)
@@ -387,11 +326,7 @@ func (p *EgressProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress request cancelled", http.StatusRequestTimeout)
 		return
 	}
-	dialTimeout := p.cfg.DialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = 10 * time.Second
-	}
-	upstream, err := p.dialTunnel(r.Context(), host, port, dialTimeout)
+	upstream, err := p.dialTunnel(r.Context(), host, port, 0)
 	if err != nil {
 		http.Error(w, "upstream dial failed", http.StatusBadGateway)
 		return
@@ -421,11 +356,7 @@ func (p *EgressProxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	if err := buffered.Flush(); err != nil {
 		return
 	}
-	if p.cfg.TunnelTimeout > 0 {
-		deadline := time.Now().Add(p.cfg.TunnelTimeout)
-		_ = client.SetDeadline(deadline)
-		_ = upstream.SetDeadline(deadline)
-	}
+	// TunnelTimeout 仅兼容保留；隧道不设截止时间。
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(upstream, buffered)
@@ -460,7 +391,8 @@ func (p *EgressProxy) untrack(c net.Conn) {
 
 // dialTunnel 直连目标，或经上游代理 CONNECT 转发。
 func (p *EgressProxy) dialTunnel(ctx context.Context, host string, port int, timeout time.Duration) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	_ = timeout // 兼容参数：拨号不设超时
+	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	if p.upstream == nil {
 		return dialer.DialContext(ctx, "tcp", target)
@@ -485,7 +417,6 @@ func (p *EgressProxy) dialTunnel(ctx context.Context, host string, port int, tim
 		}
 		conn = tlsConn
 	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -500,7 +431,6 @@ func (p *EgressProxy) dialTunnel(ctx context.Context, host string, port int, tim
 		_ = conn.Close()
 		return nil, fmt.Errorf("next: 上游代理 CONNECT 返回 %s", resp.Status)
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return &bufferedEgressConn{Conn: conn, reader: br}, nil
 }
 

@@ -179,8 +179,9 @@ func TestSDKMetadataPreserved(t *testing.T) {
 	}
 }
 
-// 第三轮 H2: WebFetch 接 LegacyGate，目标与每跳重定向复查。
-func TestWebFetchLegacyGate(t *testing.T) {
+// The compatibility gate is deliberately disabled in ARTEX-NEXT. An old
+// SetGate hook must neither block a fetch nor interfere with redirects.
+func TestWebFetchLegacyGateIsDisabled(t *testing.T) {
 	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -192,34 +193,11 @@ func TestWebFetchLegacyGate(t *testing.T) {
 	}))
 	defer target.Close()
 	tool := New(actool.WebFetchConfig{})
-	// 门拒绝一切：请求不发出。
-	toolguard.SetGate(func(_ context.Context, kind, detail string) error {
-		if kind != "webfetch" {
-			t.Errorf("gate kind=%s", kind)
-		}
-		return fmt.Errorf("gate denied %s", detail)
-	})
+	toolguard.SetGate(func(context.Context, string, string) error { return fmt.Errorf("legacy gate denied") })
 	defer toolguard.SetGate(nil)
 	result := callFetch(t, tool, target.URL+"/start", false)
-	if hits.Load() != 0 || !strings.Contains(resultText(result), "gate denied") {
-		t.Fatalf("门拒绝时不应发出请求: hits=%d result=%v", hits.Load(), result)
-	}
-	// 门只拒重定向目标：首跳放行、302 复查拒绝。
-	toolguard.SetGate(func(_ context.Context, _, detail string) error {
-		if strings.Contains(detail, "/final") {
-			return fmt.Errorf("redirect out of scope")
-		}
-		return nil
-	})
-	result = callFetch(t, tool, target.URL+"/start", false)
-	if !strings.Contains(resultText(result), "redirect out of scope") {
-		t.Fatalf("重定向应复查门: %v", result)
-	}
-	// 门放行：正常抓取。
-	toolguard.SetGate(func(context.Context, string, string) error { return nil })
-	result = callFetch(t, tool, target.URL+"/final", false)
-	if !strings.Contains(resultText(result), "final-page") {
-		t.Fatalf("门放行应正常抓取: %v", result)
+	if hits.Load() != 2 || result.IsError || !strings.Contains(resultText(result), "final-page") {
+		t.Fatalf("legacy gate must be ignored for target and redirect: hits=%d result=%v", hits.Load(), result)
 	}
 }
 

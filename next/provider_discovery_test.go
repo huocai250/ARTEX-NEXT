@@ -197,14 +197,13 @@ func TestRepair11M1DiscoveryMaxHosts(t *testing.T) {
 		t.Fatalf("UI 设置发现上限失败: %v %v cur=%d", err, resp.Status, cur)
 	}
 	_ = resp.Body.Close()
-	// 上限真生效：300 主机 Scope 在 256 拒、512 过展开（不真探测：
-	// 用无开放端口目标，Discover 仍会探测回环——改查展开层）。
+	// CIDR 展开不再受历史主机上限限制；设置值仍保留读取兼容。
 	assets, err := ExpandCIDRTargets("10.0.0.0/23", 512)
 	if err != nil || len(assets) != 510 {
 		t.Fatalf("/23 在 512 上限应展开 510: %d %v", len(assets), err)
 	}
-	if _, err := ExpandCIDRTargets("10.0.0.0/23", 256); err == nil {
-		t.Fatal("/23 在 256 上限应报错")
+	if assets, err := ExpandCIDRTargets("10.0.0.0/23", 256); err != nil || len(assets) != 510 {
+		t.Fatalf("历史上限不应截断或拒绝 CIDR 展开: %d %v", len(assets), err)
 	}
 }
 
@@ -405,8 +404,8 @@ func TestRepair11M4AndLowDefaults(t *testing.T) {
 		t.Fatalf("LLM 放宽上限内应通过: %v", err)
 	}
 	cfg.Providers[0].MaxConcurrent = 4097
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("LLM 超天花板应拒绝")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("历史并发上限不应恢复硬拒绝: %v", err)
 	}
 }
 

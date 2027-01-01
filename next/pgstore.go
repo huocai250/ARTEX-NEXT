@@ -182,7 +182,8 @@ func (s *PGStore) BackupSnapshot(ctx context.Context, note string) (string, erro
 		"next_advisor_hypotheses", "next_followup_chain", "next_intranet_nodes",
 		"next_intranet_edges", "next_intranet_paths", "next_cred_exposures",
 		"next_tools", "next_tool_executions", "next_llm_config", "next_approvals",
-		"next_shared_context", "next_models", "next_prompts",
+		"next_shared_context", "next_models", "next_prompts", "next_fofa_targets",
+		"next_execution_policy", "next_budget_usage",
 	}
 	for _, table := range tables {
 		// 表名来自固定白名单，非用户输入。
@@ -251,42 +252,22 @@ func (s *PGStore) RollbackTo(ctx context.Context, toVersion int) ([]int, error) 
 // --- Quota ---
 
 func (s *PGStore) Consume(ctx context.Context, taskID string, kind AgentKind, limit int) (int, error) {
-	if limit <= 0 {
-		rows, err := s.DB.QueryContext(ctx, `INSERT INTO next_agent_quota(task_id,kind,used,quota_limit)
+	// 配额只记用量，不再因 limit 拒绝。
+	rows, err := s.DB.QueryContext(ctx, `INSERT INTO next_agent_quota(task_id,kind,used,quota_limit)
 			VALUES($1,$2,1,0) ON CONFLICT(task_id,kind) DO UPDATE
 			SET used=next_agent_quota.used+1, updated_at=now() RETURNING used`, taskID, string(kind))
-		if err != nil {
-			return 0, err
-		}
-		defer rows.Close()
-		if rows.Next() {
-			var used int
-			if err := rows.Scan(&used); err != nil {
-				return 0, err
-			}
-			return used, rows.Err()
-		}
-		return 0, rows.Err()
-	}
-	rows, err := s.DB.QueryContext(ctx, `INSERT INTO next_agent_quota(task_id,kind,used,quota_limit)
-		VALUES($1,$2,1,$3) ON CONFLICT(task_id,kind) DO UPDATE
-		SET used=next_agent_quota.used+1, quota_limit=EXCLUDED.quota_limit, updated_at=now()
-		WHERE next_agent_quota.used < $3 RETURNING used`, taskID, string(kind), limit)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
+	if rows.Next() {
+		var used int
+		if err := rows.Scan(&used); err != nil {
 			return 0, err
 		}
-		return limit, ErrQuotaExceeded
+		return used, rows.Err()
 	}
-	var used int
-	if err := rows.Scan(&used); err != nil {
-		return 0, err
-	}
-	return used, rows.Err()
+	return 0, rows.Err()
 }
 
 // --- Surface / Advisor / Followup / Intranet / Tool audit ---

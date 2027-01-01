@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -103,22 +105,24 @@ func TestRepair8H1WildcardDomainEntries(t *testing.T) {
 	if !s2.legacyAllows("api.example.com") || s2.legacyAllows("example.com") {
 		t.Fatal("允许 *.example.com 应只放行子域")
 	}
-	// ScopeWithin 两侧 *. 同口径。
+	// 通配匹配与通配排除继续按上述语义工作。
 	parent := Scope{Domains: []string{"*.example.com"},
 		ExcludedDomains: []string{"*.bad.example.com"}}
-	if err := ScopeWithin(Scope{Domains: []string{"*.api.example.com"}}, parent); err != nil {
-		t.Fatalf("子集 *.api 应通过: %v", err)
+	if parent.legacyAllows("x.bad.example.com") || parent.legacyAllows("deep.bad.example.com") {
+		t.Fatal("*.bad.example.com 排除应命中其所有真子域")
 	}
-	if err := ScopeWithin(Scope{Domains: []string{"bad.example.com"}}, parent); err == nil {
-		t.Fatal("排除 *.bad 子域应拒绝")
+	if !parent.legacyAllows("bad.example.com") || !parent.legacyAllows("api.example.com") {
+		t.Fatal("排除 *.bad 不应误杀基域 bad.example.com，*.example.com 应放行真子域")
 	}
-	if err := ScopeWithin(Scope{Domains: []string{"*.example.com"}},
-		Scope{Domains: []string{"example.com"}}); err != nil {
-		t.Fatalf("*.example.com 应被裸域 example.com 覆盖: %v", err)
-	}
-	if err := ScopeWithin(Scope{Domains: []string{"example.com"}},
-		Scope{Domains: []string{"*.example.com"}}); err == nil {
-		t.Fatal("裸域 example.com 不应被通配 *.example.com 覆盖（基域不在内）")
+	// ScopeWithin 仅为兼容 API，不再拒绝任何子/父 Scope 组合。
+	for _, tc := range []struct{ child, parent Scope }{
+		{Scope{Domains: []string{"*.example.com"}}, Scope{Domains: []string{"example.com"}}},
+		{Scope{Domains: []string{"example.com"}}, Scope{Domains: []string{"*.example.com"}}},
+		{Scope{Domains: []string{"x.bad.example.com"}}, parent},
+	} {
+		if err := ScopeWithin(tc.child, tc.parent); err != nil {
+			t.Fatalf("ScopeWithin 兼容 API 不应再限制范围: child=%+v parent=%+v err=%v", tc.child, tc.parent, err)
+		}
 	}
 	// Hosts 里的 *. 条目。
 	s3 := Scope{Hosts: []string{"*.example.com"}}
@@ -127,8 +131,7 @@ func TestRepair8H1WildcardDomainEntries(t *testing.T) {
 	}
 }
 
-// H2：operator 不可自授 Scope（无 project_id 403；绑既有项目放行；
-// admin 无 project_id 可建项目）。
+// H2：角色是审计标签，不再作为建任务的前置门控。
 func TestRepair8H2OperatorCannotSelfGrant(t *testing.T) {
 	tasks := NewTaskManager(nil)
 	projects := NewMemoryProjectStore()
@@ -144,8 +147,8 @@ func TestRepair8H2OperatorCannotSelfGrant(t *testing.T) {
 	})
 	body := `{"title":"评估","scope":{"domains":["example.com"],"subject":"测试单位","record":"AUTH-1"}}`
 	if code, out := call(t, h, "POST", "/api/next/tasks", body,
-		map[string]string{"X-Role": "operator"}); code != 403 {
-		t.Fatalf("operator 无 project_id 应 403，得 %d %v", code, out)
+		map[string]string{"X-Role": "operator"}); code != 201 {
+		t.Fatalf("旧角色/项目门控已移除，operator 无 project_id 也应能建任务，得 %d %v", code, out)
 	}
 	proj := &Project{Name: "项目A", Subject: "测试单位", Record: "AUTH-2",
 		Scope: Scope{Domains: []string{"example.com"}, Subject: "测试单位", Record: "AUTH-2"}}
@@ -261,18 +264,31 @@ func TestRepair8IntersectPartialOverlap(t *testing.T) {
 	}
 }
 
-// 中低：Domains 进发现（剥 *.）；超上限截断回告报错不静默。
-func TestRepair8DomainsDiscoveryAndTruncation(t *testing.T) {
-	// 用不可达目标验证目标生成：发现函数在探测前先组目标，
-	// 超上限时报错信息含目标数（证明 Domains 已计入）。
-	// 第九轮 L1：通配域名不以基域为发现目标，裸域计入。
+// 中低：Domains 进发现（跳过通配 *.），目标数不再设上限；
+// 攻击面的 MaxAssets/Truncated 也仅为兼容字段。
+func TestRepair8DomainsDiscoveryUnlimitedAnalysis(t *testing.T) {
+	// 注入 probe 以避免真实 DNS/TCP 探测，同时直接检查进入发现的目标集合。
+	// 通配 *.example.com 不作发现目标，两个具体域名与 IP 主机均保留；
+	// 即使旧上限是 2 也不得截断或报错。
 	task := &Task{Scope: Scope{Domains: []string{"*.example.com", "api.example.com", "www.example.com"},
 		Hosts: []string{"10.0.0.5"}}}
-	_, err := IntranetDiscoverFromScope(2)(context.Background(), task)
-	if err == nil || !strings.Contains(err.Error(), "截断回告") {
-		t.Fatalf("目标超上限应截断回告报错（裸域计入后 3>2，通配不计）: %v", err)
+	var mu sync.Mutex
+	var seen []string
+	probe := func(ctx context.Context, a Asset) (map[string]string, error) {
+		mu.Lock()
+		seen = append(seen, a.Target)
+		mu.Unlock()
+		return map[string]string{}, nil
 	}
-	// 截断回告字段：攻击面/参谋/续跳结果明示 truncated。
+	if _, err := intranetDiscoverFromScopeWithProbe(2, probe)(context.Background(), task); err != nil {
+		t.Fatalf("旧目标上限不应再使发现失败: %v", err)
+	}
+	sort.Strings(seen)
+	want := []string{"10.0.0.5", "api.example.com", "www.example.com"}
+	if strings.Join(seen, ",") != strings.Join(want, ",") {
+		t.Fatalf("发现目标集合不对: got %v want %v", seen, want)
+	}
+	// 攻击面不再截断资产；兼容字段 Truncated 保持 0。
 	surface := &AttackSurface{MaxAssets: 1}
 	res, err := surface.Analyze(context.Background(),
 		&Task{ID: "t1", Scope: Scope{Domains: []string{"example.com"}}},
@@ -280,8 +296,8 @@ func TestRepair8DomainsDiscoveryAndTruncation(t *testing.T) {
 			{ID: "a1", Kind: AssetDomain, Target: "a.example.com", Evidence: "manual"},
 			{ID: "a2", Kind: AssetDomain, Target: "b.example.com", Evidence: "manual"},
 		})
-	if err != nil || res.Truncated != 1 {
-		t.Fatalf("攻击面截断应回告 1: %+v %v", res, err)
+	if err != nil || len(res.Entries) != 2 || res.Truncated != 0 {
+		t.Fatalf("攻击面不应再按 MaxAssets 截断: entries=%d truncated=%d err=%v", len(res.Entries), res.Truncated, err)
 	}
 }
 

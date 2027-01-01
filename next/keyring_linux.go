@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
 
 func secretToolPath() (string, bool) {
@@ -31,9 +30,7 @@ func runSecretTool(ctx context.Context, stdin string, args ...string) (string, e
 	if !ok {
 		return "", ErrKeyringUnavailable
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

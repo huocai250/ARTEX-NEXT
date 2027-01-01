@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,7 @@ type fakeDockerDaemon struct {
 
 func startFakeDockerDaemon(t *testing.T) *fakeDockerDaemon {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "artex-dp-*")
+	dir, err := os.MkdirTemp("", "artex-dp-*")
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
 	}
@@ -373,13 +374,30 @@ func newHostDataDir(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("/", filepath.Join(root, "tasks/pwnroot")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(root, "tasks"), filepath.Join(root, "ephemeral")); err != nil {
-		t.Fatal(err)
-	}
+	// Escape-trap links are only needed by the dedicated containment test.
+	// Keep the ordinary proxy tests runnable where symlink creation is denied.
+	_ = os.Symlink("/", filepath.Join(root, "tasks/pwnroot"))
+	_ = os.Symlink(filepath.Join(root, "tasks"), filepath.Join(root, "ephemeral"))
 	return root
+}
+
+func requireSymlinkSupport(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "target"), filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symbolic links are unavailable to this test process: %v", err)
+	}
+}
+
+// The proxy protects a Linux Docker daemon: bind sources use POSIX ':' field
+// separators and the host data root is a slash path. Native Windows drive
+// paths cannot exercise that contract without a Linux host or Docker Desktop
+// POSIX mount namespace.
+func requireLinuxDockerHost(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux Docker bind-mount path semantics required")
+	}
 }
 
 func TestProxyFailsClosedOnBadConfig(t *testing.T) {
@@ -481,6 +499,7 @@ func TestProxyAuthAndEndpointAllowlist(t *testing.T) {
 }
 
 func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
+	requireLinuxDockerHost(t)
 	daemon := startFakeDockerDaemon(t)
 	hostData := newHostDataDir(t)
 	const tok = "secret-proxy-token-32bytes"
@@ -595,6 +614,7 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 }
 
 func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
+	requireLinuxDockerHost(t)
 	daemon := startFakeDockerDaemon(t)
 	hostData := newHostDataDir(t)
 	const tok = "secret-proxy-token-32bytes"
@@ -801,6 +821,7 @@ func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 }
 
 func TestCheckNoSymlinkPath(t *testing.T) {
+	requireSymlinkSupport(t)
 	root := newHostDataDir(t)
 	if err := os.Symlink("/etc/shadow", filepath.Join(root, "traffic/_ca/evil.pem")); err != nil {
 		t.Fatal(err)

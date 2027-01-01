@@ -19,6 +19,7 @@ import {
 } from "@/components/next/next-ui";
 import { Button } from "@/components/ui/button";
 import { useUITranslation } from "@/i18n/use-ui-translation";
+import type { AutoPipelineStatus } from "@/lib/next-api";
 import { AI_SYSTEMS, nextApi } from "@/lib/next-api";
 
 const STAT_KEYS = [
@@ -70,6 +71,47 @@ function SystemToggle({
   );
 }
 
+const AUTO_PIPELINE_STATUS_KEYS: Record<string, string> = {
+  running: "next.ai.autoStatusRunning",
+  cancelling: "next.ai.autoStatusCancelling",
+  cancelled: "next.ai.autoStatusCancelled",
+  done: "next.ai.autoStatusDone",
+  failed: "next.ai.autoStatusFailed",
+};
+
+function AutoPipelineRow({ pl, onDone }: { pl: AutoPipelineStatus; onDone: () => void }) {
+  const { ui } = useUITranslation();
+  const action = useAction();
+  async function cancel() {
+    await action.run(async () => {
+      const r = await nextApi.cancelAutoPipeline(pl.legacy_task_id);
+      onDone();
+      return ui(r.status === "cancelling" ? "next.ai.autoCancelRequested" : "next.ai.autoStatusCancelled");
+    }, true);
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="font-medium">{ui("next.ai.autoTask", { id: pl.legacy_task_id })}</span>
+      {pl.title ? <span className="text-muted-foreground">{pl.title}</span> : null}
+      <span>{ui(AUTO_PIPELINE_STATUS_KEYS[pl.status] ?? "next.ai.autoStatusFailed")}</span>
+      {pl.targets?.length ? (
+        <span className="text-muted-foreground">{ui("next.ai.autoTargets", { targets: pl.targets.join(", ") })}</span>
+      ) : null}
+      {pl.stages?.length ? (
+        <span className="text-xs">{ui("next.ai.autoStages", { stages: pl.stages.join(" → ") })}</span>
+      ) : null}
+      {pl.error ? <span className="text-destructive text-xs">{pl.error}</span> : null}
+      {pl.stop_note ? <span className="text-muted-foreground text-xs">{pl.stop_note}</span> : null}
+      {pl.status === "running" ? (
+        <Button size="sm" variant="outline" disabled={action.busy} onClick={cancel}>
+          {action.busy ? ui("next.action.running") : ui("next.ai.autoCancel")}
+        </Button>
+      ) : null}
+      {action.note}
+    </div>
+  );
+}
+
 export default function Page() {
   const { ui } = useUITranslation();
   const stats = useNextQuery(() => nextApi.stats());
@@ -88,34 +130,11 @@ export default function Page() {
     <PageShell title={ui("next.ai.title")} desc={ui("next.ai.desc")}>
       <div className="space-y-2 rounded-lg border p-4">
         <p className="font-medium text-sm">{ui("next.ai.autoDispatch")}</p>
-        <QueryState
-          query={auto}
-          empty={(d) => d.pipelines.length === 0}
-          emptyText={ui("next.ai.autoEmpty")}
-        >
+        <QueryState query={auto} empty={(d) => d.pipelines.length === 0} emptyText={ui("next.ai.autoEmpty")}>
           {(d) => (
             <div className="space-y-2">
               {d.pipelines.slice(0, 10).map((pl) => (
-                <div key={pl.legacy_task_id} className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-medium">{ui("next.ai.autoTask", { id: pl.legacy_task_id })}</span>
-                  {pl.title ? <span className="text-muted-foreground">{pl.title}</span> : null}
-                  <span>
-                    {ui(
-                      { running: "next.ai.autoStatusRunning", done: "next.ai.autoStatusDone" }[pl.status] ??
-                        "next.ai.autoStatusFailed",
-                    )}
-                  </span>
-                  {pl.targets?.length ? (
-                    <span className="text-muted-foreground">
-                      {ui("next.ai.autoTargets", { targets: pl.targets.join(", ") })}
-                    </span>
-                  ) : null}
-                  {pl.stages?.length ? (
-                    <span className="text-xs">{ui("next.ai.autoStages", { stages: pl.stages.join(" → ") })}</span>
-                  ) : null}
-                  {pl.error ? <span className="text-destructive text-xs">{pl.error}</span> : null}
-                  {pl.stop_note ? <span className="text-muted-foreground text-xs">{pl.stop_note}</span> : null}
-                </div>
+                <AutoPipelineRow key={pl.legacy_task_id} pl={pl} onDone={auto.reload} />
               ))}
             </div>
           )}
@@ -149,9 +168,7 @@ export default function Page() {
               <HealthBadge name={s.id} />
             </div>
             <p className="text-muted-foreground text-sm">{ui(`next.ai.system.${s.id}.desc`)}</p>
-            <p className="text-xs">
-              {s.defaultOn ? ui("next.ai.defaultOn") : ui("next.ai.defaultOff")}
-            </p>
+            <p className="text-xs">{s.defaultOn ? ui("next.ai.defaultOn") : ui("next.ai.defaultOff")}</p>
             <SystemToggle
               id={s.id}
               defaultOn={s.defaultOn}

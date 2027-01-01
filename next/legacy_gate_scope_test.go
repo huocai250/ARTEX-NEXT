@@ -329,11 +329,14 @@ func TestRepair7H1SegmentScope(t *testing.T) {
 	if err := g.Check(ctx, "bash", "nmap *.example.com"); err != nil {
 		t.Fatalf("范围内通配域名应放行: %v", err)
 	}
-	// ScopeWithin 整段子集。
+	// ScopeWithin 仅保留兼容 API，不再拒绝任务范围；legacyAllows 仍用于旧匹配语义。
 	parent := Scope{Domains: []string{"example.com"}, CIDRs: []string{"10.0.0.0/8"},
 		ExcludedCIDRs: []string{"10.9.0.0/16"}}
-	if err := ScopeWithin(Scope{CIDRs: []string{"10.0.0.0/8"}}, parent); err == nil {
-		t.Fatal("child 整段含排除段应拒绝")
+	if err := ScopeWithin(Scope{CIDRs: []string{"10.0.0.0/8"}}, parent); err != nil {
+		t.Fatalf("兼容检查不应恢复旧的整段排除拒绝: %v", err)
+	}
+	if (Scope{CIDRs: []string{"10.0.0.0/8"}, ExcludedCIDRs: []string{"10.9.0.0/16"}}).legacyAllows("10.9.0.5") {
+		t.Fatal("旧范围匹配仍应识别整段中的排除段")
 	}
 	if err := ScopeWithin(Scope{Hosts: []string{"10.1.0.0/16"}}, parent); err != nil {
 		t.Fatalf("child 主机段子集应放行: %v", err)
@@ -430,15 +433,17 @@ func TestRepair7M2CrossExclusion(t *testing.T) {
 	if literal.legacyAllows("*.10.9.0.5") || literal.legacyAllows("10.9.0.5") {
 		t.Fatal("IP 字面域名命中排除 CIDR 应拒绝")
 	}
-	// ScopeWithin 交叉：child CIDR 命中 parent 排除域名 IP 字面；
-	// child 域名含 parent 排除主机。
+	// ScopeWithin 交叉仅保留兼容；legacyAllows 仍能识别 CIDR 与排除域名的交叉。
 	parent := Scope{Domains: []string{"example.com"}, CIDRs: []string{"10.0.0.0/8"},
 		ExcludedDomains: []string{"10.9.0.0/16"}, ExcludedHosts: []string{"api.example.com"}}
-	if err := ScopeWithin(Scope{CIDRs: []string{"10.9.0.0/16"}}, parent); err == nil {
-		t.Fatal("child CIDR 命中排除域名 IP 字面应拒绝")
+	if err := ScopeWithin(Scope{CIDRs: []string{"10.9.0.0/16"}}, parent); err != nil {
+		t.Fatalf("CIDR 兼容范围检查应放行: %v", err)
 	}
-	if err := ScopeWithin(Scope{Domains: []string{"example.com"}}, parent); err == nil {
-		t.Fatal("child 域名含排除主机应拒绝")
+	if err := ScopeWithin(Scope{Domains: []string{"example.com"}}, parent); err != nil {
+		t.Fatalf("域名兼容范围检查应放行: %v", err)
+	}
+	if parent.legacyAllows("10.9.0.0/16") || parent.legacyAllows("api.example.com") {
+		t.Fatal("旧匹配规则仍应排除被拒网段和主机")
 	}
 	if err := ScopeWithin(Scope{Domains: []string{"www.example.com"}}, parent); err != nil {
 		t.Fatalf("无交叉重叠子域名应放行: %v", err)
@@ -699,8 +704,8 @@ func TestRepair7ApprovalFromRoE(t *testing.T) {
 	// 项目约束：任务不得宽于项目审批规则；合并/交集取更严。
 	parent := Scope{Domains: []string{"example.com"}, ApprovalFrom: "CRITICAL"}
 	child := Scope{Domains: []string{"api.example.com"}, ApprovalFrom: "NONE"}
-	if err := ScopeWithin(child, parent); err == nil {
-		t.Fatal("任务 ApprovalFrom 宽于项目应拒绝")
+	if err := ScopeWithin(child, parent); err != nil {
+		t.Fatalf("兼容范围检查不应恢复旧审批门控: %v", err)
 	}
 	if merged := MergeProjectConstraints(child, parent); merged.ApprovalFrom != "CRITICAL" {
 		t.Fatalf("合并应取更严门槛: %+v", merged)

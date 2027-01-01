@@ -50,10 +50,10 @@ func TestFollowupNormal(t *testing.T) {
 		t.Fatalf("正常链失败: %+v err=%v", res, err)
 	}
 	top := res.Tasks[0]
-	// 待审批不直接执行；CRITICAL 风险以注册表为准并明示默认关闭
-	if top.Plan.Status != PlanWaitingApproval || !top.RequiresApproval || top.Plan.RiskLevel != "CRITICAL" ||
+	// 审批已移除；CRITICAL 风险以注册表为准，计划直接执行并保留风险标注。
+	if top.Plan.Status != PlanPlanned || top.RequiresApproval || top.Plan.RiskLevel != "CRITICAL" ||
 		!strings.Contains(top.Plan.AuthorizationRequirement, "CRITICAL 风险标注") || top.Depth != 1 || top.Fingerprint == "" {
-		t.Fatalf("待审批/风险标注失败: %+v", top)
+		t.Fatalf("直接计划/风险标注失败: %+v", top)
 	}
 	if len(store.tasks) != 2 {
 		t.Fatalf("落库失败: %d", len(store.tasks))
@@ -100,13 +100,18 @@ func TestFollowupQuotaDepthDedup(t *testing.T) {
 	if _, err := f.Run(context.Background(), testTask(), followupInput()); err != nil {
 		t.Fatalf("配额不应拒: %v", err)
 	}
-	// 深度上限停机（不报错，给停止原因）
+	// MaxDepth 仅保留兼容，不再作为停机上限；输入 depth=3 仍生成下一层。
 	f2 := &Followup{Enabled: true, MaxDepth: 3}
 	in := followupInput()
 	in.Depth = 3
 	res, err := f2.Run(context.Background(), testTask(), in)
-	if err != nil || len(res.Tasks) != 0 || res.StopReason == "" {
-		t.Fatalf("深度上限失败: %+v err=%v", res, err)
+	if err != nil || len(res.Tasks) == 0 || res.StopReason != "" {
+		t.Fatalf("MaxDepth 不应截断执行: %+v err=%v", res, err)
+	}
+	for _, task := range res.Tasks {
+		if task.Depth != 4 {
+			t.Fatalf("续跳深度应继续递增，期望 4 得 %d", task.Depth)
+		}
 	}
 	// 去重防循环：同输入跑两轮，第二轮全重复
 	f3 := &Followup{Enabled: true, LLM: mockLLM{err: errors.New("llm down")}}

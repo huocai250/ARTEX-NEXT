@@ -4,16 +4,13 @@
 //
 // 说明：此处做节点注册/心跳/按标签与负载分发的控制面逻辑（提示词
 // §13.4 混合部署独立 Worker/远程 Agent、§13.5 多 Worker 与分布式调度、
-// 集中审计）；组件经认证 API 通信——AuthToken 非空时 Handler 校验
-// Bearer/X-Cluster-Token，admin JWT（server 鉴权层注入 RoleAdmin，
-// 第五轮 M2）同样可用，不必持有集群 token。节点间任务传输本体与实机多节点联调
+// 集中审计）；AuthToken 与身份上下文当前仅保留兼容/审计用途，本文件的
+// 集群兼容路由不按令牌或角色拒绝。节点间任务传输本体与实机多节点联调
 // （心跳间隔、故障转移、任务下发执行）待部署环境验证。
 package next
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,9 +20,8 @@ import (
 	"time"
 )
 
-// 集群角色分离（第三轮低8）：Worker 身份（集群 token 认证）只能
-// 注册/心跳/领取/回报，不能提交任务、不能分发、不能看节点清单；
-// 提交/分发/取消是控制面（admin/operator 人类或 API token）职责。
+// Worker 身份上下文保留用于审计与上层路由；集群兼容 Handler 本身
+// 不据此拒绝请求。队列仍通过领取者绑定约束任务回报归属。
 type clusterWorkerKey struct{}
 
 // WithClusterWorker 标记请求为集群 Worker 身份（server 鉴权层在
@@ -370,10 +366,6 @@ func (r *ClusterRegistry) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": body.ID})
 	})
 	mux.HandleFunc("GET /api/next/cluster/nodes", func(w http.ResponseWriter, req *http.Request) {
-		if IsClusterWorker(req.Context()) {
-			writeAPIError(w, http.StatusForbidden, "forbidden", "集群 Worker 无权查看节点清单（控制面职责）")
-			return
-		}
 		nodes := r.List()
 		alive := map[string]bool{}
 		for _, n := range r.Alive(r.now(), 0) {
@@ -390,10 +382,6 @@ func (r *ClusterRegistry) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": items})
 	})
 	mux.HandleFunc("POST /api/next/cluster/dispatch", func(w http.ResponseWriter, req *http.Request) {
-		if IsClusterWorker(req.Context()) {
-			writeAPIError(w, http.StatusForbidden, "forbidden", "集群 Worker 无权分发任务（控制面职责）")
-			return
-		}
 		var body struct {
 			TaskID         string            `json:"task_id"`
 			RequiredLabels map[string]string `json:"required_labels,omitempty"`
@@ -414,26 +402,6 @@ func (r *ClusterRegistry) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"task_id": body.TaskID, "node": node})
 	})
-	if r.AuthToken == "" {
-		return mux
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if RoleFromContext(req.Context()) == RoleAdmin {
-			mux.ServeHTTP(w, req) // admin JWT 已由 server 鉴权层验证
-			return
-		}
-		token := req.Header.Get("X-Cluster-Token")
-		if token == "" {
-			token = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-		}
-		if subtle.ConstantTimeCompare([]byte(token), []byte(r.AuthToken)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "集群 API 未认证"})
-			return
-		}
-		mux.ServeHTTP(w, req)
-	})
-}
-
-func decodeJSONBody(w http.ResponseWriter, req *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20)).Decode(v)
+	// AuthToken 仅保留为兼容配置/审计字段；集群路由不再按身份或令牌拒绝。
+	return mux
 }

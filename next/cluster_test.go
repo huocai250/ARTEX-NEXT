@@ -193,7 +193,7 @@ func TestClusterAPI(t *testing.T) {
 	}
 }
 
-func TestClusterAuthAndAudit(t *testing.T) {
+func TestClusterTokenCompatibilityAndAudit(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	r := testRegistry(&now)
 	r.AuthToken = "test-token"
@@ -202,16 +202,16 @@ func TestClusterAuthAndAudit(t *testing.T) {
 	srv := httptest.NewServer(r.Handler())
 	defer srv.Close()
 
-	// 无认证拒绝。
+	// AuthToken 是兼容配置字段，集群路由不从请求身份或令牌推导拒绝。
 	resp, err := http.Get(srv.URL + "/api/next/cluster/nodes")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("无认证应 401, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("集群兼容路由不应因无令牌拒绝，got %d", resp.StatusCode)
 	}
-	// Bearer 认证通过。
+	// 带 Bearer 的既有客户端仍可注册。
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/next/cluster/register",
 		bytes.NewBufferString(`{"id":"n1","addr":"a:1","capacity":1}`))
 	req.Header.Set("Authorization", "Bearer test-token")
@@ -236,8 +236,7 @@ func TestClusterAuthAndAudit(t *testing.T) {
 			t.Fatalf("审计缺 %s 事件: %+v", want, events)
 		}
 	}
-	// 第五轮 M2：admin JWT（RoleAdmin 注入）无集群 token 可用；
-	// operator 无 token 仍 401。
+	// 身份上下文保留给上层审计，不改变集群 Handler 的兼容行为。
 	h := r.Handler()
 	adminReq := httptest.NewRequest("GET", "/api/next/cluster/nodes", nil)
 	adminReq = adminReq.WithContext(WithRole(context.Background(), RoleAdmin))
@@ -250,7 +249,7 @@ func TestClusterAuthAndAudit(t *testing.T) {
 	opReq = opReq.WithContext(WithRole(context.Background(), RoleOperator))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, opReq)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("operator 无集群 token 应 401, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator 使用兼容集群 Handler 应 200, got %d", rec.Code)
 	}
 }

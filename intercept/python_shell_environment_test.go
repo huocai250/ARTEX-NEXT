@@ -8,6 +8,7 @@ import (
 )
 
 func TestPythonPrecedingShellEffectsWithoutExecution(t *testing.T) {
+	requireUnixReviewEnvironment(t)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	lib := filepath.Join(root, "lib", "python3.12")

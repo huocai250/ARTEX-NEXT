@@ -97,9 +97,9 @@ type SessionConfig struct {
 	Approvals *ApprovalManager
 }
 
-// DefaultDialer 生产默认拨号器（TCP，10s 超时）。
+// DefaultDialer 生产默认拨号器（TCP，不设内部超时）。
 func DefaultDialer(ctx context.Context, network, address string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: 10 * time.Second}
+	d := &net.Dialer{}
 	return d.DialContext(ctx, network, address)
 }
 
@@ -205,12 +205,6 @@ type SessionManager struct {
 }
 
 func NewSessionManager(cfg SessionConfig) *SessionManager {
-	if cfg.MaxSessions <= 0 {
-		cfg.MaxSessions = 16
-	}
-	if cfg.SessionTTL <= 0 {
-		cfg.SessionTTL = 30 * time.Minute
-	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -276,8 +270,8 @@ func validateCredentialRef(ref, plaintext string) error {
 	return fmt.Errorf("%w: credential_ref 必须是 ref:///vault:///credref:/hash:sha256: 引用形态", ErrPlaintextCredential)
 }
 
-// CreateSession 创建会话。保留请求有效性与凭据形态校验、并发上限；
-// 不再做开关/范围/审批/CRITICAL 门控，也不产生会话专属审计。
+// CreateSession creates a session. It does not cap concurrent sessions or
+// assign an expiry; sessions remain active until explicitly revoked.
 func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionRequest) (*Session, error) {
 	if strings.TrimSpace(req.Target) == "" || strings.TrimSpace(req.Purpose) == "" {
 		return nil, fmt.Errorf("%w: target/purpose 必填", ErrInvalidSessionReq)
@@ -290,16 +284,6 @@ func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionReq
 	}
 
 	m.mu.Lock()
-	active := 0
-	for _, s := range m.sess {
-		if s.State == SessionActive {
-			active++
-		}
-	}
-	if active >= m.cfg.MaxSessions {
-		m.mu.Unlock()
-		return nil, ErrMaxSessions
-	}
 	now := m.now()
 	s := &Session{
 		ID:            newID("sess_"),
@@ -313,7 +297,6 @@ func (m *SessionManager) CreateSession(ctx context.Context, req CreateSessionReq
 		ApprovalID:    req.ApprovalID,
 		State:         SessionActive,
 		CreatedAt:     now,
-		ExpiresAt:     now.Add(m.cfg.SessionTTL),
 	}
 	m.sess[s.ID] = s
 	cp := *s
@@ -332,17 +315,12 @@ func riskLabel(r RiskLevel) string {
 	return r.String()
 }
 
-// getActiveLocked 取 active 且未过期会话；过期则就地标记 expired 并关隧道。
-// 调用方须持有 m.mu。返回的隧道需在锁外关闭。
+// getActiveLocked returns an active session. Caller must hold m.mu.
+// Expiry is not checked: only explicit revoke/close changes session state.
 func (m *SessionManager) getActiveLocked(id string) (*Session, []*Tunnel, error) {
 	s, ok := m.sess[id]
 	if !ok {
 		return nil, nil, ErrSessionNotFound
-	}
-	if s.State == SessionActive && !m.now().Before(s.ExpiresAt) {
-		s.State = SessionExpired
-		s.RevokedReason = "ttl expired"
-		return s, m.detachTunnelsLocked(id), fmt.Errorf("%w: %s expired", ErrSessionNotActive, id)
 	}
 	if s.State != SessionActive {
 		return s, nil, fmt.Errorf("%w: %s (%s)", ErrSessionNotActive, id, s.State)
@@ -421,29 +399,9 @@ func (m *SessionManager) RevokeAll(reason string) int {
 	return len(ids)
 }
 
-// CleanupExpired 清理过期会话（标记 expired + 关隧道），返回清理数量。
-func (m *SessionManager) CleanupExpired(now time.Time) int {
-	m.mu.Lock()
-	var ids []string
-	var ts []*Tunnel
-	for id, s := range m.sess {
-		if s.State == SessionActive && !now.Before(s.ExpiresAt) {
-			s.State = SessionExpired
-			s.RevokedReason = "ttl expired"
-			ids = append(ids, id)
-			ts = append(ts, m.detachTunnelsLocked(id)...)
-		}
-	}
-	m.mu.Unlock()
-	closeTunnels(ts)
-	for _, id := range ids {
-		m.audit(SessionAuditEvent{
-			Action: "session.expire", SessionID: id, Outcome: "allowed",
-			Reason: "ttl expired",
-		})
-	}
-	return len(ids)
-}
+// CleanupExpired is retained for API compatibility. Sessions do not expire
+// implicitly; they remain active until explicitly revoked or closed.
+func (m *SessionManager) CleanupExpired(now time.Time) int { return 0 }
 
 // ListSessions 状态可见：返回全部会话副本（按创建时间排序）。
 func (m *SessionManager) ListSessions() []Session {
@@ -815,7 +773,7 @@ func (api *SessionAPI) setEnabled(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := decodeBoundedJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return
 	}
@@ -833,7 +791,7 @@ func (api *SessionAPI) openTunnel(w http.ResponseWriter, r *http.Request) {
 		ApprovedBy string `json:"approved_by"`
 		ApprovalID string `json:"approval_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := decodeBoundedJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return
 	}
@@ -903,7 +861,7 @@ func (api *SessionAPI) forwardTunnel(w http.ResponseWriter, r *http.Request) {
 		ApprovedBy string `json:"approved_by"`
 		ApprovalID string `json:"approval_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := decodeBoundedJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return
 	}
@@ -942,7 +900,7 @@ func (api *SessionAPI) planLateral(w http.ResponseWriter, r *http.Request) {
 		EvidenceRefs []string        `json:"evidence_refs"`
 		Risk         json.RawMessage `json:"risk"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+	if err := decodeBoundedJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return
 	}
@@ -967,7 +925,10 @@ func (api *SessionAPI) executeLateral(w http.ResponseWriter, r *http.Request) {
 		ApprovedBy string `json:"approved_by"`
 		ApprovalID string `json:"approval_id"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+	if err := decodeOptionalJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
+		return
+	}
 	res, err := api.Manager.ExecuteLateralValidationWithApproval(r.Context(), r.PathValue("plan_id"), body.ApprovedBy, body.ApprovalID)
 	if err != nil {
 		status := sessionErrStatus(err)
@@ -1034,7 +995,7 @@ func parseRisk(raw json.RawMessage) (RiskLevel, error) {
 
 func (api *SessionAPI) create(w http.ResponseWriter, r *http.Request) {
 	var req createSessionHTTPRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}
@@ -1090,7 +1051,7 @@ func (api *SessionAPI) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "subsystem": "session-tunnel",
 		"enabled": api.Manager.Enabled(), "active_sessions": active,
-		"max_sessions": api.Manager.cfg.MaxSessions,
+		"max_sessions": 0, // 不限制并发会话数；字段仅兼容旧客户端
 	})
 }
 
@@ -1099,7 +1060,10 @@ func (api *SessionAPI) revoke(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+	if err := decodeOptionalJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
+		return
+	}
 	if err := api.Manager.RevokeSession(id, body.Reason); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
@@ -1111,7 +1075,10 @@ func (api *SessionAPI) revokeAll(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+	if err := decodeOptionalJSON(w, r, &body, maxJSONRequestBodyBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
+		return
+	}
 	n := api.Manager.RevokeAll(body.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "revoked": n})
 }

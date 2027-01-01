@@ -18,6 +18,10 @@ import (
 // LateralProbePorts 横向可达性验证的常规服务端口集。
 var LateralProbePorts = []int{22, 88, 389, 445, 636, 1433, 3306, 3389, 5432, 5985, 5986}
 
+// lateralBannerReadTimeout 仅限制可选服务横幅的读取；超时并不否定 TCP
+// 已连通这一事实。没有超时的 Read 会被静默服务或等待客户端先发言的协议永久阻塞。
+const lateralBannerReadTimeout = 500 * time.Millisecond
+
 // DefaultLateralExecutor 生产默认横向验证执行器。
 func DefaultLateralExecutor(ctx context.Context, plan LateralValidationPlan) (*LateralValidationResult, error) {
 	target := strings.TrimSpace(plan.Target)
@@ -35,7 +39,7 @@ func DefaultLateralExecutor(ctx context.Context, plan LateralValidationPlan) (*L
 		return nil, fmt.Errorf("%w: 横向验证目标无效 %q", ErrInvalidSessionReq, target)
 	}
 	scope := plan.Scope
-	dial := SafeDialContext(scope, 3*time.Second)
+	dial := SafeDialContext(scope, 0)
 	var evidence []string
 	var open []string
 	for _, port := range ports {
@@ -50,8 +54,8 @@ func DefaultLateralExecutor(ctx context.Context, plan LateralValidationPlan) (*L
 		}
 		name, _ := WellKnownService(port)
 		banner := ""
-		_ = conn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
 		buf := make([]byte, 512)
+		_ = conn.SetReadDeadline(time.Now().Add(lateralBannerReadTimeout))
 		if n, rerr := conn.Read(buf); rerr == nil && n > 0 {
 			banner = Redact(strings.TrimSpace(string(buf[:n])))
 		}

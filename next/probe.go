@@ -70,7 +70,7 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 		}
 		attrs["resolved_ips"] = strings.Join(list, ",")
 	}
-	dial := SafeDialContext(scope, 2*time.Second)
+	dial := SafeDialContext(scope, 0)
 	var open []string
 	for _, port := range ports {
 		if ctx.Err() != nil {
@@ -97,10 +97,9 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 			continue
 		}
 		client := &http.Client{
-			Timeout: 3 * time.Second,
 			Transport: &http.Transport{
 				Proxy:       nil,
-				DialContext: SafeDialContext(scope, 3*time.Second),
+				DialContext: SafeDialContext(scope, 0),
 			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse // 不跟随
@@ -144,14 +143,18 @@ func DefaultProbe(ctx context.Context, asset Asset) (map[string]string, error) {
 // 目标数超上限明确报错回告截断
 // （第八轮截断回告），不静默截断后假装全量发现。
 func IntranetDiscoverFromScope(maxHosts int) func(ctx context.Context, task *Task) ([]HostAsset, error) {
+	return intranetDiscoverFromScopeWithProbe(maxHosts, DefaultProbe)
+}
+
+// intranetDiscoverFromScopeWithProbe lets tests verify target assembly without
+// making real DNS/TCP requests. Production always supplies DefaultProbe.
+func intranetDiscoverFromScopeWithProbe(maxHosts int, probe ProbeFunc) func(ctx context.Context, task *Task) ([]HostAsset, error) {
 	return func(ctx context.Context, task *Task) ([]HostAsset, error) {
 		if task == nil {
 			return nil, fmt.Errorf("next: task 为空")
 		}
-		if maxHosts <= 0 {
-			maxHosts = DiscoveryMaxHostsFromEnv(os.Getenv) // M1 env 可调
-		}
-		maxHosts = ClampDiscoveryMaxHosts(maxHosts)
+		// maxHosts/ARTEX_NEXT_DISCOVERY_MAX_HOSTS 仅兼容保留；发现不设目标数量上限。
+		maxHosts = 0
 		var targets []Asset
 		seenTarget := map[string]bool{}
 		addTarget := func(a Asset) {
@@ -220,16 +223,11 @@ func IntranetDiscoverFromScope(maxHosts int) func(ctx context.Context, task *Tas
 				Evidence: "scope:domain",
 			})
 		}
-		if len(targets) > maxHosts {
-			return nil, fmt.Errorf("next: 发现目标 %d 个超上限 %d，已截断回告不静默丢弃：请缩小 Scope 或调高上限（ARTEX_NEXT_DISCOVERY_MAX_HOSTS/UI）后重试",
-				len(targets), maxHosts)
-		}
 		rate := task.Scope.RatePerSec
 		conc := task.Scope.MaxConcurrent
 		results, err := DiscoverAssets(ctx, DiscoverConfig{
 			Enabled: true, Scope: task.Scope, RatePerSec: rate, MaxConcurrent: conc,
-			Timeout: 10 * time.Second,
-		}, targets, DefaultProbe)
+		}, targets, probe)
 		if err != nil {
 			return nil, err
 		}

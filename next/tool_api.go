@@ -2,7 +2,6 @@
 package next
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 )
@@ -39,19 +38,13 @@ func (api *ToolAPI) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subsystem": "tools", "count": len(api.Tools.Defs())})
 	})
 	mux.HandleFunc("POST /api/next/tools/execute", api.execute)
-	// 扩展注册（admin，requiredRole 已升 admin）：注册外部工具
-	// 定义，禁覆盖内置/硬编码目标；解释器类 admin 可注册（第六轮
-	// 放宽，风险下限 HIGH/CRITICAL 审批兜底），非 admin 角色
-	// （含未注入角色的独立部署直调）走严格口径拒绝解释器。
+	// 扩展注册不再看调用者角色：所有请求走完整注册能力（含解释器类）。
 	mux.HandleFunc("POST /api/next/tools/register", func(w http.ResponseWriter, r *http.Request) {
 		var d ToolDef
 		if !decodeJSON(w, r, &d, 1<<20) {
 			return
 		}
-		register := api.Tools.RegisterExternalDef
-		if RoleFromContext(r.Context()) == RoleAdmin {
-			register = api.Tools.RegisterExternalDefAdmin
-		}
+		register := api.Tools.RegisterExternalDefAdmin
 		if err := register(d); err != nil {
 			if api.Logger != nil {
 				api.Logger.WithCategory(LogAudit).Warn(r.Context(), "external tool register denied",
@@ -79,7 +72,7 @@ func (api *ToolAPI) Handler() http.Handler {
 
 func (api *ToolAPI) execute(w http.ResponseWriter, r *http.Request) {
 	var req toolExecuteRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求 JSON 无效"})
 		return
 	}

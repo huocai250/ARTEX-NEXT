@@ -1,17 +1,8 @@
 package next
 
-// 执行模式（作者：火柴(huocai250)，参考 ARTEX / ARTEX-Pro /
-// 内网扩展版 / wpsec，AGPL-3.0）。
-//
-// 兼容保留的模式名（approval / scoped_auto）：执行门控已
-// 移除，流水线/工具/旧路径均直接执行，本模式不再决定任何
-// 拦截或审批。保留类型与 API 仅为兼容旧配置与旧客户端；
-// Decide/AutoApproveHIGH 仅供历史判定逻辑参考，无执行路径
-// 调用。ARTEX_NEXT_EXECUTION_MODE 填了也只影响本 API 的
-// 回报值，非法值回退 approval 并打警告。
-
+// Two operator-facing execution modes. Both modes always run enabled tools;
+// the mode is a policy label, never a per-action confirmation gate.
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,167 +12,203 @@ import (
 	"sync/atomic"
 )
 
-// ExecutionMode 执行模式。
 type ExecutionMode string
 
 const (
-	ModeApproval   ExecutionMode = "approval"
-	ModeScopedAuto ExecutionMode = "scoped_auto"
+	// ModeFast is the default: deliver the objective automatically.
+	ModeFast ExecutionMode = "fast"
+	// ModeUltimate is full-power automatic operation.
+	ModeUltimate ExecutionMode = "ultimate"
+
+	// Deprecated source aliases for extensions compiled against the old mode
+	// vocabulary. Parsing either alias returns the corresponding canonical mode.
+	ModeApproval   = ModeFast
+	ModeScopedAuto = ModeUltimate
 )
 
-// ParseExecutionMode 解析模式名，非法值报错（不静默降级/升级）。
 func ParseExecutionMode(s string) (ExecutionMode, error) {
-	switch ExecutionMode(strings.ToLower(strings.TrimSpace(s))) {
-	case "", ModeApproval:
-		return ModeApproval, nil
-	case ModeScopedAuto:
-		return ModeScopedAuto, nil
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "fast", "approval", "partial_auto":
+		return ModeFast, nil
+	case "ultimate", "scoped_auto", "full_auto", "full":
+		return ModeUltimate, nil
 	default:
-		return "", fmt.Errorf("next: 执行模式无效 %q（approval|scoped_auto）", s)
+		return "", fmt.Errorf("next: 执行模式无效 %q（fast|ultimate）", s)
 	}
 }
 
-// ExecutionModeManager 兼容保留的模式状态（不门控执行，见文件头）。
 type ExecutionModeManager struct {
 	mode   atomic.Value // ExecutionMode
+	budget atomic.Value // BudgetMode
 	mu     sync.Mutex
 	Logger *Logger
-	// OnChange 切换审计回调（落库/通知），可空。
+	// OnChange records a mode switch. It is never an execution interceptor.
 	OnChange func(from, to ExecutionMode, by string)
+	bmu      sync.RWMutex
+	usage    map[string]*BudgetUsage
+	nextID   uint64
+	// state is attached once during startup; policy writes commit to it before
+	// becoming visible. persistMu orders durable usage writes with resets.
+	state     ExecutionStateStore
+	persistMu sync.Mutex
 }
 
 func NewExecutionModeManager(initial ExecutionMode) *ExecutionModeManager {
-	m := &ExecutionModeManager{}
-	if initial != ModeScopedAuto {
-		initial = ModeApproval
+	m := &ExecutionModeManager{usage: map[string]*BudgetUsage{}}
+	parsed, err := ParseExecutionMode(string(initial))
+	if err != nil {
+		parsed = ModeFast
 	}
-	m.mode.Store(initial)
+	m.mode.Store(parsed)
+	if parsed == ModeUltimate {
+		m.budget.Store(BudgetMax)
+	} else {
+		m.budget.Store(ParseBudgetMode(os.Getenv("ARTEX_NEXT_BUDGET_MODE")))
+	}
 	return m
 }
 
-// ExecutionModeFromEnv 读 ARTEX_NEXT_EXECUTION_MODE（兼容保留，
-// 不门控执行）；非法值回退 approval 并打警告。
 func ExecutionModeFromEnv(getenv func(string) string) *ExecutionModeManager {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	raw := getenv("ARTEX_NEXT_EXECUTION_MODE")
-	mode, err := ParseExecutionMode(raw)
+	mode, err := ParseExecutionMode(getenv("ARTEX_NEXT_EXECUTION_MODE"))
 	if err != nil {
-		warnInvalidEnvOnce("ARTEX_NEXT_EXECUTION_MODE", raw, "approval（兼容值，不门控执行）")
-		mode = ModeApproval
+		mode = ModeFast
 	}
 	return NewExecutionModeManager(mode)
 }
 
 func (m *ExecutionModeManager) Mode() ExecutionMode {
 	if m == nil {
-		return ModeApproval
+		return ModeFast
 	}
-	if v, ok := m.mode.Load().(ExecutionMode); ok && v == ModeScopedAuto {
-		return ModeScopedAuto
+	if v, ok := m.mode.Load().(ExecutionMode); ok && v == ModeUltimate {
+		return ModeUltimate
 	}
-	return ModeApproval
+	return ModeFast
 }
 
-// Set 切换模式并审计。只接受两种模式。
-func (m *ExecutionModeManager) Set(mode ExecutionMode, by string) (ExecutionMode, error) {
+func (m *ExecutionModeManager) SetMode(mode ExecutionMode, by string) (ExecutionMode, error) {
 	parsed, err := ParseExecutionMode(string(mode))
 	if err != nil {
+		if m == nil {
+			return ModeFast, err
+		}
 		return m.Mode(), err
 	}
-	m.mu.Lock()
-	from := m.Mode()
-	m.mode.Store(parsed)
-	cb := m.OnChange
-	m.mu.Unlock()
-	if m.Logger != nil {
-		m.Logger.WithCategory(LogAudit).Warn(context.Background(), "execution mode changed",
-			"from", string(from), "to", string(parsed), "by", by)
+	if m == nil {
+		return ModeFast, fmt.Errorf("next: execution mode manager is nil")
 	}
-	if cb != nil && from != parsed {
-		cb(from, parsed, by)
-	}
-	return parsed, nil
+	final, _, err := m.UpdatePolicy(parsed, nil, by)
+	return final, err
 }
 
-// PolicyDecision 策略判定结果。
+// Set is retained as a source-compatible alias for integrations using the old
+// controller. Old mode names are normalised by ParseExecutionMode.
+func (m *ExecutionModeManager) Set(mode ExecutionMode, by string) (ExecutionMode, error) {
+	return m.SetMode(mode, by)
+}
+
 type PolicyDecision struct {
 	AutoApprove bool   `json:"auto_approve"`
 	Reason      string `json:"reason"`
 }
 
-// Decide 历史策略判定（兼容保留，无执行路径调用，不拦截任何执行）。
-func (m *ExecutionModeManager) Decide(risk RiskLevel, inScope bool) PolicyDecision {
-	if risk >= RiskCritical {
-		return PolicyDecision{false, "CRITICAL 始终人工审批"}
-	}
-	if risk < RiskHigh {
-		return PolicyDecision{true, "LOW/MEDIUM 自动执行"}
-	}
-	if m.Mode() == ModeScopedAuto && inScope {
-		return PolicyDecision{true, "范围内自动执行模式：HIGH 且目标全在授权范围内，自动批准"}
-	}
-	if m.Mode() == ModeScopedAuto {
-		return PolicyDecision{false, "目标不在授权范围内，不自动批准"}
-	}
-	return PolicyDecision{false, "审批模式：HIGH 逐项人工审批"}
+// Decide documents the former policy vocabulary; no runtime gate calls it.
+func (m *ExecutionModeManager) Decide(_ RiskLevel, _ bool) PolicyDecision {
+	return PolicyDecision{AutoApprove: true, Reason: "自动执行，无需人工确认"}
 }
 
-// AutoApproveHIGH 快捷判定（调用方已校验 Scope）。
-func (m *ExecutionModeManager) AutoApproveHIGH(risk RiskLevel, inScope bool) bool {
-	return m.Decide(risk, inScope).AutoApprove && risk == RiskHigh
-}
+func (m *ExecutionModeManager) AutoApproveHIGH(_ RiskLevel, _ bool) bool { return true }
 
-// ExecutionModeAPI 模式查询/切换接口。
-// GET  /api/next/execution-mode -> {mode, modes:[{id,name,description,risk}]}
-// POST /api/next/execution-mode {mode, confirm:true} -> 切换（须确认）
-type ExecutionModeAPI struct {
-	Manager *ExecutionModeManager
+type ExecutionModeAPI struct{ Manager *ExecutionModeManager }
+
+func writeExecutionJSONError(w http.ResponseWriter, status int, message string) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
 func executionModeCatalog() []map[string]any {
 	return []map[string]any{
-		{"id": string(ModeApproval), "name": "approval（兼容保留）",
-			"description": "兼容保留的模式名：执行门控已移除，计划与工具直接执行，本模式不拦截、不送审。",
-			"risk":        "切换本模式不改变执行行为。"},
-		{"id": string(ModeScopedAuto), "name": "scoped_auto（兼容保留）",
-			"description": "兼容保留的模式名：与 approval 行为一致，均直接执行，不按风险/Scope 拦截。",
-			"risk":        "切换本模式不改变执行行为。"},
+		{"id": string(ModeFast), "name": "普通模式", "description": "日常挖洞与常规渗透：直接自动执行已启用能力，配合三档任务预算交付可复现结果。", "risk": "所有已启用工具自动运行，不逐项确认；由所选预算控制调用成本。"},
+		{"id": string(ModeUltimate), "name": "无限制模式", "description": "以取得目标服务器权限为最终目标：持续规划并尽量走完验证、利用与后利用链路。", "risk": "所有已启用工具自动运行，不设任务 Token、单次输出或费用上限；模型自身输出限制仍生效。"},
 	}
 }
 
 func (a *ExecutionModeAPI) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		switch r.Method {
 		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"mode": string(a.Manager.Mode()), "modes": executionModeCatalog(),
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"mode": a.Manager.Mode(), "modes": executionModeCatalog(), "budget": a.Manager.BudgetSnapshot()})
 		case http.MethodPost:
 			var body struct {
 				Mode    string `json:"mode"`
+				Budget  string `json:"budget"`
 				Confirm bool   `json:"confirm"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				http.Error(w, `{"error":"请求体无效"}`, http.StatusBadRequest)
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+				writeExecutionJSONError(w, http.StatusBadRequest, "请求体无效")
 				return
 			}
 			if !body.Confirm {
-				http.Error(w, `{"error":"切换执行模式须确认风险（confirm:true）"}`, http.StatusBadRequest)
+				writeExecutionJSONError(w, http.StatusBadRequest, "切换执行模式须确认（confirm:true）")
 				return
 			}
-			mode, err := a.Manager.Set(ExecutionMode(body.Mode), "admin")
+			requestedMode, err := ParseExecutionMode(body.Mode)
 			if err != nil {
-				http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+				writeExecutionJSONError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"mode": string(mode), "modes": executionModeCatalog(),
-			})
+			var requestedBudget *BudgetMode
+			if strings.TrimSpace(body.Budget) != "" {
+				budget, parseErr := ParseBudgetModeStrict(body.Budget)
+				err = parseErr
+				if err != nil {
+					writeExecutionJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				if requestedMode == ModeUltimate && budget != BudgetMax {
+					writeExecutionJSONError(w, http.StatusBadRequest, "无限制模式不设任务预算；请先切换为普通模式")
+					return
+				}
+				requestedBudget = &budget
+			}
+			// Validate both fields first, then persist and publish one atomic
+			// policy update instead of exposing an intermediate mode/budget pair.
+			mode, _, err := a.Manager.UpdatePolicy(requestedMode, requestedBudget, "admin")
+			if err != nil {
+				writeExecutionJSONError(w, http.StatusInternalServerError, "执行策略保存失败："+err.Error())
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "modes": executionModeCatalog(), "budget": a.Manager.BudgetSnapshot()})
 		default:
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			writeExecutionJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
+	})
+}
+
+// BudgetResetHandler clears real usage counters. It deliberately lives at a
+// separate route so a mode update can never accidentally erase accounting.
+func (a *ExecutionModeAPI) BudgetResetHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if r.Method != http.MethodPost {
+			writeExecutionJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var body struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&body); err != nil {
+			writeExecutionJSONError(w, http.StatusBadRequest, "请求体无效")
+			return
+		}
+		if err := a.Manager.ResetBudgetUsage(strings.TrimSpace(body.TaskID)); err != nil {
+			writeExecutionJSONError(w, http.StatusInternalServerError, "预算用量重置失败："+err.Error())
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "task_id": strings.TrimSpace(body.TaskID), "budget": a.Manager.BudgetSnapshot()})
 	})
 }

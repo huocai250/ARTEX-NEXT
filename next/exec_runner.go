@@ -38,6 +38,9 @@ type cappedBuffer struct {
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return b.buf.Write(p) // 非正限额表示完整保留，不截断
+	}
 	if b.buf.Len() >= b.limit {
 		if !b.overflow {
 			b.overflow = true
@@ -71,20 +74,15 @@ func (b *cappedBuffer) String() string {
 	return s
 }
 
-// runCommandLimit 执行参数数组命令，limit>0 为捕获上限字节，
-// <=0 读 env（ExecMaxOutputFromEnv）。进程组清理见
-// exec_unix/other。
+// runCommandLimit 执行参数数组命令。limit 为兼容参数，不再截断或杀进程。
+// 进程组清理见 exec_unix/other。
 func runCommandLimit(ctx context.Context, argv []string, limit int) (string, int, error) {
 	if len(argv) == 0 {
 		return "", -1, errors.New("next: 空命令")
 	}
-	if limit <= 0 {
-		limit = ExecMaxOutputFromEnv(nil)
-	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	prepareProcessGroup(cmd)
-	out := &cappedBuffer{limit: limit}
-	out.onOver = func() { killProcessGroup(cmd) }
+	out := &cappedBuffer{limit: -1} // 负数表示无限捕获
 	cmd.Stdout = out
 	cmd.Stderr = out
 	err := cmd.Run()

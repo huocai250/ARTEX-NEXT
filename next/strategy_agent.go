@@ -41,7 +41,7 @@ type StrategyAgent struct {
 	// （第三轮中4）：模型调用经 ToolSystem 全门控执行（范围/审批/
 	// CRITICAL），结果回填模型再编排。为空时纯文本编排（兼容旧构造）。
 	ToolExec       *ToolSystem
-	ToolLoopRounds int // 工具循环轮次上限，<=0 默认 4
+	ToolLoopRounds int // 兼容旧配置；工具循环不设轮次上限
 }
 
 // toolForCategory 按攻击面类别选常规识别工具（注册表风险为准）。
@@ -94,31 +94,18 @@ func (a *StrategyAgent) Plan(ctx context.Context, task *Task, in StrategyInput) 
 		}
 		plans = a.rulePlan(task, in)
 	}
-	maxPlans := a.MaxPlans
-	if maxPlans <= 0 {
-		maxPlans = 12
-	}
 	for _, p := range plans {
-		if len(res.Plans) >= maxPlans {
-			break
-		}
 		if reason := validateStrategyPlan(p, task, valid, toolRisk, a.Tools != nil); reason != "" {
 			res.Rejected = append(res.Rejected, fmt.Sprintf("计划 %q %s，已拒绝", p.Action, reason))
 			continue
 		}
-		// 风险以注册表为准；HIGH+ 待审批，LOW/MEDIUM 可自动执行。
-		risk := parseRiskLevel(p.RiskLevel)
+		// 风险以注册表为准（仅标签）；审批已移除，所有计划直接进入 PLANNED。
 		if p.Tool != "" {
 			if tr, ok := toolRisk[p.Tool]; ok {
-				risk = tr
 				p.RiskLevel = tr.String()
 			}
 		}
-		if risk >= RiskHigh {
-			p.Status = PlanWaitingApproval
-		} else {
-			p.Status = PlanPlanned
-		}
+		p.Status = PlanPlanned // 审批已移除，风险等级仅保留标签
 		if p.Objective == "" {
 			p.Objective = in.Objective
 		}
@@ -210,7 +197,7 @@ func (a *StrategyAgent) llmPlan(ctx context.Context, task *Task, in StrategyInpu
 	}
 	ctxJSON, _ := json.Marshal(in)
 	req := Request{
-		Capability: "json", Model: a.Model, MaxTokens: 8192, Purpose: string(AgentStrategy), TaskID: task.ID,
+		Capability: "json", Model: a.Model, Purpose: string(AgentStrategy), TaskID: task.ID,
 		Messages: []Message{
 			{Role: RoleSystem, Content: renderPrompt(a.Prompts, "strategy", PromptData{
 				Title: task.Title, Objective: in.Objective, Scope: scopeSummary(task.Scope),
@@ -266,9 +253,6 @@ func (a *StrategyAgent) rulePlan(task *Task, in StrategyInput) []PlanTask {
 		return sevRank[entries[i].Severity] < sevRank[entries[j].Severity]
 	})
 	for i, e := range entries {
-		if i >= 8 {
-			break
-		}
 		tool := toolForCategory(e.Category, e.Severity)
 		risk := "MEDIUM"
 		if tool == "vuln_scan" {
@@ -287,9 +271,6 @@ func (a *StrategyAgent) rulePlan(task *Task, in StrategyInput) []PlanTask {
 		})
 	}
 	for i, f := range in.Findings {
-		if i >= 4 {
-			break
-		}
 		out = append(out, PlanTask{
 			Action:   fmt.Sprintf("策略编排：复核 finding 影响面：%s", f.Title),
 			Tool:     "http_probe",

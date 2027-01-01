@@ -6,7 +6,6 @@ package next
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -169,9 +168,9 @@ func requiredRole(method, path string) APIRole {
 	return RoleOperator
 }
 
-// APIMiddleware 版本前缀剥离 + 请求 ID/Trace + 角色门控 + 请求日志。
-// roleResolver 为空时不做角色门控（独立测试部署）；生产由 server 注入
-// （JWT 管理员 -> admin）。请求日志脱敏，不记 Authorization/Body。
+// APIMiddleware 版本前缀剥离 + 请求 ID/Trace + 请求日志。
+// roleResolver/RoleFromContext/requiredRole 仅保留给调用方做审计标签；
+// 中间件不再因角色拒绝请求。请求日志脱敏，不记 Authorization/Body。
 func APIMiddleware(next http.Handler, logger *Logger, roleResolver func(*http.Request) APIRole) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -188,15 +187,6 @@ func APIMiddleware(next http.Handler, logger *Logger, roleResolver func(*http.Re
 		if roleResolver != nil {
 			role := roleResolver(r)
 			r = r.WithContext(WithRole(r.Context(), role))
-			if role.rank() < requiredRole(r.Method, r.URL.Path).rank() {
-				writeAPIError(w, http.StatusForbidden, "forbidden",
-					"角色 "+string(role)+" 无权执行此操作")
-				if logger != nil {
-					logger.WithCategory(LogAPI).Warn(r.Context(), "api forbidden",
-						"method", r.Method, "path", r.URL.Path, "role", string(role))
-				}
-				return
-			}
 		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
@@ -218,13 +208,10 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
-// decodeJSON 统一请求解码（限大小、拒绝未知字段可选）。
+// decodeJSON 统一请求解码。正数 maxBytes 为调用方声明的上限，
+// 零或超大的值使用包级默认上限；空正文、尾随多值同样拒绝。
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {
-	if maxBytes <= 0 {
-		maxBytes = 4 << 20
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
-	if err := dec.Decode(dst); err != nil {
+	if err := decodeBoundedJSON(w, r, dst, maxBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
 		return false
 	}

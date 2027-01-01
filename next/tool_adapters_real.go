@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -141,12 +140,13 @@ func vulnScanReal(ctx context.Context, args map[string]any) (any, []any, error) 
 		return nil, nil, err
 	}
 	// H1：重定向逐跳查 Scope、拨号逐 IP 校验防 rebinding。
-	client := SafeHTTPClient(scope, 10*time.Second, 3)
-	var findings []any
-	get := func(path string) (*http.Response, []byte, error) {
+	client := SafeHTTPClient(scope, 0, 0)
+	findings := make([]any, 0)
+	pathChecks := make([]any, 0)
+	get := func(path string) (*http.Response, []byte, bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		resp, err := client.Do(req)
 		if err != nil && strings.HasPrefix(base, "https://") && path == "/" {
@@ -159,65 +159,108 @@ func vulnScanReal(ctx context.Context, args map[string]any) (any, []any, error) 
 			}
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return resp, body, nil
+		body, truncated, err := readHTTPBodyLimited(resp.Body, maxVulnScanBodyBytes)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("vuln_scan 读取 %s 响应体失败: %w", path, err)
+		}
+		return resp, body, truncated, nil
 	}
-	resp, body, err := get("/")
+	resp, body, bodyTruncated, err := get("/")
 	if err != nil {
 		return nil, nil, err
 	}
-	add := func(id, title, sev, evidence string) {
-		findings = append(findings, map[string]any{
+	checkedAt := time.Now().UTC()
+	add := func(id, title, sev, evidence, requestURL string, status int) {
+		finding := map[string]any{
 			"id": id, "title": title, "severity": sev, "target": base,
 			"evidence": evidence, "confidence": "confirmed",
-		})
+		}
+		assessVulnFinding(finding, requestURL, status)
+		findings = append(findings, finding)
 	}
-	for header, sev := range map[string]string{
-		"Strict-Transport-Security": "medium", "Content-Security-Policy": "medium",
-		"X-Content-Type-Options": "low", "X-Frame-Options": "low",
-	} {
-		if resp.Header.Get(header) == "" && !(header == "Strict-Transport-Security" && strings.HasPrefix(base, "http://")) {
-			add("missing-header-"+strings.ToLower(header), "缺失安全响应头 "+header, sev,
-				fmt.Sprintf("GET %s/ -> HTTP %d，响应头无 %s", base, resp.StatusCode, header))
+	type headerRule struct{ name, severity string }
+	headerRules := []headerRule{
+		{"Strict-Transport-Security", "medium"}, {"Content-Security-Policy", "medium"},
+		{"X-Content-Type-Options", "low"}, {"X-Frame-Options", "low"},
+	}
+	for _, rule := range headerRules {
+		if resp.Header.Get(rule.name) == "" && !(rule.name == "Strict-Transport-Security" && strings.HasPrefix(base, "http://")) {
+			add("missing-header-"+strings.ToLower(rule.name), "缺失安全响应头 "+rule.name, rule.severity,
+				fmt.Sprintf("GET %s/ -> HTTP %d，响应头无 %s", base, resp.StatusCode, rule.name),
+				base+"/", resp.StatusCode)
 		}
 	}
 	if strings.HasPrefix(base, "http://") {
-		add("plain-http", "站点使用明文 HTTP", "medium", "GET "+base+"/ 成功，传输未加密")
+		add("plain-http", "站点使用明文 HTTP", "medium", "GET "+base+"/ 成功，传输未加密", base+"/", resp.StatusCode)
 	}
 	for _, c := range resp.Header.Values("Set-Cookie") {
 		lower := strings.ToLower(c)
 		if !strings.Contains(lower, "httponly") || !strings.Contains(lower, "secure") {
 			name := strings.SplitN(c, "=", 2)[0]
 			add("cookie-flags-"+name, "Cookie 缺少 HttpOnly/Secure 标志", "low",
-				"Set-Cookie: "+name+"=***（值已按凭据口径脱敏，标志位完整）; 原始标志段: "+cookieFlags(c))
+				"Set-Cookie: "+name+"=***（值已按凭据口径脱敏，标志位完整）; 原始标志段: "+cookieFlags(c),
+				base+"/", resp.StatusCode)
 		}
 	}
 	if server := resp.Header.Get("Server"); server != "" {
-		add("server-banner", "Server 头泄露版本信息", "info", "Server: "+server)
+		add("server-banner", "Server 头泄露版本信息", "info", "Server: "+server, base+"/", resp.StatusCode)
 	}
-	_ = body
 	if profile == "standard" {
 		for _, path := range []string{"/.git/HEAD", "/.env", "/robots.txt", "/.well-known/security.txt"} {
-			r, b, err := get(path)
+			r, b, truncated, err := get(path)
 			if err != nil {
+				pathChecks = append(pathChecks, map[string]any{
+					"path": path, "url": base + path, "classification": "not_fetched", "reason": err.Error(),
+				})
 				continue
 			}
-			if r.StatusCode == 200 && len(b) > 0 {
-				sev := "info"
-				if path == "/.git/HEAD" || path == "/.env" {
-					sev = "high"
-				}
-				// 证据完整呈现；仅真实凭据值经 Redact 脱敏。
-				add("exposed-"+strings.Trim(path, "/."), "暴露路径可访问 "+path, sev,
-					fmt.Sprintf("GET %s%s -> HTTP 200，内容前 500 字节：%s", base, path, Redact(string(b[:min(len(b), 500)]))))
+			check := map[string]any{
+				"path": path, "url": base + path, "status": r.StatusCode, "body_bytes": len(b),
+				"body_truncated": truncated,
 			}
+			if r.StatusCode == 200 && len(b) > 0 {
+				confirmed, reason := classifyExposedPath(path, r, b)
+				check["reason"] = reason
+				if confirmed {
+					sev := "info"
+					if path == "/.git/HEAD" || path == "/.env" {
+						sev = "high"
+					}
+					id := "exposed-" + strings.Trim(path, "/.")
+					check["classification"] = "confirmed_exposure"
+					check["finding_id"] = id
+					// 证据仅真实凭据值经 Redact 脱敏；暴露判定已由独立正文签名确认。
+					add(id, "暴露路径可访问 "+path, sev,
+						fmt.Sprintf("GET %s%s -> HTTP 200，内容前 500 字节：%s", base, path, Redact(string(b[:min(len(b), 500)]))),
+						base+path, r.StatusCode)
+				} else {
+					check["classification"] = "not_confirmed"
+				}
+			} else {
+				check["classification"] = "not_exposed"
+				check["reason"] = "响应状态不是带正文的 HTTP 200"
+			}
+			pathChecks = append(pathChecks, check)
 		}
 	}
-	return map[string]any{"target": base, "profile": profile, "status": resp.StatusCode, "findings": findings}, findings, nil
+	versions := observedVersionHints(resp.Header, body)
+	return map[string]any{
+		"target": base, "profile": profile, "status": resp.StatusCode, "findings": findings,
+		"summary": summarizeVulnFindings(findings), "path_checks": pathChecks,
+		"observed_versions": versions,
+		"next_actions":      buildVulnFollowUps(findings, versions),
+		"body_bytes_read":   len(body), "body_truncated": bodyTruncated,
+		"body_limit_bytes": maxVulnScanBodyBytes,
+		"assessment":       vulnerabilityAssessmentMetadata(checkedAt),
+	}, findings, nil
 }
+
+// maxVulnScanBodyBytes 限定扫描分析的前缀。安全头来自响应头；路径正文签名、
+// 版本线索与证据通常位于前部，超出部分只影响页面指纹和正文披露的检测。
+const maxVulnScanBodyBytes int64 = 1 << 20
 
 func cookieFlags(setCookie string) string {
 	parts := strings.Split(setCookie, ";")

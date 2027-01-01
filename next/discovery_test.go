@@ -95,7 +95,7 @@ func TestDiscoverNormalMock(t *testing.T) {
 	}
 }
 
-func TestDiscoverRateLimitAndConcurrencyCap(t *testing.T) {
+func TestDiscoverIgnoresLegacyRateAndConcurrencyFields(t *testing.T) {
 	var mu sync.Mutex
 	var starts []time.Time
 	var cur, maxCur atomic.Int32
@@ -129,12 +129,14 @@ func TestDiscoverRateLimitAndConcurrencyCap(t *testing.T) {
 	if err != nil || len(res) != 4 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	// 第 4 个起始至少在 150ms 后（3 个间隔），留余量断言 120ms。
-	if elapsed < 120*time.Millisecond {
-		t.Fatalf("限速未生效: 总耗时 %v", elapsed)
+	// RatePerSec/MaxConcurrent 仅为兼容字段，不再限速或限制并发。
+	// 不用墙钟上限做断言，避免 CI 抖动；只要求所有目标完成且确实出现过
+	// 超过旧 MaxConcurrent=2 的并行度。探测函数内部 sleep 30ms，足以稳定重叠。
+	if elapsed < 30*time.Millisecond {
+		t.Fatalf("探测函数未实际运行: 总耗时 %v", elapsed)
 	}
-	if maxCur.Load() > 2 {
-		t.Fatalf("并发超上限: max=%d", maxCur.Load())
+	if maxCur.Load() <= 2 {
+		t.Fatalf("并发仍被旧 MaxConcurrent 限制: max=%d", maxCur.Load())
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -143,25 +145,47 @@ func TestDiscoverRateLimitAndConcurrencyCap(t *testing.T) {
 	}
 }
 
-func TestDiscoverPerTargetTimeout(t *testing.T) {
+func TestDiscoverIgnoresLegacyPerTargetTimeout(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
 	probe := func(ctx context.Context, a Asset) (map[string]string, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
+		close(started)
+		select {
+		case <-release:
+			return map[string]string{"service": "slow-but-allowed"}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	cfg := discoverCfg()
-	cfg.Timeout = 50 * time.Millisecond
+	cfg.Timeout = 20 * time.Millisecond // 兼容字段，不再取消探测
 	cfg.RatePerSec = 1000
-	start := time.Now()
-	res, err := DiscoverAssets(context.Background(), cfg,
-		[]Asset{{ID: "a1", Target: "www.example.com"}}, probe)
-	if err != nil {
-		t.Fatal(err)
+	type outcome struct {
+		res []DiscoveryResult
+		err error
 	}
-	if len(res) != 1 || res[0].Error == "" {
-		t.Fatalf("超时应记入结果 Error: %+v", res)
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := DiscoverAssets(context.Background(), cfg,
+			[]Asset{{ID: "a1", Target: "www.example.com"}}, probe)
+		done <- outcome{res, err}
+	}()
+	<-started
+	select {
+	case got := <-done:
+		close(release)
+		t.Fatalf("Timeout 兼容字段不应提前结束探测: %+v err=%v", got.res, got.err)
+	case <-time.After(100 * time.Millisecond):
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("单目标超时未生效")
+	close(release)
+	select {
+	case got := <-done:
+		if got.err != nil || len(got.res) != 1 || got.res[0].Error != "" ||
+			got.res[0].Attrs["service"] != "slow-but-allowed" {
+			t.Fatalf("慢探测应按调用方自身生命周期完成: %+v err=%v", got.res, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放 probe 后 DiscoverAssets 未及时返回")
 	}
 }
 
@@ -183,9 +207,9 @@ func TestWellKnownServiceAndExpandCIDR(t *testing.T) {
 	if targets[0].Kind != AssetIP || targets[0].Evidence == "" {
 		t.Fatalf("展开资产应带 kind/evidence: %+v", targets[0])
 	}
-	// 超上限明确报错。
-	if _, err := ExpandCIDRTargets("10.0.0.0/24", 10); err == nil {
-		t.Fatal("超上限应报错")
+	// max 仅兼容保留，不再限制展开数量，/24 应完整返回 254 个主机。
+	if wide, err := ExpandCIDRTargets("10.0.0.0/24", 10); err != nil || len(wide) != 254 {
+		t.Fatalf("max 不应限制 CIDR 展开，期望 254 且无错，得 %d err=%v", len(wide), err)
 	}
 	if _, err := ExpandCIDRTargets("not-a-cidr", 0); err == nil {
 		t.Fatal("无效 CIDR 应报错")

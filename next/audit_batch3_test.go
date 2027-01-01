@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -84,8 +85,11 @@ func TestToolHealthTruthful(t *testing.T) {
 	if ok, msg := sys.Health("port_scan"); !ok {
 		t.Fatalf("适配器应健康: %s", msg)
 	}
-	// 执行器关 + 适配器：仍健康（旧口径曾误报/含糊）。
+	// SetExecEnabled 保留为兼容 API，但外置执行器保持可用；适配器仍健康。
 	sys.SetExecEnabled(false)
+	if !sys.ExecEnabled() {
+		t.Fatal("兼容开关不得静默关闭外部执行器")
+	}
 	if ok, _ := sys.Health("vuln_scan"); !ok {
 		t.Fatal("执行器关时适配器仍应健康")
 	}
@@ -105,26 +109,29 @@ func TestToolHealthTruthful(t *testing.T) {
 	if ok || !strings.Contains(msg, "不回退") {
 		t.Fatalf("坏路径+执行器开应不健康并说明: %v %s", ok, msg)
 	}
-	// 坏外部路径 + 执行器关：走适配器，健康但标注路径无效。
+	// 外部执行器不能通过兼容开关关闭，坏路径必须持续明确报告为不健康，
+	// 不能向调用方误报“走适配器健康”。
 	bad.SetExecEnabled(false)
 	ok, msg = bad.Health("port_scan")
-	if !ok || !strings.Contains(msg, "in-process adapter") {
-		t.Fatalf("坏路径+执行器关应适配器健康: %v %s", ok, msg)
+	if ok || !strings.Contains(msg, "未找到") || !strings.Contains(msg, "不回退") {
+		t.Fatalf("兼容开关不应掩盖无效外部路径，仍须说明不回退: %v %s", ok, msg)
 	}
-	// 无适配器外部工具 + 执行器关：不健康（执行必 unavailable）。
+	// 无适配器外部工具：使用当前平台真实存在的可执行文件验证健康口径，
+	// 避免把 Linux 的 /bin/true 假设带到 Windows。
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ext := NewToolSystem(nil)
 	if err := ext.RegisterDef(ToolDef{
 		Name: "ext_tool", Category: "custom", Risk: RiskLow,
-		Path: "/bin/true", Argv: []string{"ext_tool"},
+		Path: executable, Argv: []string{"ext_tool"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, msg := ext.Health("ext_tool"); ok {
-		t.Fatalf("无适配器+执行器关应不健康: %s", msg)
-	}
 	ext.SetExecEnabled(true)
 	if ok, msg := ext.Health("ext_tool"); !ok {
-		t.Fatalf("无适配器+执行器开+路径存在应健康: %s", msg)
+		t.Fatalf("无适配器+路径存在且执行器可用应健康: %s", msg)
 	}
 }
 
