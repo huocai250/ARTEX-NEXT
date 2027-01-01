@@ -33,6 +33,9 @@ function loadSource(file, cache = new Map()) {
 
 const { createAppI18n } = loadSource("instance.ts");
 const { resources } = loadSource("messages.ts");
+const { translation: zhBundle } = loadSource("locales/zh-cn.ts");
+const { translation: enBundle } = loadSource("locales/en.ts");
+const { getSidebarItems } = loadSource("../navigation/sidebar/sidebar-items.ts");
 const { resolveLocale } = loadSource("config.ts");
 const { localizedError } = loadSource("errors.ts");
 const { matchesSettingsQuery } = loadSource("settings-search.ts");
@@ -45,6 +48,35 @@ test("translation resources are complete and preserve interpolation parameters",
     assert.ok(english.trim(), key);
     const params = (text) => [...text.matchAll(/\{\{(.*?)\}\}/g)].map((m) => m[1]).sort();
     assert.deepEqual(params(english), params(resources["zh-CN"].translation[key]), key);
+  }
+});
+
+test("generated locale bundles stay synchronized with paired message sources", () => {
+  // Each source file runs in its own VM context; copy into this realm so
+  // deepEqual compares the translation contents rather than VM prototypes.
+  assert.deepEqual({ ...zhBundle }, { ...resources["zh-CN"].translation });
+  assert.deepEqual({ ...enBundle }, { ...resources.en.translation });
+});
+
+test("every sidebar item and sub-item renders a localized label instead of a raw key", async () => {
+  const i18n = createAppI18n();
+  for (const locale of ["zh-CN", "en"]) {
+    await i18n.changeLanguage(locale);
+    const groups = getSidebarItems(i18n.t.bind(i18n));
+    for (const group of groups) {
+      if (group.id !== 3) {
+        assert.equal(group.label, i18n.t(group.id === 1 ? "nav.features" : "nav.system"));
+        assert.ok(group.label && !group.label.startsWith("nav."), `${locale}: raw group label ${group.id}`);
+      }
+      for (const item of group.items) {
+        const labels = [item.title, ...(item.subItems ?? []).map((sub) => sub.title)];
+        for (const label of labels) {
+          assert.ok(label && !label.startsWith("nav."), `${locale}: raw translation key for sidebar ${item.id}`);
+        }
+      }
+    }
+    assert.equal(groups.find((group) => group.id === 1).label, locale === "zh-CN" ? "功能" : "Features");
+    assert.equal(groups.find((group) => group.id === 2).label, locale === "zh-CN" ? "系统" : "System");
   }
 });
 
