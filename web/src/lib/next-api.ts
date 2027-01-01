@@ -3,6 +3,14 @@
 // 失败抛 NextApiError（带 HTTP 状态与后端 error 文案），不降级 mock、不编造数据、
 // 不假成功（写操作以服务端返回为准）。
 import { auth } from "@/lib/auth";
+import {
+  formatLlmCustomHeaders,
+  formatLlmNumber,
+  parseLlmCustomHeaders,
+  parseLlmMapping,
+  parseLlmNonNegativeDecimal,
+  parseLlmNonNegativeInteger,
+} from "./next-llm-config";
 
 export class NextApiError extends Error {
   constructor(
@@ -482,15 +490,6 @@ interface BackendLlmConfig {
 let lastBackendLlm: BackendLlmConfig | null = null;
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
-const numStr = (v: unknown) => (typeof v === "number" && v !== 0 ? String(v) : "");
-const toInt = (v: string) => {
-  const n = Number.parseInt(v, 10);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
-};
-const toFloat = (v: string) => {
-  const n = Number.parseFloat(v);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
-};
 const PROTOCOL_TO_KIND: Record<string, string> = {
   "openai-compatible": "openai",
   "deepseek-compatible": "openai",
@@ -513,13 +512,11 @@ function backendToUiLlm(cfg: BackendLlmConfig): LlmConfig {
     apiKeyEnv: str(p.api_key_env),
     customHeaders:
       p.custom_headers && typeof p.custom_headers === "object"
-        ? Object.entries(p.custom_headers as Record<string, unknown>)
-            .map(([k, v]) => `${k}=${str(v)}`)
-            .join(",")
+        ? formatLlmCustomHeaders(p.custom_headers as Record<string, unknown>)
         : "",
-    timeoutSec: numStr(p.timeout_sec),
-    retry: numStr(p.max_retries),
-    concurrency: numStr(p.max_concurrent),
+    timeoutSec: formatLlmNumber(p.timeout_sec),
+    retry: formatLlmNumber(p.max_retries),
+    concurrency: formatLlmNumber(p.max_concurrent),
     mapping: p.mapping ? JSON.stringify(p.mapping) : "",
     enabled: p.enabled !== false,
   }));
@@ -555,11 +552,11 @@ function backendToUiLlm(cfg: BackendLlmConfig): LlmConfig {
     providerId: str(m.provider),
     gatewayId: gateways.find((g) => g.name === str(m.gateway))?.id ?? str(m.gateway),
     capabilities: Array.isArray(m.capabilities) ? m.capabilities.map(str) : [],
-    contextWindow: numStr(m.context_tokens),
-    inputPrice: numStr(m.input_price_per_m),
-    outputPrice: numStr(m.output_price_per_m),
-    cacheReadPrice: numStr(m.cache_read_price_per_m),
-    cacheWritePrice: numStr(m.cache_write_price_per_m),
+    contextWindow: formatLlmNumber(m.context_tokens),
+    inputPrice: formatLlmNumber(m.input_price_per_m),
+    outputPrice: formatLlmNumber(m.output_price_per_m),
+    cacheReadPrice: formatLlmNumber(m.cache_read_price_per_m),
+    cacheWritePrice: formatLlmNumber(m.cache_write_price_per_m),
     currency: str(m.currency) || "CNY",
     priceEffectiveAt: str(m.price_effective_at),
     enabled: m.enabled !== false,
@@ -607,28 +604,11 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
       base_url: p.baseUrl.trim(),
       api_path: opt(p.apiPath),
       api_key_env: opt(p.apiKeyEnv),
-      custom_headers: p.customHeaders.trim()
-        ? Object.fromEntries(
-            p.customHeaders
-              .split(",")
-              .map((h) => h.trim())
-              .filter(Boolean)
-              .map((h) => {
-                const i = h.indexOf("=");
-                return [h.slice(0, i).trim(), h.slice(i + 1).trim()];
-              }),
-          )
-        : undefined,
-      mapping: (() => {
-        try {
-          return p.mapping?.trim() ? JSON.parse(p.mapping) : undefined;
-        } catch {
-          return undefined;
-        }
-      })(),
-      timeout_sec: toInt(p.timeoutSec),
-      max_retries: toInt(p.retry),
-      max_concurrent: toInt(p.concurrency),
+      custom_headers: parseLlmCustomHeaders(p.customHeaders),
+      mapping: parseLlmMapping(p.mapping ?? ""),
+      timeout_sec: parseLlmNonNegativeInteger(p.timeoutSec),
+      max_retries: parseLlmNonNegativeInteger(p.retry),
+      max_concurrent: parseLlmNonNegativeInteger(p.concurrency),
       enabled: p.enabled,
       source_type: opt(p.sourceType),
       protocol: opt(p.protocol),
@@ -654,12 +634,12 @@ function uiToBackendLlm(ui: LlmConfig): BackendLlmConfig {
         upstream_model: prev.upstream_model && m.name.trim() === str(prev.name) ? prev.upstream_model : m.name.trim(),
         name: m.name.trim(),
         gateway: m.gatewayId ? gatewayName(m.gatewayId) : undefined,
-        context_tokens: toInt(m.contextWindow),
+        context_tokens: parseLlmNonNegativeInteger(m.contextWindow),
         capabilities: m.capabilities,
-        input_price_per_m: toFloat(m.inputPrice),
-        output_price_per_m: toFloat(m.outputPrice),
-        cache_read_price_per_m: toFloat(m.cacheReadPrice) || undefined,
-        cache_write_price_per_m: toFloat(m.cacheWritePrice) || undefined,
+        input_price_per_m: parseLlmNonNegativeDecimal(m.inputPrice) ?? 0,
+        output_price_per_m: parseLlmNonNegativeDecimal(m.outputPrice) ?? 0,
+        cache_read_price_per_m: parseLlmNonNegativeDecimal(m.cacheReadPrice),
+        cache_write_price_per_m: parseLlmNonNegativeDecimal(m.cacheWritePrice),
         currency: opt(m.currency),
         price_effective_at: opt(m.priceEffectiveAt),
         enabled: m.enabled,

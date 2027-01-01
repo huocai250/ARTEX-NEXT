@@ -46,7 +46,10 @@ type ExecutionModeManager struct {
 	OnChange func(from, to ExecutionMode, by string)
 	bmu      sync.RWMutex
 	usage    map[string]*BudgetUsage
-	nextID   uint64
+	// reservations 记录每张在途预扣单的归属。重置会丢弃旧单；旧单迟到的
+	// Release/Settle 不能扣减重置后新请求的预扣，否则会放行超预算调用。
+	reservations map[string]map[uint64]int64
+	nextID       uint64
 	// state is attached once during startup; policy writes commit to it before
 	// becoming visible. persistMu orders durable usage writes with resets.
 	state     ExecutionStateStore

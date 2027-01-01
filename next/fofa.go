@@ -240,6 +240,24 @@ func fofaDefaultPort(scheme string) int {
 	return 0
 }
 
+// parseFofaExplicitPort 只接受纯数字的显式 TCP 端口。端口缺省由协议推导，
+// 但显式写出的 :0、:+443、:70000 都是无效输入，不能悄悄回退为默认端口。
+func parseFofaExplicitPort(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("host 端口无效")
+	}
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("host 端口无效")
+		}
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("host 端口无效")
+	}
+	return port, nil
+}
+
 func canonicalFofaHostname(raw string) (string, error) {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
 	if h == "" || len(h) > 253 {
@@ -281,9 +299,9 @@ func NormalizeFofaResult(r FofaResult, query string) (FofaTarget, error) {
 				return FofaTarget{}, err
 			}
 			if u.Port() != "" {
-				port, err = strconv.Atoi(u.Port())
+				port, err = parseFofaExplicitPort(u.Port())
 				if err != nil {
-					return FofaTarget{}, fmt.Errorf("host 端口无效")
+					return FofaTarget{}, err
 				}
 			}
 		} else {
@@ -293,9 +311,9 @@ func NormalizeFofaResult(r FofaResult, query string) (FofaTarget, error) {
 				if err != nil {
 					return FofaTarget{}, err
 				}
-				port, err = strconv.Atoi(p)
+				port, err = parseFofaExplicitPort(p)
 				if err != nil {
-					return FofaTarget{}, fmt.Errorf("host 端口无效")
+					return FofaTarget{}, err
 				}
 			} else if strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]") {
 				hostname, err = canonicalFofaHostname(strings.TrimSuffix(strings.TrimPrefix(rawHost, "["), "]"))

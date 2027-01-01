@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -173,7 +174,7 @@ func DefaultLLMConfig(getenv func(string) string) LLMConfig {
 
 func envFloat(getenv func(string) string, key string, def float64) float64 {
 	if v := strings.TrimSpace(getenv(key)); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
 			return f
 		}
 		warnInvalidEnvOnce(key, v, "默认价格")
@@ -243,8 +244,10 @@ func (c LLMConfig) Validate() error {
 		if !providers[m.Provider] {
 			return fmt.Errorf("next: model %s 的 provider %s 不存在", m.ID, m.Provider)
 		}
-		if m.InputPricePerM < 0 || m.OutputPricePerM < 0 {
-			return fmt.Errorf("next: model %s 价格不能为负", m.ID)
+		for _, price := range []float64{m.InputPricePerM, m.OutputPricePerM, m.CacheReadPricePerM, m.CacheWritePricePerM} {
+			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+				return fmt.Errorf("next: model %s 价格必须是非负有限数字", m.ID)
+			}
 		}
 	}
 	if c.DefaultModel != "" && !models[c.DefaultModel] {
@@ -348,7 +351,7 @@ func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback 
 		// GatewayEntry 真接线：网关 BaseURL/AuthEnv 覆盖 Provider 入口；
 		// enabled 仅展示，不再阻断，请求照常记录审计/健康/用量。
 		if rt, ok := gwRuntimes[gw]; ok {
-			if rt.Entry.BaseURL != "" || rt.Entry.AuthEnv != "" {
+			if rt.Entry.BaseURL != "" || rt.Entry.APIPath != "" || rt.Entry.AuthEnv != "" {
 				ov := ProviderConfig{
 					Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv,
 					Timeout: to, APIPath: p.APIPath, CustomHeaders: resolveHeaders(p.CustomHeaders),
@@ -363,9 +366,11 @@ func BuildLLMStack(cfg LLMConfig, usage *UsageTracker, logger *Logger, fallback 
 				if rt.Entry.AuthEnv != "" {
 					ov.APIKeyEnv = rt.Entry.AuthEnv
 				}
-				if a2, err := NewProviderClient(ov); err == nil {
-					adapter = a2
+				a2, err := NewProviderClient(ov)
+				if err != nil {
+					return nil, fmt.Errorf("next: gateway %s override for provider %s: %w", rt.Entry.Name, p.Name, err)
 				}
+				adapter = a2
 			}
 			providers[p.Name] = gatewayClient{inner: adapter, gw: rt}
 		} else {
@@ -520,19 +525,34 @@ func settleNextPermit(permit *BudgetPermit, req Request, resp Response, cost flo
 	if permit == nil {
 		return
 	}
+	fillMissingUsage(req, &resp)
 	total := int64(resp.Usage.Total())
 	out := int64(resp.Usage.OutputTokens)
 	in := total - out
-	if total == 0 {
-		// Some OpenAI-compatible relays omit usage. Never account such a call
-		// as free: fall back to the preflight estimate and produced text.
-		in = int64(EstimateNextRequestTokens(req))
-		out = int64(EstimateTokens(resp.Text))
-		if out == 0 && len(resp.ToolCalls) > 0 {
-			out = int64(len(resp.ToolCalls) * 16)
-		}
-	}
 	permit.Settle(BudgetSettlement{InputTokens: in, OutputTokens: out, Cost: cost, Priced: priced, EstOutput: int64(EstimateTokens(resp.Text))})
+}
+
+// fillMissingUsage accounts for providers that omit usage entirely or report
+// only one side of it. Some OpenAI-compatible relays do this; a successful call
+// must not be recorded as free or as having zero input. Positive
+// provider-reported fields are preserved; only omitted/zero fields are estimated.
+func fillMissingUsage(req Request, resp *Response) {
+	if resp.Usage.InputTokens <= 0 {
+		in := EstimateNextRequestTokens(req)
+		// Cache buckets are subsets of input. If a relay reports only those
+		// buckets, the reconstructed input total must still cover them.
+		if floor := max(resp.Usage.CachedTokens, resp.Usage.CacheWriteTokens); in < floor {
+			in = floor
+		}
+		resp.Usage.InputTokens = in
+	}
+	if resp.Usage.OutputTokens <= 0 {
+		out := EstimateTokens(resp.Text)
+		if out == 0 && len(resp.ToolCalls) > 0 {
+			out = len(resp.ToolCalls) * 16
+		}
+		resp.Usage.OutputTokens = out
+	}
 }
 
 func (c agentClient) Complete(ctx context.Context, req Request) (Response, error) {
@@ -575,12 +595,11 @@ func (c agentClient) StreamComplete(ctx context.Context, req Request,
 	}
 	resp, err := c.stack.Router.StreamComplete(ctx, rr, req, onChunk)
 	if err != nil {
-		if permit != nil {
-			if resp.Usage.Total() > 0 {
-				settleNextPermit(permit, req, resp, 0, false)
-			} else {
-				permit.Release()
-			}
+		if resp.Usage.Total() > 0 {
+			cost, priced := c.charge(req, resp)
+			settleNextPermit(permit, req, resp, cost, priced)
+		} else if permit != nil {
+			permit.Release()
 		}
 		return err
 	}
@@ -631,9 +650,11 @@ func (a *HTTPAdapter) completeWithRetry(ctx context.Context, req Request,
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			backoff := time.Duration(1<<uint(attempt-1)) * 200 * time.Millisecond
-			if backoff > 5*time.Second {
-				backoff = 5 * time.Second
+			// Cap before shifting: large retry budgets must not overflow the
+			// duration into a negative/zero value and turn backoff into a hot loop.
+			backoff := 5 * time.Second
+			if attempt <= 5 {
+				backoff = time.Duration(1<<uint(attempt-1)) * 200 * time.Millisecond
 			}
 			if err := retrySleep(ctx, backoff); err != nil {
 				return Response{}, err

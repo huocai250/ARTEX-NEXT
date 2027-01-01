@@ -15,14 +15,21 @@ import (
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}`),
-	regexp.MustCompile(`(?i)(api[_-]?key|authorization|password|secret|token)\s*[:=]\s*[^\s\"\',}]+`),
+	// Allow a closing key quote and an opening value quote so credentials in
+	// JSON/form-style diagnostic payloads (e.g. `"password":"hunter2"`) are
+	// redacted without breaking the surrounding quoted form.
+	regexp.MustCompile(`(?i)(api[_-]?key|authorization|password|secret|token)(["']?\s*[:=]\s*)(["']?)([^\s\"\',}]+)`),
 }
 var bareSecretPattern = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
 
 // Redact 只脱真实凭据/Key/令牌值；漏洞/证据/结果完整呈现不打码（用户口径）。
 func Redact(s string) string {
-	for _, re := range secretPatterns {
-		s = re.ReplaceAllString(s, "$1=***")
+	for i, re := range secretPatterns {
+		if i == 0 {
+			s = re.ReplaceAllString(s, "$1=***")
+		} else {
+			s = re.ReplaceAllString(s, "$1$2$3***")
+		}
 	}
 	return bareSecretPattern.ReplaceAllString(s, "***")
 }

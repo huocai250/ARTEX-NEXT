@@ -319,21 +319,9 @@ func (t *PriceTable) CostAtKnown(model string, u Usage, at time.Time) (float64, 
 	if !ok {
 		return 0, false
 	}
-	clamp := func(n int) int {
-		if n < 0 {
-			return 0
-		}
-		if n > u.InputTokens {
-			return u.InputTokens
-		}
-		return n
-	}
-	cached := clamp(u.CachedTokens)
-	cacheWrite := clamp(u.CacheWriteTokens)
-	plain := u.InputTokens - cached - cacheWrite
-	if plain < 0 {
-		plain = 0
-	}
+	// Use the shared billing buckets so overlapping/oversized cache subsets
+	// cannot bill more input tokens than were actually reported.
+	plain, cached, cacheWrite := u.Core().Buckets()
 	cachedPrice := e.CachedPer1K
 	if cachedPrice == 0 {
 		cachedPrice = e.InputPer1K

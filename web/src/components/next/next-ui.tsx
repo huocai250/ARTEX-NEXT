@@ -2,7 +2,7 @@
 // ARTEX NEXT 共享 UI。作者：火柴(huocai250)。参考 ARTEX / ARTEX-Pro，AGPL-3.0。
 // 数据一律来自 /api/next/* 真实查询/写操作；失败显示明确错误，空数据显示空状态，不编造、不假成功。
 // 文案走 i18n（next.*），查询默认轮询实时刷新（页面隐藏时暂停）。
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { usePolling } from "@/hooks/use-polling";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { type NextTask, nextApi } from "@/lib/next-api";
+import { createLatestRequestGate, type LatestRequestGate } from "@/lib/next-query-gate";
 
 export const NEXT_POLL_MS = 15000;
 
@@ -166,23 +167,41 @@ export function useNextQuery<T>(
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const hasData = useRef(false);
+  const gateRef = useRef<LatestRequestGate | null>(null);
+  if (!gateRef.current) gateRef.current = createLatestRequestGate();
   const reload = useCallback(() => {
+    const isCurrent = gateRef.current!.begin();
     if (!hasData.current) setLoading(true);
     fnRef
       .current()
       .then((d) => {
+        if (!isCurrent()) return;
         hasData.current = true;
         setData(d);
         setError(null);
         setUpdatedAt(Date.now());
       })
       .catch((e: unknown) => {
+        if (!isCurrent()) return;
         if (!hasData.current) setData(null);
         setError(e instanceof Error ? e.message : String(e));
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (isCurrent()) setLoading(false);
+      });
     // biome-ignore lint/correctness/useExhaustiveDependencies: deps 由调用方传入，fn 经 ref 读取
   }, deps);
+  // deps 改变时立即丢弃旧查询的状态，避免把上一任务/上一端点的数据当成新查询结果。
+  // 卸载时 invalidate，使尚未返回的请求不再提交状态。
+  useEffect(() => {
+    gateRef.current?.invalidate();
+    hasData.current = false;
+    setData(null);
+    setError(null);
+    setUpdatedAt(null);
+    setLoading(true);
+    return () => gateRef.current?.invalidate();
+  }, [reload]);
   // pollMs=0 时只首拉不轮询(immediateWhenDisabled);tick 时页面隐藏暂停。
   usePolling(
     (_signal, immediate) => {

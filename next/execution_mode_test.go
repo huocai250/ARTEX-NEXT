@@ -112,6 +112,39 @@ func TestBudgetMaxUnlimitedAndOutputNotCapped(t *testing.T) {
 	}
 }
 
+func TestBudgetLateSettlementAfterResetDoesNotReleaseNewReservation(t *testing.T) {
+	t.Setenv("ARTEX_NEXT_BUDGET_SAVER_TOKENS", "1000")
+	t.Setenv("ARTEX_NEXT_BUDGET_SAVER_OUTPUT", "100")
+	t.Setenv("ARTEX_NEXT_BUDGET_SAVER_COST", "0")
+	m := NewExecutionModeManager(ModeFast)
+	if _, err := m.SetBudget(BudgetSaver, "test"); err != nil {
+		t.Fatal(err)
+	}
+	oldPermit, err := m.BeginTaskCall("t", 600, 100)
+	if err != nil {
+		t.Fatalf("old permit: %v", err)
+	}
+	if err := m.ResetBudgetUsage("t"); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	newPermit, err := m.BeginTaskCall("t", 800, 100)
+	if err != nil {
+		t.Fatalf("new permit: %v", err)
+	}
+	oldPermit.Settle(BudgetSettlement{InputTokens: 500, OutputTokens: 50})
+	usage := m.BudgetSnapshot().Usage
+	if len(usage) != 1 || usage[0].ReservedTokens != 900 || usage[0].UsedTokens != 550 {
+		t.Fatalf("late old settlement changed new reservation: %+v", usage)
+	}
+	if _, err := m.BeginTaskCall("t", 50, 50); err == nil {
+		t.Fatal("new call admitted past budget after late settlement of reset permit")
+	}
+	newPermit.Release()
+	if usage := m.BudgetSnapshot().Usage; len(usage) != 1 || usage[0].ReservedTokens != 0 {
+		t.Fatalf("release did not clear current reservation: %+v", usage)
+	}
+}
+
 func TestUltimateModeAlwaysUnlocksBudget(t *testing.T) {
 	t.Setenv("ARTEX_NEXT_BUDGET_MODE", "saver")
 	if m := NewExecutionModeManager(ModeUltimate); m.BudgetMode() != BudgetMax {

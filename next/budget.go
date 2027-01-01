@@ -222,10 +222,11 @@ func (m *ExecutionModeManager) ResetBudgetUsage(taskID string) error {
 	defer m.bmu.Unlock()
 	if taskID == "" {
 		m.usage = map[string]*BudgetUsage{}
-		m.nextID = 0
+		m.reservations = map[string]map[uint64]int64{}
 		return nil
 	}
 	delete(m.usage, taskID)
+	delete(m.reservations, taskID)
 	return nil
 }
 
@@ -316,6 +317,13 @@ func (m *ExecutionModeManager) BeginTaskCall(taskID string, estimatedInput, requ
 	m.nextID++
 	permitID := m.nextID
 	u.ReservedTokens += reserved
+	if m.reservations == nil {
+		m.reservations = map[string]map[uint64]int64{}
+	}
+	if m.reservations[taskID] == nil {
+		m.reservations[taskID] = map[uint64]int64{}
+	}
+	m.reservations[taskID][permitID] = reserved
 	m.bmu.Unlock()
 	return &BudgetPermit{policy: m, taskID: taskID, id: permitID, MaxOutput: requestedMaxOutput, estInput: int64(estimatedInput), reserved: reserved}, nil
 }
@@ -338,13 +346,17 @@ type BudgetSettlement struct {
 }
 
 func (p *BudgetPermit) Settle(s BudgetSettlement) {
-	if p == nil || p.policy == nil || p.settled {
+	if p == nil || p.policy == nil {
 		return
 	}
 	m := p.policy
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 	m.bmu.Lock()
+	if p.settled {
+		m.bmu.Unlock()
+		return
+	}
 	p.settled = true
 	u := m.usage[p.taskID]
 	if u == nil {
@@ -352,9 +364,19 @@ func (p *BudgetPermit) Settle(s BudgetSettlement) {
 		u = &BudgetUsage{TaskID: p.taskID}
 		m.usage[p.taskID] = u
 	}
-	u.ReservedTokens -= p.reserved
-	if u.ReservedTokens < 0 {
-		u.ReservedTokens = 0
+	// 只有重置后仍属于当前代次的预扣单才能释放预留。旧单迟到的结算只记账，
+	// 不能影响同任务新单的 ReservedTokens。
+	if reservations := m.reservations[p.taskID]; reservations != nil {
+		if reserved, ok := reservations[p.id]; ok {
+			u.ReservedTokens -= reserved
+			if u.ReservedTokens < 0 {
+				u.ReservedTokens = 0
+			}
+			delete(reservations, p.id)
+			if len(reservations) == 0 {
+				delete(m.reservations, p.taskID)
+			}
+		}
 	}
 	if s.InputTokens <= 0 {
 		s.InputTokens = p.estInput
@@ -382,16 +404,28 @@ func (p *BudgetPermit) Settle(s BudgetSettlement) {
 }
 
 func (p *BudgetPermit) Release() {
-	if p == nil || p.policy == nil || p.settled {
+	if p == nil || p.policy == nil {
 		return
 	}
 	m := p.policy
 	m.bmu.Lock()
+	if p.settled {
+		m.bmu.Unlock()
+		return
+	}
 	p.settled = true
 	if u := m.usage[p.taskID]; u != nil {
-		u.ReservedTokens -= p.reserved
-		if u.ReservedTokens < 0 {
-			u.ReservedTokens = 0
+		if reservations := m.reservations[p.taskID]; reservations != nil {
+			if reserved, ok := reservations[p.id]; ok {
+				u.ReservedTokens -= reserved
+				if u.ReservedTokens < 0 {
+					u.ReservedTokens = 0
+				}
+				delete(reservations, p.id)
+				if len(reservations) == 0 {
+					delete(m.reservations, p.taskID)
+				}
+			}
 		}
 	}
 	m.bmu.Unlock()

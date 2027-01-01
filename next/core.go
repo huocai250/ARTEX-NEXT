@@ -364,12 +364,16 @@ func CompleteJSON(ctx context.Context, client Client, req Request, retries int) 
 		retries = 0
 	}
 	var lastErr error
+	var lastResp Response
 	cur := req
 	for attempt := 0; attempt <= retries; attempt++ {
 		resp, err := client.Complete(ctx, cur)
 		if err != nil {
 			return nil, resp, err
 		}
+		// 即使正文不是合法 JSON，这次补全也已经真实发生；保留最后的响应
+		// 元数据（模型、用量、耗时），供调用方记账和诊断，不能当作空响应。
+		lastResp = resp
 		obj, err := ValidateJSONOutput(resp.Text)
 		if err == nil {
 			return obj, resp, nil
@@ -379,7 +383,7 @@ func CompleteJSON(ctx context.Context, client Client, req Request, retries int) 
 			Message{Role: RoleAssistant, Content: resp.Text},
 			Message{Role: RoleUser, Content: "上次输出不是合法 JSON 对象（" + err.Error() + "）。只输出一个合法 JSON 对象，不要代码围栏和解释。"})
 	}
-	return nil, Response{}, fmt.Errorf("next: 结构化输出重试 %d 次仍失败: %w", retries, lastErr)
+	return nil, lastResp, fmt.Errorf("next: 结构化输出重试 %d 次仍失败: %w", retries, lastErr)
 }
 
 // --- Prompt/Context 调试持久化（第十章） ---

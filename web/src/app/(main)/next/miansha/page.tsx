@@ -10,9 +10,9 @@ import { Label } from "@/components/ui/label";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import type { MianshaCommandInput, MianshaCommandView, MianshaResult } from "@/lib/next-api";
 import { nextApi } from "@/lib/next-api";
+import { MIANSHA_MAX_UPLOAD_BYTES, validateMianshaUploadSize } from "@/lib/next-miansha";
 
 type AgentAction = MianshaCommandInput["action"];
-const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
 
 function formatTime(value?: string): string {
   if (!value) return "—";
@@ -140,6 +140,18 @@ export default function Page() {
       action.setFailed(true);
       action.setMsg(ui("next.miansha.fileRequired"));
       return;
+    }
+    if (kind === "write_file" && uploadFile) {
+      const issue = validateMianshaUploadSize(uploadFile.size);
+      if (issue) {
+        action.setFailed(true);
+        action.setMsg(
+          issue === "empty"
+            ? ui("next.miansha.fileEmpty")
+            : ui("next.miansha.fileTooLarge", { limit: Math.floor(MIANSHA_MAX_UPLOAD_BYTES / (1024 * 1024)) }),
+        );
+        return;
+      }
     }
     const boundedExchange = kind === "tcp_exchange" || kind === "http_request";
     const responseLimit = Number(maxBytes);

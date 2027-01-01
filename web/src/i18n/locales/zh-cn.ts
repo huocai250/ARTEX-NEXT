@@ -3641,6 +3641,8 @@ export const translation: Record<string, string> = {
   "next.miansha.commandRequired": "请输入要执行的命令。",
   "next.miansha.pathRequired": "请输入端点本地文件或目录路径。",
   "next.miansha.fileRequired": "请选择要上传的文件。",
+  "next.miansha.fileEmpty": "所选文件为空，当前上传接口要求非空内容。",
+  "next.miansha.fileTooLarge": "文件超过 {limit} MiB 上传上限，请拆分后再上传。",
   "next.miansha.timeoutInvalid": "超时必须是 1 到 300 之间的整数秒。",
   "next.miansha.maxBytesInvalid": "响应上限必须是 1 到 1048576 之间的整数字节数。",
   "next.miansha.targetRequired": "请输入端点可达的内部服务 host:port。",

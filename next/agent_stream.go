@@ -76,6 +76,7 @@ func (g *GatewayRouter) StreamComplete(ctx context.Context, rr RouteRequest, req
 		}
 		if err == nil {
 			acc.Latency = dur
+			fillMissingUsage(req, &acc)
 			cost := m.Cost(acc.Usage)
 			if g.Prices != nil {
 				if c, ok := g.Prices.CostAtKnown(m.ID, acc.Usage, time.Now()); ok {
@@ -101,11 +102,23 @@ func (g *GatewayRouter) StreamComplete(ctx context.Context, rr RouteRequest, req
 		lastErr = err
 		kind := ClassifyError(err)
 		if g.usage != nil {
-			g.usage.Record(UsageRecord{
+			rec := UsageRecord{
 				TaskID: req.TaskID, Purpose: req.Purpose, Agent: req.Purpose,
 				Model: m.ID, Provider: m.Provider, Gateway: gw,
 				Duration: dur, Status: "error:" + string(kind), At: time.Now(),
-			})
+			}
+			// A broken stream may already have delivered billable usage.
+			// Keep the error status, but do not discard tokens/cost reported so far.
+			if acc.Usage.Total() > 0 {
+				rec.Usage = acc.Usage
+				rec.Cost = m.Cost(acc.Usage)
+				if g.Prices != nil {
+					if c, ok := g.Prices.CostAtKnown(m.ID, acc.Usage, time.Now()); ok {
+						rec.Cost = c
+					}
+				}
+			}
+			g.usage.Record(rec)
 		}
 		if kind == ErrKindRateLimit || kind == ErrKindUnavailable || kind == ErrKindTimeout {
 			g.mu.Lock()

@@ -346,6 +346,7 @@ func (g *GatewayRouter) Complete(ctx context.Context, rr RouteRequest, req Reque
 		}
 		resp.Model = m.ID
 		resp.Provider = m.Provider
+		fillMissingUsage(req, &resp)
 		cost := m.Cost(resp.Usage)
 		if g.Prices != nil {
 			if c, ok := g.Prices.CostAtKnown(m.ID, resp.Usage, time.Now()); ok {

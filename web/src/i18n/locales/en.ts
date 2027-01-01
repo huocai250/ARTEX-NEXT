@@ -3641,6 +3641,8 @@ export const translation: Record<string, string> = {
   "next.miansha.commandRequired": "Enter a command to execute.",
   "next.miansha.pathRequired": "Enter a local endpoint file or directory path.",
   "next.miansha.fileRequired": "Choose a file to upload.",
+  "next.miansha.fileEmpty": "The selected file is empty; this upload requires non-empty content.",
+  "next.miansha.fileTooLarge": "The file exceeds the {limit} MiB upload limit. Split it before uploading.",
   "next.miansha.timeoutInvalid": "Timeout must be an integer from 1 to 300 seconds.",
   "next.miansha.maxBytesInvalid": "Response limit must be an integer from 1 to 1048576 bytes.",
   "next.miansha.targetRequired": "Enter the host:port of an internal service reachable from the endpoint.",

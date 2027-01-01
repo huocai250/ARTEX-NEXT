@@ -109,12 +109,14 @@ var sensitiveRedirectHeaders = []string{
 	"Api-Key", "X-Auth-Token", "X-Access-Token", "X-Amz-Security-Token",
 }
 
-// stripSensitiveOnCrossHostRedirect 跨主机（含子域变化）剥密钥头。
+// stripSensitiveOnCrossHostRedirect 跨源（主机、端口或协议变化）剥密钥头。
+// 同主机 HTTPS→HTTP 虽然 Host 相同，但会把 Bearer/API Key 明文发出去，
+// 必须和跨主机一样剥离。
 func stripSensitiveOnCrossHostRedirect(req *http.Request, via []*http.Request) {
 	if len(via) == 0 {
 		return
 	}
-	if strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+	if strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) && strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 		return
 	}
 	for _, h := range sensitiveRedirectHeaders {
