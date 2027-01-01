@@ -392,7 +392,10 @@ func (r *TaskAutoRunner) execute(ctx context.Context, run *taskAutoRun, taskID, 
 			release()
 			err = ctx.Err()
 		}
-		if err != nil {
+		// failAcquire settles a run that never invoked the loop: it either
+		// parks for shutdown (checkpoint untouched, still queued) or records
+		// the operator stop/pause/cancel that interrupted the wait.
+		failAcquire := func(err error) {
 			r.mu.Lock()
 			stop := run.globalStopped || errors.Is(err, ErrAutomationStopped)
 			cancelled := run.cancelRequested
@@ -421,22 +424,52 @@ func (r *TaskAutoRunner) execute(ctx context.Context, run *taskAutoRun, taskID, 
 			}
 			r.finish(taskID, run, snap, TaskPaused)
 			run.cancel()
+		}
+		if err != nil {
+			failAcquire(err)
 			return
 		}
 		defer release()
 		now := time.Now().UTC()
 		r.mu.Lock()
-		if r.runs[taskID] == run {
-			snap := r.status[taskID]
-			snap.Status = TaskAutomationRunning
-			snap.StartedAt = now
-			run.startedAt = now
-			r.status[taskID] = snap
-			r.mu.Unlock()
-			_ = r.tasks.UpdateAutomation(taskID, snap)
-		} else {
+		if r.runs[taskID] != run {
 			r.mu.Unlock()
 			return
+		}
+		if ctx.Err() != nil {
+			// Shutdown (or an operator interrupt) landed between acquiring
+			// the slot and promoting the snapshot. The loop never ran, so
+			// do not persist running for what is still queued work.
+			err := ctx.Err()
+			r.mu.Unlock()
+			failAcquire(err)
+			return
+		}
+		snap := r.status[taskID]
+		snap.Status = TaskAutomationRunning
+		snap.StartedAt = now
+		run.startedAt = now
+		r.status[taskID] = snap
+		r.mu.Unlock()
+		_ = r.tasks.UpdateAutomation(taskID, snap)
+		if r.parent.Err() != nil {
+			// Shutdown landed after promotion but before the loop was
+			// invoked. Demote back to the queued checkpoint so recovery
+			// and observers see work that never started as queued, not
+			// running. Operator pause/cancel/global-stop keep the normal
+			// invoke path so their terminal bookkeeping still applies.
+			r.mu.Lock()
+			operator := run.globalStopped || run.cancelRequested || run.pauseRequested
+			if !operator && r.runs[taskID] == run {
+				snap := r.status[taskID]
+				snap.Status = TaskAutomationQueued
+				r.status[taskID] = snap
+				r.mu.Unlock()
+				_ = r.tasks.UpdateAutomation(taskID, snap)
+				r.parkForShutdown(taskID, run)
+				return
+			}
+			r.mu.Unlock()
 		}
 	}
 	res, err := r.invoke(ctx, taskID, objective)
