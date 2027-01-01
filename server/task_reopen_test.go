@@ -309,6 +309,7 @@ func TestHTTPResumeTaskEndpoint(t *testing.T) {
 	cancel()
 	td := t.TempDir()
 	s := New(ctx, m, td, td, td)
+	defer s.Close() // ctx is already cancelled; wait for goroutines to exit
 	planner, worker := new(agent.Planner), new(agent.Worker)
 	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
 		return planner, worker
@@ -401,6 +402,7 @@ func TestAutoAndMainAgentToolResolutionIncludesReopenTools(t *testing.T) {
 	cancel()
 	td := t.TempDir()
 	s := New(ctx, m, td, td, td)
+	defer s.Close() // ctx is already cancelled; wait before restoring ToolResolve
 	t.Cleanup(func() { agent.ToolResolve = nil })
 
 	// Verify auto gets resume_task, set_task_goals, add_task_intent via ToolResolve.

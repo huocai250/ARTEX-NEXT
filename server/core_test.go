@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +21,7 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) — skipping", err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { _ = m.Close() })
 	// Goal seeding happens in the bootstrap admission; pin the global
 	// concurrency cap off so ambient settings/queued tasks from other
 	// suites cannot park this task before it seeds.
@@ -31,7 +30,7 @@ func TestCoreTaskLifecyclePG(t *testing.T) {
 		t.Fatal(err)
 	}
 	td := t.TempDir()
-	s := New(context.Background(), m, td, td, td)
+	s := newTestServer(t, m, td, td, td)
 	h := s.Handler()
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {

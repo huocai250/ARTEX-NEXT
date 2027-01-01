@@ -30,8 +30,8 @@ func TestUpdateSettingsHTTPPersistence(t *testing.T) {
 	m.pg.Exec("DELETE FROM settings WHERE key=$1", updateSettingsKey)
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s := New(ctx, m, dir, dir, dir)
+	defer func() { cancel(); s.Close() }()
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
