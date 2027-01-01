@@ -15,7 +15,10 @@ package config
 // per-reader fallbacks remain the behaviour.
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -39,6 +42,7 @@ var boolEnvVars = []string{
 	"ARTEX_EMERGENCY_STOP",
 	"ARTEX_GATEWAY_APPLY_IPTABLES",
 	"ARTEX_LLM_STREAM",
+	"ARTEX_LOG_HTTP",
 	"ARTEX_NEXT_AUTO_PIPELINE",
 	"ARTEX_NEXT_DISCOVERY",
 	"ARTEX_NEXT_EGRESS",
@@ -82,6 +86,8 @@ var positiveIntEnvVars = []string{
 	"ARTEX_NEXT_MAX_ADVICE",
 	"ARTEX_NEXT_MAX_ASSETS",
 	"ARTEX_NEXT_MAX_FOLLOWUP_PER_RUN",
+	"ARTEX_NEXT_BUDGET_BALANCED_TOKENS",
+	"ARTEX_NEXT_BUDGET_SAVER_TOKENS",
 	"ARTEX_NEXT_QUOTA_LIMIT",
 	"ARTEX_NEXT_TOOL_MAX_OUTPUT",
 	"ARTEX_SANDBOX_MEMORY_MB",
@@ -89,6 +95,7 @@ var positiveIntEnvVars = []string{
 	"ARTEX_SANDBOX_SESSION_IDLE_MIN",
 	"ARTEX_SANDBOX_SHM_MB",
 	"ARTEX_SANDBOX_TMP_MB",
+	"ARTEX_SLOW_REQUEST_MS",
 	"ARTEX_TOOL_TIMEOUT_S",
 	"ARTEX_WORKER_CAPACITY",
 }
@@ -97,6 +104,13 @@ var nonNegativeIntEnvVars = []string{
 	"ARTEX_NEXT_EXEC_MAX_OUTPUT",
 	"ARTEX_TOOL_MEMORY_LIMIT_MB",
 	"ARTEX_TOOL_PIDS_LIMIT",
+	"ARTEX_NEXT_BUDGET_SAVER_OUTPUT",
+	"ARTEX_NEXT_BUDGET_BALANCED_OUTPUT",
+}
+
+var nonNegativeFloatEnvVars = []string{
+	"ARTEX_NEXT_BUDGET_SAVER_COST",
+	"ARTEX_NEXT_BUDGET_BALANCED_COST",
 }
 
 // addrEnvVars must be host:port when set.
@@ -117,6 +131,7 @@ var urlEnvVars = []string{
 	"ARTEX_GATEWAY_CONTROL_URL",
 	"ARTEX_LLM_BASE_URL",
 	"ARTEX_LLM_PROXY",
+	"FOFA_API_URL",
 	"ARTEX_NEXT_EGRESS_UPSTREAM",
 	"ARTEX_NEXT_LLM_BASE_URL",
 	"ARTEX_SANDBOX_PROXY_URL",
@@ -128,6 +143,8 @@ var urlEnvVars = []string{
 var enumEnvVars = map[string][]string{
 	"ARTEX_GATEWAY_MODE":        {"tun", "redirect"},
 	"ARTEX_NEXT_EXECUTION_MODE": {"approval", "scoped_auto"},
+	"ARTEX_LOG_FORMAT":          {"json", "text"},
+	"ARTEX_LOG_OUTPUT":          {"stderr", "log"},
 	"ARTEX_SANDBOX_MODE":        {"docker", "local"},
 	"POSTGRES_SSLMODE":          {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"},
 }
@@ -186,6 +203,12 @@ func ValidateEnvValue(name, raw string) string {
 		}
 		return ""
 	}
+	if containsRuntimeName(nonNegativeFloatEnvVars, name) {
+		if f, err := strconv.ParseFloat(v, 64); err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+			return "不是有限的非负数（不能为负、NaN 或无穷大）"
+		}
+		return ""
+	}
 	if containsRuntimeName(addrEnvVars, name) {
 		if _, port, err := net.SplitHostPort(v); err != nil || !validPortValue(port) {
 			return "不是 host:port 地址（端口 1-65535）"
@@ -218,8 +241,21 @@ func ValidateEnvValue(name, raw string) string {
 			return "不是整数秒"
 		}
 	case "ARTEX_SANDBOX_CPUS":
-		if f, err := strconv.ParseFloat(v, 64); err != nil || f <= 0 {
+		if f, err := strconv.ParseFloat(v, 64); err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 			return "不是正数（可为小数，如 1.5）"
+		}
+	case "ARTEX_LOG_LEVEL":
+		lower := strings.ToLower(v)
+		switch lower {
+		case "debug", "info", "warn", "warning", "error":
+			return ""
+		}
+		if _, err := strconv.Atoi(v); err != nil {
+			return "不是日志级别（debug/info/warn/error，或整数级别）"
+		}
+	case "ARTEX_MODEL_PRICES_JSON":
+		if problem := validateModelPricesJSON(v); problem != "" {
+			return problem
 		}
 	case "ARTEX_SANDBOX_USER":
 		uid, gid, found := strings.Cut(v, ":")
@@ -236,13 +272,47 @@ func typedEnvNames() []string {
 	names = append(names, portEnvVars...)
 	names = append(names, positiveIntEnvVars...)
 	names = append(names, nonNegativeIntEnvVars...)
+	names = append(names, nonNegativeFloatEnvVars...)
 	names = append(names, addrEnvVars...)
 	names = append(names, urlEnvVars...)
 	for name := range enumEnvVars {
 		names = append(names, name)
 	}
-	names = append(names, "ARTEX_PG_DSN", "ARTEX_WORKER_STALE_SECONDS", "ARTEX_SANDBOX_CPUS", "ARTEX_SANDBOX_USER")
+	names = append(names, "ARTEX_PG_DSN", "ARTEX_WORKER_STALE_SECONDS", "ARTEX_SANDBOX_CPUS", "ARTEX_SANDBOX_USER", "ARTEX_LOG_LEVEL", "ARTEX_MODEL_PRICES_JSON")
 	return names
+}
+
+// validateModelPricesJSON mirrors observability.ModelPrice so the settings
+// center can reject a table that would otherwise turn into negative spend or
+// unpriced models only after a restart. Unknown fields are rejected to catch
+// typos such as output_per_token.
+func validateModelPricesJSON(raw string) string {
+	type price struct {
+		Input      float64 `json:"input_per_million"`
+		Output     float64 `json:"output_per_million"`
+		CacheRead  float64 `json:"cache_read_per_million"`
+		CacheWrite float64 `json:"cache_write_per_million"`
+	}
+	var models map[string]price
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&models); err != nil || models == nil {
+		return "不是有效的模型价格 JSON 对象（键为模型名，值为每百万 Token 价格）"
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return "模型价格 JSON 后包含多余内容"
+	}
+	for model, p := range models {
+		if strings.TrimSpace(model) == "" {
+			return "模型名称不能为空"
+		}
+		for _, value := range []float64{p.Input, p.Output, p.CacheRead, p.CacheWrite} {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+				return "模型价格必须是有限的非负数（单位为每百万 Token）"
+			}
+		}
+	}
+	return ""
 }
 
 func containsRuntimeName(names []string, name string) bool {

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"sort"
@@ -70,9 +71,22 @@ func PriceBookFromEnv() (PriceBook, error) {
 			priceBookErr = err
 			return
 		}
+		validated := make(map[string]ModelPrice, len(models))
 		for name, p := range models {
-			priceBook.Models[strings.ToLower(strings.TrimSpace(name))] = p
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" {
+				priceBookErr = fmt.Errorf("model price table contains an empty model name")
+				return
+			}
+			for _, value := range []float64{p.InputPerMillion, p.OutputPerMillion, p.CacheReadPerMillion, p.CacheWritePerMillion} {
+				if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+					priceBookErr = fmt.Errorf("model price for %q must be finite and non-negative", key)
+					return
+				}
+			}
+			validated[key] = p
 		}
+		priceBook.Models = validated
 	})
 	return priceBook, priceBookErr
 }

@@ -96,8 +96,8 @@ func TestRuntimeSettingsPolicyCoversRegistryHonestly(t *testing.T) {
 			t.Errorf("enum %s has no options", entry.Name)
 		}
 	}
-	if hot != 2 {
-		t.Fatalf("hot variable count=%d, want 2 verified readers; add a hook before classifying another hot", hot)
+	if hot != 11 {
+		t.Fatalf("hot variable count=%d, want 11 verified readers; add a hook before classifying another hot", hot)
 	}
 	if literal < 100 || patterns == 0 {
 		t.Fatalf("unexpected registry coverage: literals=%d patterns=%d", literal, patterns)
@@ -114,6 +114,44 @@ func TestRuntimeSettingsPolicyCoversRegistryHonestly(t *testing.T) {
 	}
 	if p := runtimePolicyForEnv(EnvVar{Name: "ARTEX_PORT"}); p.Apply != runtimeApplyDeploy || p.Editable() {
 		t.Fatalf("host-published port must stay deployment-owned: %+v", p)
+	}
+	for _, tc := range []struct {
+		name, kind string
+	}{
+		{"ARTEX_LOG_HTTP", "boolean"}, {"ARTEX_NEXT_BUDGET_SAVER_TOKENS", "integer"},
+		{"ARTEX_NEXT_BUDGET_BALANCED_OUTPUT", "integer"}, {"ARTEX_NEXT_BUDGET_SAVER_COST", "number"},
+		{"ARTEX_NEXT_BUDGET_BALANCED_COST", "number"}, {"ARTEX_SKILL_MARKET_DIR", "text"},
+		{"ARTEX_WORKER_STALE_SECONDS", "integer"},
+	} {
+		if p := runtimePolicyForEnv(EnvVar{Name: tc.name}); p.Apply != runtimeApplyHot || p.Kind != tc.kind {
+			t.Errorf("%s hot policy=%+v, want kind %s", tc.name, p, tc.kind)
+		}
+	}
+	for _, tc := range []struct {
+		name, kind string
+	}{
+		{"ARTEX_MODEL_PRICES_JSON", "text"}, {"ARTEX_COST_CURRENCY", "text"},
+		{"ARTEX_NEXT_BUDGET_MODE", "text"}, {"ARTEX_NEXT_BUDGET_CURRENCY", "text"},
+		{"ARTEX_LOG_LEVEL", "text"}, {"ARTEX_LOG_FORMAT", "enum"}, {"ARTEX_LOG_OUTPUT", "enum"},
+		{"ARTEX_SLOW_REQUEST_MS", "integer"}, {"DOCKER_HOST", "text"}, {"FOFA_API_URL", "url"},
+	} {
+		if p := runtimePolicyForEnv(EnvVar{Name: tc.name}); p.Apply != runtimeApplyRestart || !p.Editable() || p.Kind != tc.kind {
+			t.Errorf("%s restart policy=%+v, want editable kind %s", tc.name, p, tc.kind)
+		}
+	}
+	for _, name := range []string{"ARTEX_NEXT_MIANSHA_ENROLL_TOKEN", "FOFA_KEY"} {
+		entry, ok := LookupEnvVar(name)
+		if !ok {
+			t.Fatalf("missing secret registry entry %s", name)
+		}
+		if p := runtimePolicyForEnv(entry); p.Kind != "secret" || p.Apply != runtimeApplyRestart {
+			t.Errorf("%s must be writable secret but never hot: %+v", name, p)
+		}
+	}
+	for _, name := range []string{"ARTEX_MIANSHA_STATE", "ARTEX_MIANSHA_SERVICE_STATE"} {
+		if p := runtimePolicyForEnv(EnvVar{Name: name}); p.Apply != runtimeApplyDeploy || p.Editable() || p.Reason == "" {
+			t.Errorf("agent-host %s must not look editable from control plane: %+v", name, p)
+		}
 	}
 }
 

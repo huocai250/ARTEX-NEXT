@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/config"
 )
 
 // SlowRequest is one recorded request that exceeded the slow threshold.
@@ -72,11 +74,19 @@ func ThresholdFromEnv() time.Duration {
 	return time.Second
 }
 
-var defaultRecorder = NewRecorder(ThresholdFromEnv())
+var (
+	defaultRecorderOnce sync.Once
+	defaultRecorder     *Recorder
+)
 
 // DefaultRecorder is the process-wide recorder the server middleware feeds
 // and the /api/observability/http endpoint reads.
-func DefaultRecorder() *Recorder { return defaultRecorder }
+func DefaultRecorder() *Recorder {
+	defaultRecorderOnce.Do(func() {
+		defaultRecorder = NewRecorder(ThresholdFromEnv())
+	})
+	return defaultRecorder
+}
 
 func (r *Recorder) record(sr SlowRequest, dur time.Duration) {
 	r.mu.Lock()
@@ -163,8 +173,11 @@ func Middleware(next http.Handler) http.Handler {
 
 // MiddlewareWith is Middleware with an explicit recorder/logger (tests).
 func MiddlewareWith(next http.Handler, rec *Recorder, logger *slog.Logger) http.Handler {
-	logAll := os.Getenv("ARTEX_LOG_HTTP") == "1"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Re-read on every request: the settings center can switch per-request
+		// logging at runtime. Use the shared boolean dialect so on/true/yes and
+		// off/false/no work just like the other switches in the product.
+		logAll := config.BoolFromEnv("ARTEX_LOG_HTTP", false)
 		if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/mcp" {
 			next.ServeHTTP(w, r)
 			return

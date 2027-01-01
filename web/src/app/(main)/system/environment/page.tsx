@@ -30,6 +30,10 @@ const KNOWN_CATEGORIES = new Set([
   "next-llm",
   "next-scope",
   "next-tool",
+  "budget",
+  "fofa",
+  "miansha",
+  "observability",
   "proxy",
   "sandbox",
   "tool-limits",
@@ -43,6 +47,7 @@ const ERROR_CODES = new Set([
   "invalid_environment",
   "unauthorized",
   "settings_save_failed",
+  "restart_unavailable",
   "network",
 ]);
 
@@ -82,6 +87,13 @@ function sourceBadgeKey(source: string): string {
   if (source === "override") return "environment.badge.overridden";
   if (source === "environment") return "environment.badge.sourceEnvironment";
   return "environment.badge.sourceDefault";
+}
+
+function applyBadgeKey(item: RuntimeEnvItem): string {
+  if (!item.editable) {
+    return item.apply === "deployment" ? "environment.badge.deployment" : "environment.badge.managed";
+  }
+  return item.apply === "hot" ? "environment.badge.live" : "environment.badge.restart";
 }
 
 function describeError(code: string, ui: (key: string, values?: Record<string, unknown>) => string): string {
@@ -141,6 +153,8 @@ export default function RuntimeEnvironmentPage() {
       return [
         item.name,
         item.category,
+        item.description,
+        item.warning,
         ui(`environment.category.${KNOWN_CATEGORIES.has(item.category) ? item.category : "other"}`),
       ]
         .join(" ")
@@ -383,9 +397,7 @@ export default function RuntimeEnvironmentPage() {
                           <div className="flex flex-wrap gap-1.5">
                             <Badge variant="outline">{ui(`environment.category.${categoryKey}`)}</Badge>
                             <Badge variant="secondary">{ui(`environment.kind.${kindKey}`)}</Badge>
-                            <Badge variant="outline">
-                              {ui(item.apply === "hot" ? "environment.badge.live" : "environment.badge.restart")}
-                            </Badge>
+                            <Badge variant="outline">{ui(applyBadgeKey(item))}</Badge>
                             {item.overridden ? <Badge>{ui("environment.badge.overridden")}</Badge> : null}
                             {item.overridden ? null : (
                               <Badge variant="outline">{ui(sourceBadgeKey(item.source))}</Badge>
@@ -397,9 +409,6 @@ export default function RuntimeEnvironmentPage() {
                               >
                                 {ui("environment.badge.pending")}
                               </Badge>
-                            ) : null}
-                            {!item.editable ? (
-                              <Badge variant="outline">{ui("environment.badge.readOnly")}</Badge>
                             ) : null}
                             {item.secret ? (
                               <Badge variant="secondary">
