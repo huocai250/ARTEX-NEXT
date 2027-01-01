@@ -607,7 +607,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	}
 	defer full.Close()
 	tools, err := full.Tools(context.Background())
-	if err != nil || len(tools) != 11 {
+	if err != nil || len(tools) != 21 {
 		t.Fatalf("tools=%d err=%v", len(tools), err)
 	}
 
