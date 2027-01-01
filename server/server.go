@@ -129,10 +129,12 @@ type Server struct {
 	side        *sideQuestionState
 	// healthPing overrides the DB ping behind /api/health in tests; nil in
 	// production, where health pings m.pg for real.
-	healthPing  func(context.Context) error
-	annualMu    sync.Mutex
-	annualCache map[int]annualReportCacheEntry
-	nextSys     *nextSystem // ARTEX NEXT Phase 9 子系统（作者：火柴(huocai250)）
+	healthPing     func(context.Context) error
+	annualMu       sync.Mutex
+	annualCache    map[int]annualReportCacheEntry
+	nextSys        *nextSystem             // ARTEX NEXT Phase 9 子系统（作者：火柴(huocai250)）
+	nextAutomation *next.AutomationControl // 自动任务并发/限速/全局急停控制面
+	nextTaskAuto   *next.TaskAutoRunner    // 后台自动闭环，关闭时等待其落检查点
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -329,6 +331,13 @@ const engineShutdownWaitTimeout = 15 * time.Second
 // instead of racing DB close / process exit and landing as blocked.
 func (s *Server) Close() {
 	if s != nil {
+		if s.nextTaskAuto != nil && serverContext(s).Err() != nil {
+			waitCtx, cancelWait := context.WithTimeout(context.Background(), engineShutdownWaitTimeout)
+			if err := s.nextTaskAuto.Wait(waitCtx); err != nil {
+				obs.Warn("wait next task automation shutdown", err)
+			}
+			cancelWait()
+		}
 		if s.engine != nil {
 			s.engine.waitForRoutines(engineShutdownWaitTimeout)
 		}

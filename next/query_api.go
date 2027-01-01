@@ -15,7 +15,10 @@ type QueryAPI struct {
 	Tasks    *TaskManager
 	Hub      *ContextHub  // 可空：创建任务时把 objective 写入共享上下文
 	Projects ProjectStore // 项目授权绑定（第三轮中2）；为空时用内存项目库
-	mu       sync.Mutex
+	// Auto 为任务级后台闭环执行器。非空时，任务进入 running 即自动启动，
+	// 不再要求操作员再调用 /api/next/pipeline；为空时如实返回未启用。
+	Auto *TaskAutoRunner
+	mu   sync.Mutex
 }
 
 // projects 返回项目库（未接线时惰性内存库，绑定仍强制、仅不持久）。
@@ -42,7 +45,11 @@ func (api *QueryAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/next/migrations/backup", api.backup)
 	mux.HandleFunc("POST /api/next/tasks", api.createTask)
 	mux.HandleFunc("POST /api/next/tasks/{id}/start", api.startTask)
+	mux.HandleFunc("POST /api/next/tasks/{id}/pause", api.pauseTask)
+	mux.HandleFunc("POST /api/next/tasks/{id}/resume", api.resumeTask)
 	mux.HandleFunc("GET /api/next/tasks/{id}", api.getTask)
+	mux.HandleFunc("GET /api/next/automation/control", api.automationControl)
+	mux.HandleFunc("POST /api/next/automation/control", api.updateAutomationControl)
 }
 
 func (api *QueryAPI) Handler() http.Handler {
@@ -243,38 +250,189 @@ func (api *QueryAPI) createTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
+	if req.Objective != "" {
+		if err := api.Tasks.SetObjective(t.ID, req.Objective); err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		t.Objective = req.Objective
+	}
 	if api.Hub != nil && req.Objective != "" {
 		api.Hub.Update(r.Context(), t.ID, func(sc *SharedContext) { sc.Objective = req.Objective })
 	}
 	writeJSON(w, 201, map[string]any{"id": t.ID, "title": t.Title, "state": t.State,
-		"project_id": t.ProjectID})
+		"project_id": t.ProjectID, "objective": t.Objective})
 }
+
+func (api *QueryAPI) pauseTask(w http.ResponseWriter, r *http.Request) {
+	if api.Auto == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "自动任务运行器未接线")
+		return
+	}
+	id := r.PathValue("id")
+	if err := api.Auto.Pause(id); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	t, _ := api.Tasks.Get(id)
+	resp := map[string]any{"id": id, "ok": true}
+	if t != nil {
+		resp["state"] = t.State
+	}
+	for k, v := range api.taskAutomationFields(id) {
+		resp[k] = v
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (api *QueryAPI) resumeTask(w http.ResponseWriter, r *http.Request) {
+	if api.Auto == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "自动任务运行器未接线")
+		return
+	}
+	id := r.PathValue("id")
+	snap, err := api.Auto.Resume(id)
+	if err != nil {
+		status := http.StatusConflict
+		if err == ErrAutomationStopped {
+			status = http.StatusLocked
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "ok": true, "state": TaskRunning, "automation": snap})
+}
+
+func (api *QueryAPI) automationControl(w http.ResponseWriter, r *http.Request) {
+	var snap AutomationControlSnapshot
+	if api.Auto != nil {
+		snap = api.Auto.Control().Snapshot()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"control": snap, "automation_enabled": api.Auto != nil})
+}
+
+func (api *QueryAPI) updateAutomationControl(w http.ResponseWriter, r *http.Request) {
+	if api.Auto == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "自动任务运行器未接线")
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := decodeBoundedJSON(w, r, &req, maxJSONRequestBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "bad_request", "请求 JSON 无效")
+		return
+	}
+	var snap AutomationControlSnapshot
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "stop_all":
+		snap = api.Auto.StopAll()
+	case "resume_all":
+		snap = api.Auto.ResumeAll()
+	default:
+		writeAPIError(w, http.StatusBadRequest, "bad_request", "action 必须为 stop_all 或 resume_all")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "control": snap})
+}
+
 func (api *QueryAPI) startTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if api.Tasks == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "unavailable", "任务管理器未接线")
+		return
+	}
+	current, err := api.Tasks.Get(id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	if api.Auto != nil && api.Auto.Control() != nil && api.Auto.Control().IsStopped() {
+		writeAPIError(w, http.StatusLocked, "automation_stopped", ErrAutomationStopped.Error())
+		return
+	}
+	if current.State == TaskPaused && api.Auto != nil {
+		snap, resumeErr := api.Auto.Resume(id)
+		if resumeErr != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": resumeErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "state": TaskRunning, "automation_enabled": true,
+			"auto_started": true, "automation": snap})
+		return
+	}
 	if err := api.Tasks.Transition(id, TaskRunning); err != nil {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
 	}
 	t, _ := api.Tasks.Get(id)
-	writeJSON(w, 200, map[string]any{"id": t.ID, "state": t.State})
+	resp := map[string]any{"id": t.ID, "state": t.State, "automation_enabled": api.Auto != nil,
+		"auto_started": false}
+	if api.Auto != nil {
+		objective := ""
+		if api.Hub != nil {
+			objective = api.Hub.Get(r.Context(), id).Objective
+		}
+		if objective == "" {
+			objective = current.Objective
+		}
+		if api.Auto.Start(id, objective) {
+			resp["auto_started"] = true
+			if snap, ok := api.Auto.Status(id); ok {
+				resp["automation"] = snap
+			}
+		} else {
+			// Transition succeeded but the runner could not take ownership
+			// (shutdown/emergency-stop race or checkpoint persistence error).
+			// Do not leave a running task with no background worker. Start may
+			// already have marked a persistence failure as failed; report the
+			// state actually reached rather than overwriting it blindly.
+			_ = api.Tasks.Transition(id, TaskPaused)
+			if currentTask, getErr := api.Tasks.Get(id); getErr == nil {
+				resp["state"] = currentTask.State
+			}
+			resp["automation_error"] = "自动任务启动失败，未留下无后台执行器的运行中任务"
+		}
+	}
+	writeJSON(w, 200, resp)
 }
+
+func (api *QueryAPI) taskAutomationFields(taskID string) map[string]any {
+	fields := map[string]any{"automation_enabled": api.Auto != nil}
+	if api.Auto != nil {
+		if snap, ok := api.Auto.Status(taskID); ok {
+			fields["automation"] = snap
+		}
+	}
+	return fields
+}
+
 func (api *QueryAPI) getTask(w http.ResponseWriter, r *http.Request) {
 	t, err := api.Tasks.Get(r.PathValue("id"))
 	if err != nil {
 		// 内存未命中时尝试落库恢复（重启后）。
 		if api.Store != nil {
 			if lt, lerr := api.Store.Load(r.PathValue("id")); lerr == nil {
-				writeJSON(w, 200, map[string]any{"id": lt.ID, "title": lt.Title, "state": lt.State,
-					"rounds": lt.Rounds, "tokens": lt.Tokens, "cost": lt.Cost, "restored": true})
+				resp := map[string]any{"id": lt.ID, "title": lt.Title, "state": lt.State,
+					"rounds": lt.Rounds, "tokens": lt.Tokens, "cost": lt.Cost, "restored": true}
+				for k, v := range api.taskAutomationFields(lt.ID) {
+					resp[k] = v
+				}
+				writeJSON(w, 200, resp)
 				return
 			}
 		}
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": t.ID, "title": t.Title, "state": t.State,
+	resp := map[string]any{"id": t.ID, "title": t.Title, "state": t.State,
 		"project_id": t.ProjectID,
-		"rounds":     t.Rounds, "tokens": t.Tokens, "cost": t.Cost})
+		"objective":  t.Objective, "legacy_id": t.LegacyID,
+		"rounds": t.Rounds, "tokens": t.Tokens, "cost": t.Cost}
+	for k, v := range api.taskAutomationFields(t.ID) {
+		resp[k] = v
+	}
+	writeJSON(w, 200, resp)
 }
 
 // rollback 回滚入口（admin 角色门控在中间件）：须 confirm=true，

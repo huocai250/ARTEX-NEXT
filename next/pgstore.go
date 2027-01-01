@@ -441,19 +441,34 @@ func (s *PGStore) SaveToolAudit(ctx context.Context, rec ToolAuditRecord) error 
 func (s *PGStore) Save(t *Task) error {
 	scope, _ := json.Marshal(t.Scope)
 	quota, _ := json.Marshal(t.Quota)
+	var automation any
+	if t.Automation != nil {
+		raw, err := json.Marshal(t.Automation)
+		if err != nil {
+			return err
+		}
+		automation = string(raw)
+	}
+	executed, err := json.Marshal(t.ExecutedKeys)
+	if err != nil {
+		return err
+	}
 	return s.exec(context.Background(), `INSERT INTO next_tasks
-		(id,title,scope,state,quota,rounds,tokens,cost,created_at,updated_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		(id,title,project_id,objective,legacy_id,scope,state,quota,rounds,tokens,cost,automation,executed_keys,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title, scope=EXCLUDED.scope,
 		state=EXCLUDED.state, quota=EXCLUDED.quota, rounds=EXCLUDED.rounds,
-		tokens=EXCLUDED.tokens, cost=EXCLUDED.cost, updated_at=EXCLUDED.updated_at`,
-		t.ID, t.Title, string(scope), string(t.State), string(quota),
-		t.Rounds, t.Tokens, t.Cost, t.CreatedAt, t.UpdatedAt)
+		tokens=EXCLUDED.tokens, cost=EXCLUDED.cost, project_id=EXCLUDED.project_id,
+		objective=EXCLUDED.objective, legacy_id=EXCLUDED.legacy_id,
+		automation=EXCLUDED.automation, executed_keys=EXCLUDED.executed_keys,
+		updated_at=EXCLUDED.updated_at`,
+		t.ID, t.Title, t.ProjectID, t.Objective, t.LegacyID, string(scope), string(t.State), string(quota),
+		t.Rounds, t.Tokens, t.Cost, automation, string(executed), t.CreatedAt, t.UpdatedAt)
 }
 
 func (s *PGStore) Load(id string) (*Task, error) {
 	rows, err := s.DB.QueryContext(context.Background(),
-		`SELECT id,title,scope,state,quota,rounds,tokens,cost,created_at,updated_at
+		`SELECT id,title,project_id,objective,legacy_id,scope,state,quota,rounds,tokens,cost,automation,executed_keys,created_at,updated_at
 		 FROM next_tasks WHERE id=$1`, id)
 	if err != nil {
 		return nil, err
@@ -466,14 +481,58 @@ func (s *PGStore) Load(id string) (*Task, error) {
 		return nil, fmt.Errorf("next: 任务 %s 不存在", id)
 	}
 	var t Task
-	var scope, quota, state string
-	if err := rows.Scan(&t.ID, &t.Title, &scope, &state, &quota, &t.Rounds, &t.Tokens, &t.Cost, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	var scope, quota, state, executed string
+	var automation sql.NullString
+	if err := rows.Scan(&t.ID, &t.Title, &t.ProjectID, &t.Objective, &t.LegacyID, &scope, &state, &quota,
+		&t.Rounds, &t.Tokens, &t.Cost, &automation, &executed, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return nil, err
 	}
 	t.State = TaskState(state)
 	_ = json.Unmarshal([]byte(scope), &t.Scope)
 	_ = json.Unmarshal([]byte(quota), &t.Quota)
+	_ = json.Unmarshal([]byte(executed), &t.ExecutedKeys)
+	if automation.Valid && automation.String != "" && automation.String != "null" {
+		var snap TaskAutomationSnapshot
+		if err := json.Unmarshal([]byte(automation.String), &snap); err == nil {
+			t.Automation = &snap
+		}
+	}
 	return &t, rows.Err()
+}
+
+// ListTasks returns all durable tasks for startup recovery. It is deliberately
+// separate from Load so recovery reads a consistent snapshot before goroutines
+// are started.
+func (s *PGStore) ListTasks() ([]Task, error) {
+	rows, err := s.DB.QueryContext(context.Background(),
+		`SELECT id,title,project_id,objective,legacy_id,scope,state,quota,rounds,tokens,cost,automation,executed_keys,created_at,updated_at
+		 FROM next_tasks ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Task, 0)
+	for rows.Next() {
+		var t Task
+		var scope, quota, state, executed string
+		var automation sql.NullString
+		if err := rows.Scan(&t.ID, &t.Title, &t.ProjectID, &t.Objective, &t.LegacyID, &scope, &state, &quota,
+			&t.Rounds, &t.Tokens, &t.Cost, &automation, &executed, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		t.State = TaskState(state)
+		_ = json.Unmarshal([]byte(scope), &t.Scope)
+		_ = json.Unmarshal([]byte(quota), &t.Quota)
+		_ = json.Unmarshal([]byte(executed), &t.ExecutedKeys)
+		if automation.Valid && automation.String != "" && automation.String != "null" {
+			var snap TaskAutomationSnapshot
+			if err := json.Unmarshal([]byte(automation.String), &snap); err == nil {
+				t.Automation = &snap
+			}
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 func (s *PGStore) SaveUsage(r UsageRecord) error {

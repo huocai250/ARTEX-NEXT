@@ -2,6 +2,7 @@ package next
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -227,5 +228,17 @@ func TestVerifiedControlRejectsClaimsWithoutProof(t *testing.T) {
 	res.Shared.Paths = append(res.Shared.Paths, AttackPath{ID: "p2", Target: "example.com", Kind: PathControlled, Status: "COMPLETED", Evidence: []string{"artifact://path-proof"}})
 	if got := verifiedControlEvidence(res); len(got) != 1 || !strings.Contains(got[0], "artifact://path-proof") {
 		t.Fatalf("explicit controlled path proof was not recognized: %v", got)
+	}
+}
+
+// A planner/advisor failure is a normal stop path, not a reason to panic when
+// the coordinator is used without a context hub (for example an embedded runner).
+func TestFailLoopRoundWithoutHubPreservesError(t *testing.T) {
+	c := &Coordinator{}
+	res := &PipelineResult{TaskID: "task-without-hub"}
+	cause := errors.New("planner dispatch failed")
+	got, err := c.failLoopRound(res, 1, 0, 0, 0, cause)
+	if !errors.Is(err, cause) || got.StopReason != AutomationStageError || len(got.RoundTrace) != 1 || got.Shared != nil {
+		t.Fatalf("unexpected failed-round result: res=%+v err=%v", got, err)
 	}
 }

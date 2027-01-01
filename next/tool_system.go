@@ -130,11 +130,14 @@ var targetPattern = regexp.MustCompile(`^[A-Za-z0-9._\-:/\[\]]+$`)
 
 // ToolSystem 工具注册/适配/执行层，包装 Phase 2 ToolRegistry（建议校验共用）。
 type ToolSystem struct {
-	Registry  *ToolRegistry
-	Runner    CommandRunner // 可空：无适配器工具执行明确报 unavailable
-	MaxOutput int           // 原始输出保留上限字节，默认 64KiB，超出截断并标注
-	Now       func() time.Time
-	Logger    *Logger
+	Registry *ToolRegistry
+	Runner   CommandRunner // 可空：无适配器工具执行明确报 unavailable
+	// Automation is the process-wide execution gate. Nil keeps standalone
+	// ToolSystem tests unbounded; production server always injects it.
+	Automation *AutomationControl
+	MaxOutput  int // 原始输出保留上限字节，默认 64KiB，超出截断并标注
+	Now        func() time.Time
+	Logger     *Logger
 	// Remotes 与远控 HTTP API 共享同一会话管理器。构造时创建内存实例，
 	// 服务端直接复用该实例，使模型调用与人工控制台看到同一批真实会话。
 	Remotes *RemoteManager
@@ -675,6 +678,14 @@ func (s *ToolSystem) execute(ctx context.Context, task *Task, source string, d T
 	}
 	defer RegisterInflight(taskKey, cancelRun)()
 	defer RegisterInflight("global", cancelRun)()
+	if s.Automation != nil {
+		release, gateErr := s.Automation.AcquireTool(runCtx)
+		if gateErr != nil {
+			res.ExitCode = -1
+			return finish("denied", gateErr)
+		}
+		defer release()
+	}
 	// d.Timeout 仅保留兼容字段；是否停止由调用方 ctx 决定。
 	// 外部命令优先（Path 已配置且有 Runner），否则进程内适配器，
 	// 两者皆无明确 unavailable，绝不假装成功。

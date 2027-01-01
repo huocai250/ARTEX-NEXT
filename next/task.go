@@ -34,17 +34,26 @@ type Quota struct {
 
 // Task 是一条受管任务。
 type Task struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	ProjectID string    `json:"project_id,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	ProjectID string `json:"project_id,omitempty"`
+	// Objective and LegacyID survive process restarts so autonomous work can
+	// be recovered and legacy task views can still be correlated.
+	Objective string    `json:"objective,omitempty"`
+	LegacyID  string    `json:"legacy_id,omitempty"`
 	Scope     Scope     `json:"scope"`
 	State     TaskState `json:"state"`
 	Quota     Quota     `json:"quota"`
 	Rounds    int       `json:"rounds"`
 	Tokens    int       `json:"tokens"`
 	Cost      float64   `json:"cost"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Automation is the durable runner checkpoint. ExecutedKeys contains only
+	// successful plan fingerprints, so a crash-recovery never suppresses an
+	// action that failed before it completed.
+	Automation   *TaskAutomationSnapshot `json:"automation,omitempty"`
+	ExecutedKeys []string                `json:"executed_keys,omitempty"`
+	CreatedAt    time.Time               `json:"created_at"`
+	UpdatedAt    time.Time               `json:"updated_at"`
 }
 
 // CheckQuota 保留为兼容接口：不再按配额拒绝（恒返回 nil）。
@@ -70,8 +79,38 @@ type TaskManager struct {
 	OnCancel func(taskID string)
 }
 
+// TaskLister is optionally implemented by durable stores. Keeping it separate
+// from TaskStore preserves compatibility with existing small test stores.
+type TaskLister interface {
+	ListTasks() ([]Task, error)
+}
+
 func NewTaskManager(store TaskStore) *TaskManager {
 	return &TaskManager{tasks: map[string]*Task{}, store: store}
+}
+
+// cloneTask detaches every mutable field before a task crosses the manager
+// boundary. Callers may serialize a returned task while background loops
+// append executed fingerprints or publish a new automation snapshot.
+func cloneTask(t *Task) Task {
+	if t == nil {
+		return Task{}
+	}
+	cp := *t
+	cp.Scope.Hosts = append([]string(nil), t.Scope.Hosts...)
+	cp.Scope.Domains = append([]string(nil), t.Scope.Domains...)
+	cp.Scope.CIDRs = append([]string(nil), t.Scope.CIDRs...)
+	cp.Scope.ExcludedHosts = append([]string(nil), t.Scope.ExcludedHosts...)
+	cp.Scope.ExcludedDomains = append([]string(nil), t.Scope.ExcludedDomains...)
+	cp.Scope.ExcludedCIDRs = append([]string(nil), t.Scope.ExcludedCIDRs...)
+	cp.Scope.AllowedTestTypes = append([]string(nil), t.Scope.AllowedTestTypes...)
+	cp.Scope.ForbiddenTestTypes = append([]string(nil), t.Scope.ForbiddenTestTypes...)
+	cp.ExecutedKeys = append([]string(nil), t.ExecutedKeys...)
+	if t.Automation != nil {
+		snap := *t.Automation
+		cp.Automation = &snap
+	}
+	return cp
 }
 
 // Create 内部路径（旧任务统一映射/Worker 本地任务）建任务；
@@ -117,7 +156,7 @@ func (m *TaskManager) create(title, projectID string, scope Scope, quota Quota) 
 			return nil, err
 		}
 	}
-	cp := *t
+	cp := cloneTask(t)
 	return &cp, nil
 }
 
@@ -125,7 +164,7 @@ func (m *TaskManager) Get(id string) (*Task, error) {
 	m.mu.Lock()
 	t, ok := m.tasks[id]
 	if ok {
-		cp := *t
+		cp := cloneTask(t)
 		m.mu.Unlock()
 		return &cp, nil
 	}
@@ -134,8 +173,13 @@ func (m *TaskManager) Get(id string) (*Task, error) {
 	if m.store != nil {
 		if lt, err := m.store.Load(id); err == nil && lt != nil {
 			m.mu.Lock()
+			if existing, ok := m.tasks[id]; ok {
+				cp := cloneTask(existing)
+				m.mu.Unlock()
+				return &cp, nil
+			}
 			m.tasks[id] = lt
-			cp := *lt
+			cp := cloneTask(lt)
 			m.mu.Unlock()
 			return &cp, nil
 		}
@@ -183,10 +227,14 @@ func (m *TaskManager) Transition(id string, to TaskState) error {
 	if !allowed {
 		return fmt.Errorf("next: 任务 %s 状态 %s -> %s 不允许", id, t.State, to)
 	}
+	previousState, previousUpdated := t.State, t.UpdatedAt
 	t.State = to
 	t.UpdatedAt = time.Now()
 	if m.store != nil {
-		return m.store.Save(t)
+		if err := m.store.Save(t); err != nil {
+			t.State, t.UpdatedAt = previousState, previousUpdated
+			return err
+		}
 	}
 	return nil
 }
@@ -199,16 +247,163 @@ func (m *TaskManager) Charge(id string, tokens int, cost float64) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	previousRounds, previousTokens, previousCost, previousUpdated := t.Rounds, t.Tokens, t.Cost, t.UpdatedAt
 	t.Rounds++
 	t.Tokens += tokens
 	t.Cost += cost
 	t.UpdatedAt = time.Now()
 	if m.store != nil {
 		if err := m.store.Save(t); err != nil {
+			t.Rounds, t.Tokens, t.Cost, t.UpdatedAt = previousRounds, previousTokens, previousCost, previousUpdated
 			return err
 		}
 	}
 	return nil
+}
+
+// UpdateAutomation persists a runner checkpoint. A copy of the snapshot is
+// stored so a caller mutating its value cannot race with persistence.
+func (m *TaskManager) UpdateAutomation(id string, snap TaskAutomationSnapshot) error {
+	t, err := m.ensureLoaded(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := snap
+	previous, previousUpdated := t.Automation, t.UpdatedAt
+	t.Automation = &cp
+	t.UpdatedAt = time.Now()
+	if m.store != nil {
+		if err := m.store.Save(t); err != nil {
+			t.Automation, t.UpdatedAt = previous, previousUpdated
+			return err
+		}
+	}
+	return nil
+}
+
+// SetObjective records the user's original objective, including when the
+// request arrived through the legacy task bridge.
+func (m *TaskManager) SetObjective(id, objective string) error {
+	t, err := m.ensureLoaded(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t.Objective == objective {
+		return nil
+	}
+	previous, previousUpdated := t.Objective, t.UpdatedAt
+	t.Objective = objective
+	t.UpdatedAt = time.Now()
+	if m.store != nil {
+		if err := m.store.Save(t); err != nil {
+			t.Objective, t.UpdatedAt = previous, previousUpdated
+			return err
+		}
+	}
+	return nil
+}
+
+// SetLegacyID persists the mapping to a worker task once, never stealing an
+// identity already owned by another unified task.
+func (m *TaskManager) SetLegacyID(id, legacyID string) error {
+	t, err := m.ensureLoaded(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t.LegacyID != "" && t.LegacyID != legacyID {
+		return fmt.Errorf("next: 任务 %s 已绑定旧任务 %s", id, t.LegacyID)
+	}
+	if t.LegacyID == legacyID {
+		return nil
+	}
+	previous, previousUpdated := t.LegacyID, t.UpdatedAt
+	t.LegacyID = legacyID
+	t.UpdatedAt = time.Now()
+	if m.store != nil {
+		if err := m.store.Save(t); err != nil {
+			t.LegacyID, t.UpdatedAt = previous, previousUpdated
+			return err
+		}
+	}
+	return nil
+}
+
+// MarkExecuted durably records a successful action fingerprint. The bounded
+// set is part of the task checkpoint and prevents re-running side effects
+// after a process restart. A persistence failure is returned to the caller.
+func (m *TaskManager) MarkExecuted(id, key string) error {
+	if key == "" {
+		return nil
+	}
+	t, err := m.ensureLoaded(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, existing := range t.ExecutedKeys {
+		if existing == key {
+			return nil
+		}
+	}
+	const maxExecutedKeys = 4096
+	var next []string
+	if len(t.ExecutedKeys) >= maxExecutedKeys {
+		next = append([]string(nil), t.ExecutedKeys[1:]...)
+		next = append(next, key)
+	} else {
+		next = append(append([]string(nil), t.ExecutedKeys...), key)
+	}
+	previousKeys, previousUpdated := t.ExecutedKeys, t.UpdatedAt
+	t.ExecutedKeys = next
+	t.UpdatedAt = time.Now()
+	if m.store != nil {
+		if err := m.store.Save(t); err != nil {
+			t.ExecutedKeys, t.UpdatedAt = previousKeys, previousUpdated
+			return err
+		}
+	}
+	return nil
+}
+
+// Recoverable lists durable tasks without requiring the caller to guess IDs.
+// Stores that cannot enumerate return an empty slice rather than pretending a
+// task was recovered.
+func (m *TaskManager) Recoverable() []Task {
+	m.mu.Lock()
+	known := make([]Task, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		known = append(known, cloneTask(t))
+	}
+	m.mu.Unlock()
+	lister, ok := m.store.(TaskLister)
+	if !ok {
+		return known
+	}
+	persisted, err := lister.ListTasks()
+	if err != nil {
+		return known
+	}
+	m.mu.Lock()
+	for i := range persisted {
+		t := persisted[i]
+		if _, exists := m.tasks[t.ID]; !exists {
+			stored := cloneTask(&t)
+			m.tasks[t.ID] = &stored
+		}
+	}
+	out := make([]Task, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		out = append(out, cloneTask(t))
+	}
+	m.mu.Unlock()
+	return out
 }
 
 // List 全部任务（内存 + 落库恢复的已缓存），按创建时间排序。
@@ -217,7 +412,7 @@ func (m *TaskManager) List() []Task {
 	defer m.mu.Unlock()
 	out := make([]Task, 0, len(m.tasks))
 	for _, t := range m.tasks {
-		out = append(out, *t)
+		out = append(out, cloneTask(t))
 	}
 	for i := 0; i < len(out); i++ {
 		for j := i + 1; j < len(out); j++ {

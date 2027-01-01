@@ -126,9 +126,27 @@ func (u *UnifiedTasks) Ensure(ref LegacyTaskRef) (*Task, error) {
 		return u.Tasks.Get(id)
 	}
 	u.mu.Unlock()
+	// After a restart the in-memory reverse map is empty. Reuse the durable
+	// unified task carrying this legacy identity instead of creating a clone.
+	for _, existing := range u.Tasks.Recoverable() {
+		if existing.LegacyID == ref.LegacyID && ref.LegacyID != "" {
+			u.mu.Lock()
+			u.byOld[ref.LegacyID] = existing.ID
+			u.byNext[existing.ID] = ref.LegacyID
+			u.mu.Unlock()
+			cp := existing
+			return &cp, nil
+		}
+	}
 	t, err := u.Tasks.Create(ref.Title, ref.Scope, Quota{})
 	if err != nil {
 		return nil, err
+	}
+	if ref.LegacyID != "" {
+		if err := u.Tasks.SetLegacyID(t.ID, ref.LegacyID); err != nil {
+			return t, err
+		}
+		t.LegacyID = ref.LegacyID
 	}
 	u.mu.Lock()
 	u.byOld[ref.LegacyID] = t.ID

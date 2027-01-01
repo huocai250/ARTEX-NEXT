@@ -147,7 +147,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(done) != 11 || f.txCount != 11 { // 0001-0011
+	if len(done) != 12 || f.txCount != 12 { // 0001-0012
 		t.Fatalf("migrate done=%v tx=%d", done, f.txCount)
 	}
 	// 幂等：再跑无待迁移
@@ -169,7 +169,7 @@ func TestPGMigrateAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rolled) != 6 || rolled[0] != 11 || rolled[1] != 10 || rolled[2] != 9 || rolled[3] != 8 || rolled[4] != 7 || rolled[5] != 6 {
+	if len(rolled) != 7 || rolled[0] != 12 || rolled[1] != 11 || rolled[2] != 10 || rolled[3] != 9 || rolled[4] != 8 || rolled[5] != 7 || rolled[6] != 6 {
 		t.Fatalf("rollback=%v", rolled)
 	}
 	if _, ok := f.applied[7]; ok {

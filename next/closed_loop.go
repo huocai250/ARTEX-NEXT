@@ -193,6 +193,11 @@ func (c *Coordinator) executeStagePlans(ctx context.Context, task *Task, taskID 
 				res.failedExecutionKeys[key] = failedSessionID
 			} else {
 				delete(res.failedExecutionKeys, key)
+				if c.tasks != nil {
+					if markErr := c.tasks.MarkExecuted(taskID, key); markErr != nil && c.Logger != nil {
+						c.Logger.WithCategory(LogAgent).Warn(ctx, "persist executed key failed", "task", taskID, "error", markErr)
+					}
+				}
 			}
 			if recovered := recoveredRemoteSessionIDs(plan, wasOffline, toolRes); len(recovered) > 0 {
 				reopenRecoveredRemoteActions(executed, res.failedExecutionKeys, recovered)
@@ -614,7 +619,7 @@ func (c *Coordinator) RunClosedLoop(ctx context.Context, taskID, objective strin
 
 func (c *Coordinator) failLoopRound(res *PipelineResult, round, firstExecution, findingBefore, dedupBefore int, err error) (*PipelineResult, error) {
 	res.Rounds = round
-	res.Shared = c.Hub.Get(context.Background(), res.TaskID)
+	res.Shared = c.loopShared(context.Background(), res.TaskID)
 	res.RoundTrace = append(res.RoundTrace, roundStats(round, firstExecution, findingBefore, dedupBefore, findingCount(res.Shared), res.Deduped, res.Executions))
 	res.StopReason = AutomationStageError
 	res.StopNote = err.Error()

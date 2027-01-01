@@ -324,7 +324,8 @@ export function TextField({
   );
 }
 
-// 创建任务表单（AI 控制中心 / 任务详情共用）：POST /api/next/tasks，成功回显后端任务 ID/状态。
+// 创建任务表单（AI 控制中心 / 任务详情共用）：POST /api/next/tasks，再启动任务；
+// 后端默认随即在后台运行自动闭环，这里如实显示是否已自动启动。
 export function CreateTaskForm({ onCreated }: { onCreated?: (task: NextTask) => void }) {
   const { ui } = useUITranslation();
   const action = useAction();
@@ -344,7 +345,9 @@ export function CreateTaskForm({ onCreated }: { onCreated?: (task: NextTask) => 
     await action.run(async () => {
       const task = await nextApi.createTask({ title, target, scope, goal, subject, record, projectId });
       onCreated?.(task);
-      return ui("next.taskCreated", { id: task.id, state: task.state });
+      return task.auto_started
+        ? ui("next.taskCreatedAuto", { id: task.id, state: task.state })
+        : ui("next.taskCreated", { id: task.id, state: task.state });
     });
   }
   return (

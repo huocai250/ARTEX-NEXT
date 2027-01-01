@@ -541,13 +541,35 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 	// restored endpoints and live queue counts, not the temporary empty hub.
 	advisor.Miansha = mianshaHub
 	followup.Miansha = mianshaHub
+	// New Next tasks start the real closed loop as soon as they enter running;
+	// the loop is rooted at the server context, not the HTTP request. The
+	// existing ARTEX_NEXT_AUTO_PIPELINE=off switch remains an explicit opt-out.
+	var taskAuto *next.TaskAutoRunner
+	if next.AutoPipelineEnabledFromEnv(os.Getenv) {
+		automationControl := next.AutomationControlFromEnv(os.Getenv)
+		s.nextAutomation = automationControl
+		tools.Automation = automationControl
+		taskAuto = next.NewTaskAutoRunner(serverContext(s), tasks, coord.RunClosedLoop)
+		s.nextTaskAuto = taskAuto
+		taskAuto.SetControl(automationControl)
+		taskAuto.OnGlobalStop = s.cancelAllLegacyPipelines
+		log.Printf("[next] 任务启动后自动闭环推进已启用（ARTEX_NEXT_AUTO_PIPELINE=off 可关闭）")
+	}
 	// A tool timeout keeps its command queryable, but cancelling the owning
 	// task must withdraw still-active outbound commands so they cannot run later.
 	tasks.OnCancel = func(taskID string) {
+		if taskAuto.Cancel(taskID) {
+			log.Printf("[next] 已请求停止任务 %s 的后台自动推进", taskID)
+		}
 		if n, err := mianshaHub.CancelTaskCommands(taskID); err != nil {
 			log.Printf("[next] 取消任务 %s 的 MianSha 命令失败: %v", taskID, err)
 		} else if n > 0 {
 			log.Printf("[next] 已撤销任务 %s 的 %d 条 MianSha 活动命令", taskID, n)
+		}
+	}
+	if taskAuto != nil {
+		if recovered := taskAuto.Recover(); recovered > 0 {
+			log.Printf("[next] 已从持久化检查点恢复 %d 个运行中的自动任务", recovered)
 		}
 	}
 	mianshaAPI := &next.MianshaAPI{Hub: mianshaHub, EnrollToken: strings.TrimSpace(os.Getenv("ARTEX_NEXT_MIANSHA_ENROLL_TOKEN"))}
@@ -601,7 +623,7 @@ func (s *Server) registerNextRoutes(mux *http.ServeMux) {
 		PromptDebug: promptDebug, LLMAdmin: llmAdmin, Usage: usage,
 		Tools: tools, Hub: hub, Logger: logger,
 	}).Register(inner)
-	(&next.QueryAPI{Store: store, Tasks: tasks, Hub: hub, Projects: projects}).Register(inner)
+	(&next.QueryAPI{Store: store, Tasks: tasks, Hub: hub, Projects: projects, Auto: taskAuto}).Register(inner)
 	llmAdmin.Register(inner)
 	// 五项开关 UI（全部默认开，无 CRITICAL 第六项）：真实状态
 	// + 运行时切换（admin）。session 恒开不可切换（Toggle

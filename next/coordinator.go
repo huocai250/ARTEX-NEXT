@@ -262,6 +262,11 @@ func (c *Coordinator) RunPipeline(ctx context.Context, taskID, objective string,
 		return res, err
 	}
 	executed := map[string]bool{}
+	for _, key := range task.ExecutedKeys {
+		if key != "" {
+			executed[key] = true
+		}
+	}
 	res.executedKeys = executed
 	runStage := func(kind AgentKind, input map[string]any) error {
 		c.notifyStageStarted(taskID, kind)

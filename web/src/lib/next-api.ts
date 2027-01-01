@@ -227,19 +227,62 @@ export interface MigrationItem {
   name: string;
   applied: boolean;
 }
+export type TaskAutomationStatus =
+  | "queued"
+  | "paused"
+  | "running"
+  | "achieved"
+  | "incomplete"
+  | "failed"
+  | "cancelled"
+  | "stopped"
+  | "already_running";
+export interface TaskAutomationSnapshot {
+  task_id: string;
+  status: TaskAutomationStatus;
+  stop_reason?: string;
+  stop_note?: string;
+  error?: string;
+  rounds?: number;
+  run_id?: string;
+  resume_count?: number;
+  achieved: boolean;
+  started_at: string;
+  finished_at?: string;
+}
+export interface AutomationControlSnapshot {
+  stopped: boolean;
+  max_tasks: number;
+  active_tasks: number;
+  waiting_tasks: number;
+  max_tools: number;
+  active_tools: number;
+  min_tool_interval_ms: number;
+  stopped_at_unix_millis?: number;
+}
+export interface AutomationControlResponse {
+  control: AutomationControlSnapshot;
+  automation_enabled: boolean;
+}
 export interface NextTask {
   id: string;
   title: string;
   project_id?: string;
+  objective?: string;
+  legacy_id?: string;
   state: string;
   scope?: { hosts?: string[]; domains?: string[]; cidrs?: string[]; subject?: string; record?: string };
   quota?: { max_rounds?: number; max_tokens?: number; max_cost?: number };
   rounds?: number;
   tokens?: number;
   cost?: number;
+  executed_keys?: string[];
   created_at?: string;
   updated_at?: string;
   restored?: boolean;
+  automation_enabled?: boolean;
+  automation?: TaskAutomationSnapshot;
+  auto_started?: boolean;
 }
 export interface NextProject {
   id: string;
@@ -1164,6 +1207,27 @@ export const nextApi = {
       {},
     ),
   cancelTask: (id: string) => postJSON<{ ok: boolean }>(`/api/next/tasks/${encodeURIComponent(id)}/cancel`, {}),
+  pauseTask: (id: string) =>
+    postJSON<{ ok: boolean; state: string; automation?: TaskAutomationSnapshot }>(
+      `/api/next/tasks/${encodeURIComponent(id)}/pause`,
+      {},
+    ),
+  resumeTask: (id: string) =>
+    postJSON<{ ok: boolean; state: string; automation?: TaskAutomationSnapshot }>(
+      `/api/next/tasks/${encodeURIComponent(id)}/resume`,
+      {},
+    ),
+  automationControl: () => getJSON<AutomationControlResponse>("/api/next/automation/control"),
+  setAutomationControl: (action: "stop_all" | "resume_all") =>
+    postJSON<{ ok: boolean; control: AutomationControlSnapshot }>("/api/next/automation/control", { action }),
+  startTask: (id: string) =>
+    postJSON<{
+      id: string;
+      state: string;
+      auto_started: boolean;
+      automation_enabled: boolean;
+      automation?: TaskAutomationSnapshot;
+    }>(`/api/next/tasks/${encodeURIComponent(id)}/start`, {}),
   projects: () => getJSON<{ projects: NextProject[] }>("/api/next/projects"),
   createProject: (p: Omit<NextProject, "id">) => postJSON<NextProject>("/api/next/projects", p),
   healthDeep: () => getJSON<Record<string, unknown>>("/api/next/health/deep"),
@@ -1213,11 +1277,20 @@ export const nextApi = {
       },
       objective: opt(input.goal),
     });
-    const started = await postJSON<{ id: string; state: string }>(
-      `/api/next/tasks/${encodeURIComponent(created.id)}/start`,
-      {},
-    );
-    return { ...created, state: started.state };
+    const started = await postJSON<{
+      id: string;
+      state: string;
+      auto_started: boolean;
+      automation_enabled: boolean;
+      automation?: TaskAutomationSnapshot;
+    }>(`/api/next/tasks/${encodeURIComponent(created.id)}/start`, {});
+    return {
+      ...created,
+      state: started.state,
+      auto_started: started.auto_started,
+      automation_enabled: started.automation_enabled,
+      automation: started.automation,
+    };
   },
   toggleSystem: (id: string, enabled: boolean) =>
     postJSON<{ id: string; enabled: boolean }>(`/api/next/systems/${encodeURIComponent(id)}/toggle`, { enabled }),

@@ -247,6 +247,32 @@ func (s *Server) cancelAutoPipeline(legacyID int64) (autoPipelineStatus, bool) {
 	return st, true
 }
 
+// cancelAllLegacyPipelines propagates the operator's global stop to the legacy
+// task UI as well. Cancellation is requested only; status remains "cancelling"
+// until the existing owner goroutine has actually unwound and recorded a result.
+func (s *Server) cancelAllLegacyPipelines() {
+	if s.nextSys == nil {
+		return
+	}
+	ns := s.nextSys
+	ns.autoMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(ns.autoRuns))
+	for legacyID, run := range ns.autoRuns {
+		if run == nil || run.cancel == nil {
+			continue
+		}
+		st := ns.auto[legacyID]
+		st.Status = "cancelling"
+		st.StopNote = "全局急停：已请求取消，等待当前操作安全返回"
+		ns.auto[legacyID] = st
+		cancels = append(cancels, run.cancel)
+	}
+	ns.autoMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
 // finishAutoPipeline 只允许当前登记的 run 落终态，避免旧协程覆盖同任务的
 // 新一轮推进。无论成功、失败还是取消，运行实例都会在此时被清理。
 func (s *Server) finishAutoPipeline(legacyID int64, run *autoPipelineRun, st autoPipelineStatus) {
@@ -632,6 +658,7 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	if objective == "" {
 		objective = task.Description
 	}
+	_ = ns.tasks.SetObjective(nt.ID, objective)
 	// 真实闭环：执行结果回喂共享上下文后继续参谋/续跳，直到证据确认成功、
 	// 普通预算/可执行前沿耗尽，或任务被显式停止。终极模式没有人为轮次超时。
 	return ns.coord.RunClosedLoop(ctx, nt.ID, objective, assets)
@@ -689,6 +716,10 @@ func (s *Server) handleLegacyPipeline(w http.ResponseWriter, r *http.Request) {
 
 // maybeAutoPipeline 自动流水线（第十一轮 M4 默认开，=off 关）旧任务创建后自动跑闭环。
 func (s *Server) maybeAutoPipeline(legacyID int64) {
+	if s.nextAutomation != nil && s.nextAutomation.IsStopped() {
+		log.Printf("[next] 全局急停生效中，旧任务 %d 未启动自动流水线", legacyID)
+		return
+	}
 	// beginAutoPipeline 先落 running 并登记可取消实例：即使前段（子系统
 	// 检查/读任务/推导 Scope）失败，也有完整记录且可以立即请求取消。
 	ctx, run, ok := s.beginAutoPipeline(context.Background(), legacyID)
