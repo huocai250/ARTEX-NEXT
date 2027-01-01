@@ -97,3 +97,29 @@ func TestFindingsExportSpoolMatchesInMemory(t *testing.T) {
 		t.Fatalf("second entry %q, want -2.md de-duplication suffix", zr.File[1].Name)
 	}
 }
+
+// Regression: md-zip with zero findings used to produce a 22-byte empty zip
+// with no report file inside, unlike md-single which explains the empty set.
+func TestFindingsExportEmptyZipHasReadme(t *testing.T) {
+	now := time.Date(2027, 1, 1, 22, 0, 0, 0, time.Local)
+	zb := spoolFindings(t, "md-zip", nil, now)
+	zr, err := zip.NewReader(bytes.NewReader(zb), int64(len(zb)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) != 1 {
+		t.Fatalf("empty zip entries = %d, want 1 readme", len(zr.File))
+	}
+	rc, err := zr.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(rc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "无匹配的漏洞") {
+		t.Fatalf("readme should explain the empty set, got %q", buf.String())
+	}
+}

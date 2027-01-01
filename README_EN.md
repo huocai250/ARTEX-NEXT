@@ -109,7 +109,7 @@ The sidebar has three groups: "Features" (13 items), "ARTEX-NEXT" (15 pages), an
 | MianSha Console | Managed endpoint agents (`cmd/miansha`) registration and console |
 | Intranet Topology | Asset modeling, topology graph, domain detection, privilege risk, attack paths, credential exposure audit |
 | LLM Management Center | Provider / Gateway / Model / Agent assignment, two-way synced with Model Access |
-| Tool System | Health, risk levels, and execution audit for the 10 built-in tools |
+| Tool System | Health, risk levels, and execution audit for the 30 built-in tools (all with in-process adapters, optional external-binary override) |
 | Task Detail (NEXT) | Real NEXT task state, background loop rounds, tool audit; resume after pause |
 
 ### System
@@ -386,14 +386,14 @@ The current design has no approval, risk-level, or Scope gating: submissions fro
 
 - Risk levels (LOW / MEDIUM / HIGH / CRITICAL) are annotations and ordering hints only, taken from the tool registry; they do not block execution.
 - Scope is task-scope information: it is saved with the task for asset discovery, context, and reports to read. Filling it in accurately helps discovery and report quality, but it is not used for execution validation. Whether a target is within authorization is the operator's responsibility when creating the task.
-- Subsystem switches: the five switches in the "AI Control Center" are on by default, with two honest boundaries — the **external tool executor** (`ARTEX_NEXT_TOOL_EXEC`) only controls external-binary commands (the 10 built-in in-process adapters keep running when it is off; it is not a master tool switch), and **session/tunneling is always on and cannot be turned off** (`ARTEX_NEXT_SESSION` and the UI toggle have no effect; status honestly reports always-on). Asset probing, internal-network discovery, and the egress proxy can be toggled at runtime and turned off with `=off`; after a restart, `.env` wins. Boolean values use one dialect everywhere: `on/true/1/yes` = on, `off/false/0/no` = off; unrecognised values log a startup warning and fall back to the default.
+- Subsystem switches: the five switches in the "AI Control Center" are on by default, with two honest boundaries — the **external tool executor** (`ARTEX_NEXT_TOOL_EXEC`) only controls external-binary commands (the in-process adapters of all 30 built-in tools keep running when it is off; it is not a master tool switch), and **session/tunneling is always on and cannot be turned off** (`ARTEX_NEXT_SESSION` and the UI toggle have no effect; status honestly reports always-on). Asset probing, internal-network discovery, and the egress proxy can be toggled at runtime and turned off with `=off`; after a restart, `.env` wins. Boolean values use one dialect everywhere: `on/true/1/yes` = on, `off/false/0/no` = off; unrecognised values log a startup warning and fall back to the default.
 - Legacy compatibility variables such as the old execution mode / maximum-risk switch no longer gate execution and leaving them set blocks nothing — with one exception: `ARTEX_EMERGENCY_STOP=on` still rejects legacy-path execution (Bash / custom tools / MCP / webfetch; the NEXT tool layer does not go through it). See `.env.example`.
 - Audit records: NEXT tool executions (including rejections) are logged and stored in `next_tool_executions`, session/tunnel events go to the audit log, and scheduling/switch toggles are logged. This is not "everything is fully audited": legacy Bash/MCP execution does not go through the NEXT tool-audit store.
 
 ## Tool System and Tool Paths
 
 
-The "Tool System" page lists the health status, risk level, and execution audit of the 10 built-in tools. Tools shown as "built-in adapter · healthy" work out of the box with nothing to install (dns_lookup, http_probe, tls_check, etc.).
+The "Tool System" page lists the health status, risk level, and execution audit of the 30 built-in tools: recon (dns_lookup, http_probe, port_scan, tls_check, service_fingerprint, web_surface, api_surface), active probes (param/crlf/cors/redirect/ssti/xss/command_injection/path_traversal/sqli), vuln_scan, credential_audit, lateral_validation, http_replay, asset_import, report_generate, payload_transform, corpus_search, security_skill, remote_session, miansha_control, and the webshell trio. All 30 ship with in-process Go adapters; tools shown as "built-in adapter · healthy" work out of the box with nothing to install. Any tool can be overridden with an external binary via the `ARTEX_NEXT_TOOL_<NAME>_PATH` naming rule (`.env.example` lists the original 10 as examples).
 
 For tools that need an external binary, fill in the path in `.env` and restart. The variable name pattern is `ARTEX_NEXT_TOOL_<TOOL_NAME_UPPERCASE>_PATH`:
 

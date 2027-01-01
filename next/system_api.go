@@ -127,6 +127,8 @@ func (api *SystemAPI) pipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := api.Coord.RunClosedLoop(r.Context(), req.TaskID, req.Objective, req.Assets)
+	// 手动推进同样要落定任务状态，否则任务永远停在 running。
+	SettleTaskAfterClosedLoop(api.Tasks, req.TaskID, res, err)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"task_id": res.TaskID, "stages": res.Stages, "shared": res.Shared,

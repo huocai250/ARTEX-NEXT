@@ -154,7 +154,7 @@ func validateHTTPURL(raw string) error {
 		return errors.New("缺少主机名")
 	}
 	if ip := net.ParseIP(u.Hostname()); ip != nil && isBlockedDialIP(ip) && !allowLocalTargets() {
-		return fmt.Errorf("拒绝投递到本机/链路本地地址 %s（如确需投递到本机服务，设置 %s=1）", ip, AllowLocalTargetsEnv)
+		return fmt.Errorf("拒绝投递到本机/链路本地地址 %s（如确需投递到本机服务，设置 %s=1 并重启服务后生效）", ip, AllowLocalTargetsEnv)
 	}
 	return nil
 }

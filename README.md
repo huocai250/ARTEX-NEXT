@@ -114,7 +114,7 @@ ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 | MianSha 端点控制台 | 受管端点（`cmd/miansha` Agent）的注册与控制台 |
 | 内网拓扑 | 资产发现建模、拓扑图、域识别、权限风险、攻击路径分析、凭据暴露审计 |
 | LLM 管理中心 | Provider / Gateway / Model / Agent 分配，与系统「模型接入」双向同步 |
-| 工具系统 | 10 个内置工具的健康、风险等级、执行审计 |
+| 工具系统 | 30 个内置工具的健康、风险等级、执行审计（全部带进程内适配器，可选外部二进制覆盖） |
 | 任务详情增强 | NEXT 任务真实状态、后台闭环轮次、工具审计；暂停后可继续自动推进 |
 
 ### 系统组
@@ -432,7 +432,7 @@ Error: Unsupported platform: android
 
 - Worker / 旧工具路径（Bash / 自定义工具 / MCP / webfetch）提交后直接执行，不逐项等待人工确认；风险等级（LOW / MEDIUM / HIGH / CRITICAL）只作标注与排序提示，以工具注册表为准。
 - Scope 是任务范围信息：随任务保存，供资产发现、上下文与报表读取；填得准有助于发现与报告质量。目标是否在授权内，由操作者在建任务时负责。
-- 子系统开关：「AI 控制中心」五项开关默认开，但名实边界要分清：**外部工具执行器**（`ARTEX_NEXT_TOOL_EXEC`）只控制外部二进制命令，关掉后 10 个内置进程内适配器照常执行，不是工具总开关；**session/隧道恒开不可关**（`ARTEX_NEXT_SESSION` 与 UI 切换均无效，状态如实回报恒开）；资产探测、内网发现、egress 出口代理可运行时切换、`=off` 显式关，重启后以 `.env` 为准。布尔值统一方言：`on/true/1/yes` 开、`off/false/0/no` 关，无法识别的值启动日志会警告并按默认值处理。
+- 子系统开关：「AI 控制中心」五项开关默认开，但名实边界要分清：**外部工具执行器**（`ARTEX_NEXT_TOOL_EXEC`）只控制外部二进制命令，关掉后 30 个内置工具的进程内适配器照常执行，不是工具总开关；**session/隧道恒开不可关**（`ARTEX_NEXT_SESSION` 与 UI 切换均无效，状态如实回报恒开）；资产探测、内网发现、egress 出口代理可运行时切换、`=off` 显式关，重启后以 `.env` 为准。布尔值统一方言：`on/true/1/yes` 开、`off/false/0/no` 关，无法识别的值启动日志会警告并按默认值处理。
 - 不按风险/Scope 拒绝，不等于永不被拒：参数校验失败、子系统开关关闭（如探测/发现/egress 关）、egress 出口限制、灾难命令下限、以及旧路径的 `ARTEX_EMERGENCY_STOP=on`（紧急停止变量，见 `.env.example`）仍会拒绝执行。
 - 工具参数做注入校验。argv 数组执行只适用于 NEXT 外部二进制工具；内置适配器是进程内 Go 实现（无 argv），旧 Bash 路径经平台 shell 执行命令字符串。
 - 审计记录：NEXT 工具执行（含拒绝）写结构化日志并落库 `next_tool_executions`，session/隧道事件写审计日志，调度与开关切换有日志记录；结论区分 confirmed / suspected / insufficient 并锚定证据。这不是"一切操作全量审计"：旧路径 Bash/MCP 等不经 NEXT 工具审计落库。
@@ -440,7 +440,7 @@ Error: Unsupported platform: android
 ## 工具系统与工具路径
 
 
-「工具系统」页列出 10 个内置工具的健康状态、风险等级和执行审计。显示「内置适配器 · 健康」的工具开箱可用，不用装任何东西（dns_lookup、http_probe、tls_check 等）。
+「工具系统」页列出 30 个内置工具的健康状态、风险等级和执行审计：侦察（dns_lookup、http_probe、port_scan、tls_check、service_fingerprint、web_surface、api_surface）、主动探测（param/crlf/cors/redirect/ssti/xss/command_injection/path_traversal/sqli 等 probe）、vuln_scan、credential_audit、lateral_validation、http_replay、asset_import、report_generate、payload_transform、corpus_search、security_skill、remote_session、miansha_control 与 webshell 三件套。30 个全部带进程内 Go 适配器，显示「内置适配器 · 健康」的工具开箱可用，不用装任何东西。
 
 需要外部二进制的工具，在 `.env` 里填路径后重启生效，变量名规则 `ARTEX_NEXT_TOOL_<工具名大写>_PATH`：
 
@@ -456,7 +456,7 @@ ARTEX_NEXT_TOOL_PORT_SCAN_PATH=/usr/bin/nmap
 ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 ```
 
-全部 10 个变量见 `.env.example`。外部工具执行器开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关；关掉后内置适配器照常执行）。填了不存在的工具路径时启动日志会警告，且执行器开时外部命令优先、失败不回退适配器——路径填错请修路径或关执行器走适配器。Termux/Android 上内置适配器为纯 Go 实现可正常运行，工具健康检查按适配器口径报健康；只有外部二进制受平台限制。
+任一工具都可按命名规则指定外部二进制覆盖内置适配器；`.env.example` 列了最初 10 个工具的变量示例，其余工具同理（如 `ARTEX_NEXT_TOOL_SQLI_PROBE_PATH`）。外部工具执行器开关 `ARTEX_NEXT_TOOL_EXEC=on`（默认开，`=off` 显式关；关掉后内置适配器照常执行）。填了不存在的工具路径时启动日志会警告，且执行器开时外部命令优先、失败不回退适配器——路径填错请修路径或关执行器走适配器。Termux/Android 上内置适配器为纯 Go 实现可正常运行，工具健康检查按适配器口径报健康；只有外部二进制受平台限制。
 
 ## 网络搜索来源
 

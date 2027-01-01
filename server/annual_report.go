@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	defaultAnnualReportYear = 2026
-	annualReportCacheTTL    = 5 * time.Minute
-	annualTrafficTimeout    = 800 * time.Millisecond
+	annualReportCacheTTL = 5 * time.Minute
+	annualTrafficTimeout = 800 * time.Millisecond
 )
 
 type annualReportCacheEntry struct {
@@ -25,7 +24,8 @@ type annualReportCacheEntry struct {
 func parseAnnualReportYear(raw string) (int, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return defaultAnnualReportYear, true
+		// 默认取当前年（README 口径）；写死年份跨年后会返回去年的总结。
+		return time.Now().Year(), true
 	}
 	y, err := strconv.Atoi(s)
 	if err != nil || y < 2020 || y > 2100 {
@@ -102,7 +102,7 @@ func (s *Server) markAnnualReportSeen(w http.ResponseWriter, r *http.Request) {
 	}
 	year := body.Year
 	if year == 0 {
-		year = defaultAnnualReportYear
+		year = time.Now().Year()
 	}
 	if year < 2020 || year > 2100 {
 		writeErr(w, http.StatusBadRequest, "invalid year")

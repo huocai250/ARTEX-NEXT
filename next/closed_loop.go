@@ -433,6 +433,44 @@ func (c *Coordinator) stopLoop(res *PipelineResult, reason AutomationStopReason,
 	return res, nil
 }
 
+// SettleTaskAfterClosedLoop lands the NEXT task state after a direct
+// RunClosedLoop call returns. The background TaskAutoRunner settles its own
+// runs in finish(); direct callers (the legacy-task auto pipeline and the
+// manual /api/next/pipeline endpoint) transitioned the task to running and
+// never transitioned it out, so a finished pipeline left the task stuck in
+// "running" forever. The mapping mirrors the runner's: verified objective
+// completes, budget/frontier/cancel/stop pause (resumable), a real stage
+// error fails. Already-running means another run owns the task, and an
+// operator pause/cancel during the run is never overwritten — only a task
+// still in running is settled.
+func SettleTaskAfterClosedLoop(tasks *TaskManager, taskID string, res *PipelineResult, err error) {
+	if tasks == nil {
+		return
+	}
+	task, getErr := tasks.Get(taskID)
+	if getErr != nil || task.State != TaskRunning {
+		return
+	}
+	stop := AutomationStopReason("")
+	if res != nil {
+		stop = res.StopReason
+	}
+	var desired TaskState
+	switch {
+	case stop == AutomationAlreadyRunning || errors.Is(err, ErrAutomationAlreadyRunning):
+		return // another run owns this task; never settle on its behalf
+	case (res != nil && res.Achieved) || stop == AutomationObjectiveVerified:
+		desired = TaskDone
+	case stop == AutomationBudgetExhausted || stop == AutomationFrontierExhausted ||
+		stop == AutomationCancelled || stop == AutomationTaskStopped ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		desired = TaskPaused
+	default:
+		desired = TaskFailed
+	}
+	_ = tasks.Transition(taskID, desired)
+}
+
 // RunClosedLoop is the production auto-advance path:
 //
 //	attack surface -> advisor -> intranet -> follow-up -> REAL execution ->

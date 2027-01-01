@@ -76,7 +76,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 		return fmt.Errorf("无法解析目标地址 %q", host)
 	}
 	if isBlockedDialIP(ip) {
-		return fmt.Errorf("拒绝投递到本机/链路本地地址 %s（如确需投递到本机服务，设置 %s=1）", ip, AllowLocalTargetsEnv)
+		return fmt.Errorf("拒绝投递到本机/链路本地地址 %s（如确需投递到本机服务，设置 %s=1 并重启服务后生效）", ip, AllowLocalTargetsEnv)
 	}
 	return nil
 }

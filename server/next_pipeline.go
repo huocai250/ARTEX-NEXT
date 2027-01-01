@@ -737,7 +737,11 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	_ = ns.tasks.SetObjective(nt.ID, objective)
 	// 真实闭环：执行结果回喂共享上下文后继续参谋/续跳，直到证据确认成功、
 	// 普通预算/可执行前沿耗尽，或任务被显式停止。终极模式没有人为轮次超时。
-	return ns.coord.RunClosedLoop(ctx, nt.ID, objective, assets)
+	res, err := ns.coord.RunClosedLoop(ctx, nt.ID, objective, assets)
+	// 本路径把 NEXT 任务转入 running 后直调闭环，不经后台运行器的 finish
+	// 落定；不收尾任务会永远停在 running（流水线已跑完、备份还被误挡）。
+	next.SettleTaskAfterClosedLoop(ns.tasks, nt.ID, res, err)
+	return res, err
 }
 
 // handleLegacyPipeline POST /api/next/legacy/tasks/{id}/pipeline
@@ -840,6 +844,28 @@ func (s *Server) maybeAutoPipeline(legacyID int64) {
 	}
 	raw, _ := json.Marshal(res)
 	log.Printf("[next] 自动流水线任务 %d 完成: %s", legacyID, string(raw))
+}
+
+// cancelNextTasksForLegacy 旧任务删除后联动收尾：取消仍在跑的自动流水线，
+// 并把映射的 NEXT 任务（pending/running/paused）取消，避免旧任务没了、
+// NEXT 任务还停在 running 误挡备份/恢复等按状态判断的操作。
+func (s *Server) cancelNextTasksForLegacy(legacyID int64) {
+	if s.nextSys == nil || s.nextSys.tasks == nil {
+		return
+	}
+	s.cancelAutoPipeline(legacyID)
+	want := strconv.FormatInt(legacyID, 10)
+	for _, task := range s.nextSys.tasks.List() {
+		if task.LegacyID != want {
+			continue
+		}
+		switch task.State {
+		case next.TaskPending, next.TaskRunning, next.TaskPaused:
+			if err := s.nextSys.tasks.Cancel(task.ID); err != nil {
+				log.Printf("[next] 旧任务 %d 删除后取消 NEXT 任务 %s 失败: %v", legacyID, task.ID, err)
+			}
+		}
+	}
 }
 
 // handleAutoPipelines GET /api/next/legacy/pipelines

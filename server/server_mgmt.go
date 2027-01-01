@@ -184,6 +184,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			s.taskAgentMu.Lock()
 			delete(s.taskAgents, id)
 			s.taskAgentMu.Unlock()
+			if legacyID, perr := strconv.ParseInt(id, 10, 64); perr == nil {
+				s.cancelNextTasksForLegacy(legacyID)
+			}
 			deleted = true
 			writeCommittedTaskDelete(w, result, err)
 			return
@@ -198,6 +201,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, id)
 	s.taskAgentMu.Unlock()
+	if legacyID, perr := strconv.ParseInt(id, 10, 64); perr == nil {
+		s.cancelNextTasksForLegacy(legacyID)
+	}
 	deleted = true
 	writeJSON(w, 200, result)
 }
@@ -1820,6 +1826,30 @@ func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"profiles": llmProfileDTOs(ps)})
 }
 
+// validLLMProfileFormats mirrors the llm_profiles format CHECK constraint in
+// db/schema.sql. Validating here turns a bogus/empty format into a readable
+// 400 instead of a 500 that leaks the DB constraint name.
+var validLLMProfileFormats = map[string]bool{
+	"openai": true, "anthropic": true, "openai-responses": true,
+	"gemini": true, "jev": true,
+}
+
+// validateLLMProfileInput checks the fields a profile cannot work without.
+// It guards the HTTP create/update path only; internal mirror writes keep
+// their existing behaviour.
+func validateLLMProfileInput(p *db.LLMProfile) error {
+	if strings.TrimSpace(p.Name) == "" {
+		return errors.New("配置名称不能为空")
+	}
+	if !validLLMProfileFormats[p.Format] {
+		return fmt.Errorf("format 无效：%q（可选 openai / anthropic / openai-responses / gemini / jev）", p.Format)
+	}
+	if strings.TrimSpace(p.Model) == "" {
+		return errors.New("模型名不能为空")
+	}
+	return nil
+}
+
 func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -1842,6 +1872,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	if err := validateLLMProfileInput(&p); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// 输出上限:负数无意义,归零(= 不发送该字段)。字段名开关只有 Chat Completions
 	// 用得上——anthropic、openai-responses 与 gemini 各自定死了字段名,存下来只会误导后续读者,
 	// 故非 openai 格式一律清空。未知取值同样清空,避免把 DB CHECK 的报错甩给用户。

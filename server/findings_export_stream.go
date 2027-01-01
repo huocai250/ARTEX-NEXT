@@ -219,6 +219,21 @@ func (sp *findingsExportSpool) Finish() (string, error) {
 			return "", err
 		}
 	case "md-zip":
+		if sp.count == 0 {
+			// 与 md-single 空集口径一致：包里放一份说明，而不是 22 字节空 zip。
+			w, err := sp.zipW.CreateHeader(&zip.FileHeader{
+				Name: "README.md", Method: zip.Deflate, Modified: sp.now,
+			})
+			if err != nil {
+				return "", err
+			}
+			if err := report.WriteFindingsMarkdownHeader(w, 0, sp.counts, sp.now); err != nil {
+				return "", err
+			}
+			if _, err := io.WriteString(w, report.FindingsMarkdownEmptyNote); err != nil {
+				return "", err
+			}
+		}
 		if err := sp.zipW.Close(); err != nil {
 			return "", err
 		}

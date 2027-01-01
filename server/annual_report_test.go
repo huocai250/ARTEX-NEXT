@@ -13,7 +13,7 @@ func TestParseAnnualReportYear(t *testing.T) {
 		want   int
 		wantOK bool
 	}{
-		{"", 2026, true},
+		{"", time.Now().Year(), true},
 		{"2026", 2026, true},
 		{"2025", 2025, true},
 		{"1999", 0, false},

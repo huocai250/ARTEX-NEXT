@@ -137,7 +137,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			// emit every step (thinking/tool_use/tool_result/text/result) so the main
 			// agent session shows its work live, like worker/planner. The final answer
 			// is the captured "result" step — no separate reply emit (would duplicate).
+			// captureRunSession already emits an IsError result row when the
+			// provider call fails; track it so the failure fallback below
+			// only fires for errors that produced no visible record.
+			sawErrorResult := false
 			emit := func(rec db.Activity) {
+				if rec.Kind == "result" && rec.IsError {
+					sawErrorResult = true
+				}
 				rec.MainSeg = segPtr
 				s.engine.emitActivity(t, rec)
 			}
@@ -157,7 +164,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && s.resolvedTaskStatus(t) != "running" {
 				mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: t.ID})
 			}
-			_ = err
+			// The handler already returned 202, so a swallowed error here is
+			// invisible to the user (no reply, no record). Surface genuine
+			// failures as an error activity in the same segment; a manual
+			// stop / task deletion already explained itself via capture.
+			if rec, ok := chatFailureActivity(err, ctx.Err(), sawErrorResult); ok {
+				emit(rec)
+			}
 		}()
 		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
 		return
@@ -166,6 +179,19 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
 	s.finishTaskChat(t.ID, cancel)
 	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule"})
+}
+
+// chatFailureActivity decides whether a finished main-agent chat turn needs
+// an explicit error record. The handler already returned 202, so without
+// this a provider failure that produced no result row is invisible. A
+// cancelled context (manual stop / task deletion) and an error result row
+// already emitted by captureRunSession both explain themselves.
+func chatFailureActivity(err, ctxErr error, sawErrorResult bool) (db.Activity, bool) {
+	if err == nil || ctxErr != nil || sawErrorResult {
+		return db.Activity{}, false
+	}
+	return db.Activity{Worker: "mainagent", Kind: "text", IsError: true,
+		Summary: "（出错：" + err.Error() + "）", Detail: err.Error()}, true
 }
 
 func (s *Server) cancelTaskChat(taskID string, cause error) bool {
