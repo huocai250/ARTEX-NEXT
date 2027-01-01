@@ -74,16 +74,12 @@ type EgressProxy struct {
 	cfg       EgressConfig
 	upstream  *url.URL
 	transport *http.Transport
-	sem       chan struct{}
 
 	mu       sync.Mutex
 	listener net.Listener
 	server   *http.Server
 	conns    map[net.Conn]struct{}
 	closed   bool
-
-	rateMu   sync.Mutex
-	nextSlot time.Time
 }
 
 // NewEgressProxy 校验配置并构造代理（不监听）。Enabled=false 也可构造，
@@ -98,7 +94,6 @@ func NewEgressProxy(cfg EgressConfig) (*EgressProxy, error) {
 		p.upstream = u
 	}
 	// MaxConcurrent/DialTimeout 等限额字段仅保留配置兼容，不参与运行限制。
-	p.sem = make(chan struct{}, 1)
 	p.transport = &http.Transport{
 		Proxy: nil, // 默认直连，禁止经环境代理
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

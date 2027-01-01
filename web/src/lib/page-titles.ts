@@ -1,5 +1,5 @@
 /**
- * Per-route document titles for every page under src/app (46 routes).
+ * Per-route document titles for every page under src/app (49 routes).
  *
  * Pages are almost all client components, so they cannot export Next
  * `metadata`; instead `PageTitle` (mounted in the root layout) resolves the

@@ -31,19 +31,6 @@ const (
 	RoleAdmin    APIRole = "admin"
 )
 
-func (r APIRole) rank() int {
-	switch r {
-	case RoleAdmin:
-		return 3
-	case RoleOperator:
-		return 2
-	case RoleViewer:
-		return 1
-	default:
-		return 0
-	}
-}
-
 type roleKey struct{}
 
 // WithRole 把角色挂到 ctx（server 鉴权层注入）。

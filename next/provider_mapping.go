@@ -110,7 +110,6 @@ type mappedAdapter struct {
 	mapping *ProviderMappingSpec
 	path    string // 默认路径（cfg.APIPath 优先，{model} 占位）
 	client  *http.Client
-	sem     chan struct{}
 	azure   bool
 }
 

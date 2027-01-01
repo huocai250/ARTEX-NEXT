@@ -25,22 +25,22 @@ const (
 var sstiProbeFamilyOrder = []string{"brace_expression", "dollar_expression", "scriptlet_expression"}
 
 type sstiProbeObservation struct {
-	Name                string   `json:"name"`
-	Signal              bool     `json:"signal"`
-	TriggeringFamilies  []string `json:"triggering_families,omitempty"`
+	Name               string   `json:"name"`
+	Signal             bool     `json:"signal"`
+	TriggeringFamilies []string `json:"triggering_families,omitempty"`
 }
 
 type sstiProbeResult struct {
-	Target                   string                   `json:"target"`
-	NextActions              []vulnFollowUp           `json:"next_actions,omitempty"`
-	BaselineStatus           int                      `json:"baseline_status"`
-	BaselineBodyBytes        int                      `json:"baseline_body_bytes"`
-	BaselineTruncated        bool                     `json:"baseline_truncated"`
-	RequestCount             int                      `json:"request_count"`
-	PerRequestTimeoutSeconds int                      `json:"per_request_timeout_seconds"`
-	BodyLimitBytes           int64                    `json:"body_limit_bytes"`
-	Observations             []sstiProbeObservation   `json:"observations"`
-	Notes                    []string                 `json:"notes"`
+	Target                   string                 `json:"target"`
+	NextActions              []vulnFollowUp         `json:"next_actions,omitempty"`
+	BaselineStatus           int                    `json:"baseline_status"`
+	BaselineBodyBytes        int                    `json:"baseline_body_bytes"`
+	BaselineTruncated        bool                   `json:"baseline_truncated"`
+	RequestCount             int                    `json:"request_count"`
+	PerRequestTimeoutSeconds int                    `json:"per_request_timeout_seconds"`
+	BodyLimitBytes           int64                  `json:"body_limit_bytes"`
+	Observations             []sstiProbeObservation `json:"observations"`
+	Notes                    []string               `json:"notes"`
 }
 
 func sstiProbeAdapter(ctx context.Context, args map[string]any) (any, []any, error) {

@@ -181,6 +181,12 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 	go c.readLoop(stdout)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
+		// stdout reaches EOF as soon as the child exits, while os/exec may still
+		// be draining stderr into c.stderr. Close reaps the process and waits
+		// for that copy to finish, so append diagnostics only after it returns.
+		if msg := c.stderr.String(); msg != "" && !strings.Contains(err.Error(), msg) {
+			return nil, fmt.Errorf("%w: %s", err, msg)
+		}
 		return nil, err
 	}
 	return c, nil

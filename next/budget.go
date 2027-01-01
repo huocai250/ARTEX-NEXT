@@ -266,7 +266,6 @@ type BudgetPermit struct {
 	id        uint64
 	MaxOutput int
 	estInput  int64
-	estOutput int64
 	reserved  int64
 	settled   bool
 }

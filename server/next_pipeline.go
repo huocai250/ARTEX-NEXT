@@ -164,18 +164,6 @@ type autoPipelineStatus struct {
 	FinishedAt       string   `json:"finished_at,omitempty"`
 }
 
-func (s *Server) setAutoStatus(st autoPipelineStatus) {
-	if s.nextSys == nil {
-		return
-	}
-	s.nextSys.autoMu.Lock()
-	defer s.nextSys.autoMu.Unlock()
-	if s.nextSys.auto == nil {
-		s.nextSys.auto = map[int64]autoPipelineStatus{}
-	}
-	s.nextSys.auto[st.LegacyTaskID] = mergeAutoPipelineStatus(s.nextSys.auto[st.LegacyTaskID], st)
-}
-
 // autoPipelineRun 是一次正在执行的旧任务自动推进。它由 autoMu 保护；取消只发出
 // context 取消信号，不把状态伪装成已停止，最终由持有该 run 的执行协程落终态。
 type autoPipelineRun struct {
