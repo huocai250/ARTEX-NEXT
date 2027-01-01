@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/artex/internal/sandbox"
@@ -26,9 +28,12 @@ type Server struct {
 	engine     *Engine
 	ctx        context.Context
 	dataDir    string
-	metricsMu  sync.Mutex
-	lastCPUUse uint64
-	lastCPUAt  time.Time
+	// Handler builds its stateful route graph once; repeated calls reuse it.
+	handlerOnce sync.Once
+	handler     http.Handler
+	metricsMu   sync.Mutex
+	lastCPUUse  uint64
+	lastCPUAt   time.Time
 
 	skillDir  string // root directory for skill subdirectories
 	jwtKey    []byte // HS256 signing key loaded from / generated into dataDir/jwt.key
@@ -331,6 +336,9 @@ const engineShutdownWaitTimeout = 15 * time.Second
 // instead of racing DB close / process exit and landing as blocked.
 func (s *Server) Close() {
 	if s != nil {
+		// Pipelines use the task store and egress while running. Stop and reap
+		// them before any of those dependencies are torn down.
+		s.stopAutoPipelines(engineShutdownWaitTimeout)
 		if s.nextTaskAuto != nil && serverContext(s).Err() != nil {
 			waitCtx, cancelWait := context.WithTimeout(context.Background(), engineShutdownWaitTimeout)
 			if err := s.nextTaskAuto.Wait(waitCtx); err != nil {

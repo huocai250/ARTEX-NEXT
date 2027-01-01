@@ -18,10 +18,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/obs"
 	"github.com/Autumn-27/artex/next"
 	"golang.org/x/net/publicsuffix"
 )
@@ -169,6 +171,16 @@ type autoPipelineStatus struct {
 type autoPipelineRun struct {
 	cancel     context.CancelFunc
 	cancelling bool
+	// wg is owned by the nextSystem where this run was registered. Done is
+	// idempotent so an early return can never unbalance shutdown waiting.
+	wg   *sync.WaitGroup
+	done sync.Once
+}
+
+func (r *autoPipelineRun) release() {
+	if r != nil && r.wg != nil {
+		r.done.Do(r.wg.Done)
+	}
 }
 
 func mergeAutoPipelineStatus(old, st autoPipelineStatus) autoPipelineStatus {
@@ -191,23 +203,36 @@ func mergeAutoPipelineStatus(old, st autoPipelineStatus) autoPipelineStatus {
 // 同时只允许一个推进（无论自动回调还是手动重跑）；真正的停止以 ctx.Done 为准。
 func (s *Server) beginAutoPipeline(parent context.Context, legacyID int64) (context.Context, *autoPipelineRun, bool) {
 	ctx, cancel := context.WithCancel(parent)
-	run := &autoPipelineRun{cancel: cancel}
+	// Server shutdown also cancels manual runs whose HTTP request may outlive
+	// the listener. Unregister the link when this run releases its context.
+	stopShutdownLink := context.AfterFunc(serverContext(s), cancel)
+	releaseContext := func() {
+		cancel()
+		stopShutdownLink()
+	}
+	run := &autoPipelineRun{cancel: releaseContext}
 	if s.nextSys == nil {
 		return ctx, run, true
 	}
 	ns := s.nextSys
 	ns.autoMu.Lock()
 	defer ns.autoMu.Unlock()
+	if ns.autoClosing {
+		releaseContext()
+		return ctx, nil, false
+	}
 	if ns.autoRuns == nil {
 		ns.autoRuns = map[int64]*autoPipelineRun{}
 	}
 	if ns.autoRuns[legacyID] != nil {
-		cancel()
+		releaseContext()
 		return ctx, nil, false
 	}
 	if ns.auto == nil {
 		ns.auto = map[int64]autoPipelineStatus{}
 	}
+	ns.autoWG.Add(1)
+	run.wg = &ns.autoWG
 	ns.autoRuns[legacyID] = run
 	old := ns.auto[legacyID]
 	ns.auto[legacyID] = autoPipelineStatus{
@@ -261,6 +286,7 @@ func (s *Server) cancelAllLegacyPipelines() {
 		if run == nil || run.cancel == nil {
 			continue
 		}
+		run.cancelling = true
 		st := ns.auto[legacyID]
 		st.Status = "cancelling"
 		st.StopNote = "全局急停：已请求取消，等待当前操作安全返回"
@@ -273,24 +299,65 @@ func (s *Server) cancelAllLegacyPipelines() {
 	}
 }
 
+// stopAutoPipelines closes admission, cancels every in-flight pipeline and
+// waits for its owner goroutine to unwind before Server.Close tears down the
+// database, egress proxy and task store those goroutines depend on.
+func (s *Server) stopAutoPipelines(timeout time.Duration) {
+	ns := s.nextSys
+	if ns == nil {
+		return
+	}
+	ns.autoMu.Lock()
+	ns.autoClosing = true
+	cancels := make([]context.CancelFunc, 0, len(ns.autoRuns))
+	for legacyID, run := range ns.autoRuns {
+		if run == nil || run.cancel == nil {
+			continue
+		}
+		run.cancelling = true
+		cancels = append(cancels, run.cancel)
+		st := ns.auto[legacyID]
+		st.Status = "cancelling"
+		if st.StopNote == "" {
+			st.StopNote = "服务正在关闭，已请求停止后台推进"
+		}
+		ns.auto[legacyID] = st
+	}
+	ns.autoMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		ns.autoWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		obs.Warn("wait next auto pipelines shutdown", fmt.Errorf("timed out after %s", timeout))
+	}
+}
+
 // finishAutoPipeline 只允许当前登记的 run 落终态，避免旧协程覆盖同任务的
 // 新一轮推进。无论成功、失败还是取消，运行实例都会在此时被清理。
 func (s *Server) finishAutoPipeline(legacyID int64, run *autoPipelineRun, st autoPipelineStatus) {
-	if s.nextSys == nil {
-		return
-	}
 	ns := s.nextSys
-	ns.autoMu.Lock()
-	defer ns.autoMu.Unlock()
-	if ns.autoRuns[legacyID] != run {
-		return
+	if ns != nil {
+		ns.autoMu.Lock()
+		if ns.autoRuns[legacyID] == run {
+			delete(ns.autoRuns, legacyID)
+			st.LegacyTaskID = legacyID
+			if ns.auto == nil {
+				ns.auto = map[int64]autoPipelineStatus{}
+			}
+			ns.auto[legacyID] = mergeAutoPipelineStatus(ns.auto[legacyID], st)
+		}
+		ns.autoMu.Unlock()
 	}
-	delete(ns.autoRuns, legacyID)
-	st.LegacyTaskID = legacyID
-	if ns.auto == nil {
-		ns.auto = map[int64]autoPipelineStatus{}
-	}
-	ns.auto[legacyID] = mergeAutoPipelineStatus(ns.auto[legacyID], st)
+	run.release()
 }
 
 // updateAutoPipelineMeta 只补充展示元数据，不改变 running/cancelling 控制状态。
@@ -463,6 +530,9 @@ func (s *Server) scopeForLegacyTaskFull(legacyID int64) (next.Scope, []string, e
 	if err != nil {
 		return next.Scope{}, nil, fmt.Errorf("旧任务 %d 读取失败: %w", legacyID, err)
 	}
+	if task == nil {
+		return next.Scope{}, nil, fmt.Errorf("旧任务 %d 不存在或已删除", legacyID)
+	}
 	scope, err := s.scopeFromLegacyTask(legacyID)
 	if err != nil {
 		return next.Scope{}, nil, err
@@ -564,9 +634,15 @@ func (s *Server) runLegacyPipeline(ctx context.Context, legacyID int64) (*next.P
 	if ns == nil || ns.unified == nil || ns.coord == nil {
 		return nil, fmt.Errorf("next 子系统未初始化")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	task, err := s.m.pg.GetTask(legacyID)
 	if err != nil {
 		return nil, fmt.Errorf("旧任务 %d 读取失败: %w", legacyID, err)
+	}
+	if task == nil {
+		return nil, fmt.Errorf("旧任务 %d 不存在或已删除", legacyID)
 	}
 	// 自动配置：Scope 从任务目标推导并自动授权 egress，
 	// 用户不需要去 NEXT 页手填。
@@ -722,7 +798,7 @@ func (s *Server) maybeAutoPipeline(legacyID int64) {
 	}
 	// beginAutoPipeline 先落 running 并登记可取消实例：即使前段（子系统
 	// 检查/读任务/推导 Scope）失败，也有完整记录且可以立即请求取消。
-	ctx, run, ok := s.beginAutoPipeline(context.Background(), legacyID)
+	ctx, run, ok := s.beginAutoPipeline(serverContext(s), legacyID)
 	if !ok {
 		return // 同一旧任务已有推进（手动或自动），不能并行跑两份。
 	}

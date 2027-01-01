@@ -50,6 +50,10 @@ type nextSystem struct {
 	// pipeline. Protected by autoMu; an entry is removed only by the goroutine
 	// that owns that exact run, so an old run can never clear its replacement.
 	autoRuns map[int64]*autoPipelineRun
+	// autoWG tracks the same runs through shutdown. autoClosing forbids new
+	// registrations once shutdown starts, so Add can never race with Wait.
+	autoWG      sync.WaitGroup
+	autoClosing bool
 	// 任务目标自动授权：Scope 缓存。
 	scopeMu    sync.Mutex
 	scopeCache map[int64]cachedTaskScope

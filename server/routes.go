@@ -6,7 +6,16 @@ import (
 	"github.com/Autumn-27/artex/observability"
 )
 
+// Handler returns the process-wide HTTP entry point. Building the mux wires
+// stateful subsystems (Next, schedulers and task-created callbacks), so it must
+// happen exactly once even when tests or handlers ask for the handler again.
+// Request handlers themselves remain dynamic and read current settings.
 func (s *Server) Handler() http.Handler {
+	s.handlerOnce.Do(func() { s.handler = s.buildHandler() })
+	return s.handler
+}
+
+func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerSideRoutes(mux)
 
