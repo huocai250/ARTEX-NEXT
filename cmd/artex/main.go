@@ -77,6 +77,15 @@ func run() int {
 	// Double-click friendly: load .env next to the executable (and CWD)
 	// before anything reads the environment. Existing env wins.
 	loadDotEnv()
+	// Apply the administrator's saved in-app environment overrides before any
+	// component reads its configuration. A corrupt/unreadable overlay stops
+	// startup instead of silently running with a different security posture.
+	runtimeSettings, err := config.ActivateRuntimeSettings(*dataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\n[启动失败] 读取运行环境设置失败: %v\n", err)
+		return 1
+	}
+	log.Printf("[config] 运行环境覆盖已加载: revision=%d", runtimeSettings.View().Revision)
 	dsnFromEnvFile := false
 	if os.Getenv("ARTEX_PG_DSN") == "" {
 		if dsn := dsnFromDotEnv(); dsn != "" {

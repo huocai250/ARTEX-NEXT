@@ -60,6 +60,7 @@ export const PAGE_TITLES: Record<string, PageTitleLabel> = {
   "/system/proxy": { zh: "代理与出口", en: "Proxy & egress" },
   "/system/sandbox": { zh: "沙箱容器", en: "Sandbox containers" },
   "/system/settings": { zh: "系统配置", en: "System settings" },
+  "/system/environment": { zh: "运行环境设置", en: "Runtime environment" },
   "/system/skills": { zh: "Skill", en: "Skills" },
   "/system/skills/market": { zh: "技能市场", en: "Skill market" },
   "/system/tools": { zh: "工具配置", en: "Tool configuration" },

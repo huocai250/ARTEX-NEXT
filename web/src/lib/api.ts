@@ -11,6 +11,7 @@ import type {
   Agent,
   AgentDetail,
   AgentTrigger,
+  AnnualReport,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
@@ -76,7 +77,6 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
-  AnnualReport,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -417,6 +417,38 @@ export type ScheduleInput = {
   task_ids: number[];
 };
 
+/** Redacted view of one process environment override. Secrets never carry value/default. */
+export interface RuntimeEnvItem {
+  name: string;
+  category: string;
+  description: string;
+  kind: string;
+  apply: "hot" | "restart" | string;
+  options?: string[];
+  warning?: string;
+  read_only_reason?: string;
+  value: string;
+  default: string;
+  source: "override" | "environment" | "default" | string;
+  has_value: boolean;
+  overridden: boolean;
+  pending_restart: boolean;
+  editable: boolean;
+  secret: boolean;
+}
+
+export interface RuntimeSettingsView {
+  revision: number;
+  updated_at?: string;
+  items: RuntimeEnvItem[];
+}
+
+export interface RuntimeSettingsUpdate {
+  expected_revision: number;
+  /** A string sets an explicit override; null removes the override and restores inheritance. */
+  values: Record<string, string | null>;
+}
+
 function schedulePayload(input: ScheduleInput) {
   return {
     name: input.name,
@@ -559,7 +591,12 @@ export const api = {
     workerCount?: number;
     interceptRules?: AssetInterceptRuleInput[];
     schedule?: ScheduleInput;
-    proxyRoute?: { mode: "inherit" | "direct" | "pool" | "proxy"; proxy_pool_id?: string; proxy_url?: string; note?: string };
+    proxyRoute?: {
+      mode: "inherit" | "direct" | "pool" | "proxy";
+      proxy_pool_id?: string;
+      proxy_url?: string;
+      note?: string;
+    };
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -1360,6 +1397,11 @@ export const api = {
     ),
   settings: () => get<Settings>(`/settings`),
   basicAuthSettings: () => get<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth"),
+
+  // ---- runtime environment overrides (admin only; secrets are write-only) ----
+  environmentSettings: () => get<RuntimeSettingsView>("/settings/environment"),
+  updateEnvironmentSettings: (input: RuntimeSettingsUpdate) => put<RuntimeSettingsView>("/settings/environment", input),
+  restartEnvironmentSettings: () => post<{ restarting: boolean }>("/settings/environment/restart"),
   setBasicAuthSettings: (settings: { enabled: boolean; username: string; password: string }) =>
     put<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth", settings),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
@@ -1618,9 +1660,9 @@ export const api = {
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
   // Triggered agent conversations of one task (supervisor, verifier, reporter).
   taskConversations: (taskId: number) =>
-    get<{ conversations: Conversation[]; total?: number }>(
-      `/conversations?task_id=${taskId}`,
-    ).then((r) => arr(r.conversations)),
+    get<{ conversations: Conversation[]; total?: number }>(`/conversations?task_id=${taskId}`).then((r) =>
+      arr(r.conversations),
+    ),
   conversationsPage: (opts?: { page?: number; limit?: number; q?: string; agent_key?: string }) => {
     const p = new URLSearchParams();
     if (opts?.page != null) p.set("page", String(opts.page));
@@ -1827,10 +1869,8 @@ export const api = {
   // expected contract is:
   //   GET  /skills/market/catalog -> { items: SkillMarketItem[] }
   //   POST /skills/market/install { name } -> { name, files }
-  skillMarketCatalog: () =>
-    get<{ items: SkillMarketItem[] }>("/skills/market/catalog").then((r) => arr(r.items)),
-  installMarketSkill: (name: string) =>
-    post<{ name: string; files?: number }>("/skills/market/install", { name }),
+  skillMarketCatalog: () => get<{ items: SkillMarketItem[] }>("/skills/market/catalog").then((r) => arr(r.items)),
+  installMarketSkill: (name: string) => post<{ name: string; files?: number }>("/skills/market/install", { name }),
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>

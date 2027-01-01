@@ -140,99 +140,118 @@ func ValidateEnv() []EnvIssue { return ValidateEnvFrom(os.Getenv) }
 // for tests.
 func ValidateEnvFrom(getenv func(string) string) []EnvIssue {
 	var issues []EnvIssue
-	add := func(name, problem string) {
-		issues = append(issues, EnvIssue{Name: name, Problem: problem})
-	}
-	get := func(name string) (string, bool) {
+	for _, name := range typedEnvNames() {
 		v := strings.TrimSpace(getenv(name))
-		return v, v != ""
-	}
-
-	for _, name := range boolEnvVars {
-		if v, ok := get(name); ok {
-			if _, valid := ParseBoolValue(v); !valid {
-				add(name, fmt.Sprintf("%q 不是布尔值（请用 on/off、true/false、1/0、yes/no），当前按默认值处理", v))
-			}
+		if v == "" {
+			continue
 		}
-	}
-	for _, name := range portEnvVars {
-		if v, ok := get(name); ok && !validPortValue(v) {
-			add(name, fmt.Sprintf("%q 不是有效端口（1-65535），当前按默认值处理", v))
-		}
-	}
-	for _, name := range positiveIntEnvVars {
-		if v, ok := get(name); ok {
-			if n, err := strconv.Atoi(v); err != nil || n <= 0 {
-				add(name, fmt.Sprintf("%q 不是正整数，当前按默认值处理", v))
-			}
-		}
-	}
-	for _, name := range nonNegativeIntEnvVars {
-		if v, ok := get(name); ok {
-			if n, err := strconv.Atoi(v); err != nil || n < 0 {
-				add(name, fmt.Sprintf("%q 不是非负整数，当前按默认值处理", v))
-			}
-		}
-	}
-	for _, name := range addrEnvVars {
-		if v, ok := get(name); ok {
-			if _, port, err := net.SplitHostPort(v); err != nil || !validPortValue(port) {
-				add(name, fmt.Sprintf("%q 不是 host:port 地址（端口 1-65535）", v))
-			}
-		}
-	}
-	for _, name := range urlEnvVars {
-		if v, ok := get(name); ok {
-			u, err := url.Parse(v)
-			if err != nil || u.Scheme == "" || u.Host == "" {
-				// No value echo: proxy URLs can carry credentials.
-				add(name, "不是带 scheme 与 host 的完整 URL（如 https://host:port）")
-			}
-		}
-	}
-	for name, allowed := range enumEnvVars {
-		if v, ok := get(name); ok {
-			found := false
-			for _, a := range allowed {
-				if strings.EqualFold(v, a) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				add(name, fmt.Sprintf("%q 不在可选值 %s 内，当前按默认值/原样处理", v, strings.Join(allowed, "/")))
-			}
-		}
-	}
-	// ARTEX_PG_DSN is a secret: validate shape only, never echo it.
-	if v, ok := get("ARTEX_PG_DSN"); ok {
-		if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
-			add("ARTEX_PG_DSN", "不是 postgres://… 形式的 DSN（值不回显），连接数据库时会失败")
-		}
-	}
-	// ARTEX_WORKER_STALE_SECONDS: any integer (<=0 has documented meaning:
-	// 0 = derive from run budget, negative = disable stale reaping).
-	if v, ok := get("ARTEX_WORKER_STALE_SECONDS"); ok {
-		if _, err := strconv.Atoi(v); err != nil {
-			add("ARTEX_WORKER_STALE_SECONDS", fmt.Sprintf("%q 不是整数秒", v))
-		}
-	}
-	// ARTEX_SANDBOX_CPUS accepts fractional CPUs ("1.5") in compose.
-	if v, ok := get("ARTEX_SANDBOX_CPUS"); ok {
-		if f, err := strconv.ParseFloat(v, 64); err != nil || f <= 0 {
-			add("ARTEX_SANDBOX_CPUS", fmt.Sprintf("%q 不是正数（可为小数，如 1.5）", v))
-		}
-	}
-	// ARTEX_SANDBOX_USER must be numeric uid:gid for the docker proxy.
-	if v, ok := get("ARTEX_SANDBOX_USER"); ok {
-		uid, gid, found := strings.Cut(v, ":")
-		if !found || !isAllDigits(uid) || !isAllDigits(gid) {
-			add("ARTEX_SANDBOX_USER", fmt.Sprintf("%q 不是数字 uid:gid（如 1000:1000）", v))
+		if problem := ValidateEnvValue(name, v); problem != "" {
+			issues = append(issues, EnvIssue{Name: name, Problem: problem})
 		}
 	}
 
 	sort.Slice(issues, func(i, j int) bool { return issues[i].Name < issues[j].Name })
 	return issues
+}
+
+// ValidateEnvValue validates one typed variable using the same rules as the
+// startup audit. Unknown/free-form names and empty values are valid. Problems
+// are safe to show to an authenticated operator and never include the value.
+func ValidateEnvValue(name, raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if containsRuntimeName(boolEnvVars, name) {
+		if _, valid := ParseBoolValue(v); !valid {
+			return "不是布尔值（请用 on/off、true/false、1/0、yes/no），运行时会按默认值处理"
+		}
+		return ""
+	}
+	if containsRuntimeName(portEnvVars, name) {
+		if !validPortValue(v) {
+			return "不是有效端口（1-65535），运行时会按默认值处理"
+		}
+		return ""
+	}
+	if containsRuntimeName(positiveIntEnvVars, name) {
+		if n, err := strconv.Atoi(v); err != nil || n <= 0 {
+			return "不是正整数，运行时会按默认值处理"
+		}
+		return ""
+	}
+	if containsRuntimeName(nonNegativeIntEnvVars, name) {
+		if n, err := strconv.Atoi(v); err != nil || n < 0 {
+			return "不是非负整数（0 表示关闭），运行时会按默认值处理"
+		}
+		return ""
+	}
+	if containsRuntimeName(addrEnvVars, name) {
+		if _, port, err := net.SplitHostPort(v); err != nil || !validPortValue(port) {
+			return "不是 host:port 地址（端口 1-65535）"
+		}
+		return ""
+	}
+	if containsRuntimeName(urlEnvVars, name) {
+		u, err := url.Parse(v)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return "不是带 scheme 与 host 的完整 URL（如 https://host:port）"
+		}
+		return ""
+	}
+	if allowed, ok := enumEnvVars[name]; ok {
+		for _, a := range allowed {
+			if strings.EqualFold(v, a) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("不在可选值 %s 内", strings.Join(allowed, "/"))
+	}
+	switch name {
+	case "ARTEX_PG_DSN":
+		if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+			return "不是 postgres://… 形式的 DSN（值不回显）"
+		}
+	case "ARTEX_WORKER_STALE_SECONDS":
+		// Any integer: 0 derives from the run budget; negative disables stale reaping.
+		if _, err := strconv.Atoi(v); err != nil {
+			return "不是整数秒"
+		}
+	case "ARTEX_SANDBOX_CPUS":
+		if f, err := strconv.ParseFloat(v, 64); err != nil || f <= 0 {
+			return "不是正数（可为小数，如 1.5）"
+		}
+	case "ARTEX_SANDBOX_USER":
+		uid, gid, found := strings.Cut(v, ":")
+		if !found || !isAllDigits(uid) || !isAllDigits(gid) {
+			return "不是数字 uid:gid（如 1000:1000）"
+		}
+	}
+	return ""
+}
+
+func typedEnvNames() []string {
+	names := make([]string, 0, 64)
+	names = append(names, boolEnvVars...)
+	names = append(names, portEnvVars...)
+	names = append(names, positiveIntEnvVars...)
+	names = append(names, nonNegativeIntEnvVars...)
+	names = append(names, addrEnvVars...)
+	names = append(names, urlEnvVars...)
+	for name := range enumEnvVars {
+		names = append(names, name)
+	}
+	names = append(names, "ARTEX_PG_DSN", "ARTEX_WORKER_STALE_SECONDS", "ARTEX_SANDBOX_CPUS", "ARTEX_SANDBOX_USER")
+	return names
+}
+
+func containsRuntimeName(names []string, name string) bool {
+	for _, candidate := range names {
+		if candidate == name {
+			return true
+		}
+	}
+	return false
 }
 
 func validPortValue(s string) bool {

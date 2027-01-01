@@ -21,6 +21,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings/basic-auth", s.getBasicAuthSettings)
 	mux.HandleFunc("PUT /api/settings/basic-auth", s.saveBasicAuthSettings)
+	s.registerEnvironmentSettingsRoutes(mux)
 
 	s.registerNextRoutes(mux) // ARTEX NEXT /api/next/*（同走 JWT 鉴权）
 	mux.HandleFunc("GET /api/health", s.health)

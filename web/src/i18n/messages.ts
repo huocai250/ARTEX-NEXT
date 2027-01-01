@@ -1,6 +1,7 @@
 import { annualReportMessages } from "./annual-report-messages";
 import { chatUIMessages } from "./chat-ui-messages";
 import { consoleMessages } from "./console-messages";
+import { environmentSettingsMessages } from "./environment-settings-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
 import { inlineEditorMessages } from "./inline-editor-messages";
@@ -31,6 +32,7 @@ export const messages = {
   ...settingsMessages,
   ...settingsRuntimeMessages,
   ...consoleMessages,
+  ...environmentSettingsMessages,
   "common.cancel": ["取消", "Cancel"],
   "common.retry": ["重试", "Retry"],
   "common.close": ["关闭", "Close"],

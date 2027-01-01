@@ -23,9 +23,9 @@ function pageRoutes() {
     .sort();
 }
 
-test("every app page route has a title (49 pages)", () => {
+test("every app page route has a title (50 pages)", () => {
   const routes = pageRoutes();
-  assert.equal(routes.length, 49);
+  assert.equal(routes.length, 50);
   for (const route of routes) {
     assert.ok(PAGE_TITLES[route], `missing page title for ${route}`);
     assert.ok(PAGE_TITLES[route].zh && PAGE_TITLES[route].en, `empty page title for ${route}`);

@@ -47,7 +47,7 @@ function load(inputFile) {
           ? load(base + "/src/" + id.slice(2))
           : id.startsWith(".")
             ? load(path.resolve(path.dirname(file), id))
-            : id === "react" && file.endsWith("/components/intelligence-panel.tsx")
+            : id === "react" && file.replaceAll("\\", "/").endsWith("/components/intelligence-panel.tsx")
               ? {
                   ...React,
                   useState(initial) {
@@ -129,7 +129,7 @@ test("all task detail tabs render their English fixed UI", async () => {
 });
 
 test("intelligence renders real preview responses, populated records and localized errors", async () => {
-  const file = base + "/src/components/intelligence-panel.tsx";
+  const file = path.resolve(base + "/src/components/intelligence-panel.tsx");
   const { IntelligencePanel } = load(file);
   const transport = load(base + "/src/lib/mock/handler.ts");
   const original = "原始情报内容";
