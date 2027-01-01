@@ -2,14 +2,12 @@
 
 # ARTEX-NEXT
 
-**AI-driven authorized security testing and internal network assessment platform**
+**AI-driven authorized security testing and intranet security assessment platform**
 
-Multi-provider · Multi-gateway · Multi-model · Cross-platform
-
-[简体中文](README.md) | **English**
+Multi-provider · Multi-gateway · Multi-model · Cross-platform (Windows / Linux / macOS / Docker / Termux)
 
 <p>
-  <img src="https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square" alt="Release" />
+  <img src="https://img.shields.io/badge/Release-v1.3.0-brightgreen?style=flat-square" alt="Release" />
   <img src="https://github.com/huocai250/ARTEX-NEXT/actions/workflows/ci.yml/badge.svg" alt="CI" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
@@ -18,7 +16,9 @@ Multi-provider · Multi-gateway · Multi-model · Cross-platform
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-Author: **火柴 (huocai250)** · Current release **v1.2.0** (2026-12-27)
+Author: **火柴 (huocai250)** · Current release **v1.3.0** (2027-01-01)
+
+[中文 README](README.md) · [Changelog](CHANGELOG.md) · [Deployment](deploy/DEPLOY.md)
 
 </div>
 
@@ -27,16 +27,15 @@ Author: **火柴 (huocai250)** · Current release **v1.2.0** (2026-12-27)
 ## Table of Contents
 
 - [What Is This](#what-is-this)
+- [Release Status](#release-status)
 - [Feature Overview](#feature-overview)
 - [Quick Start](#quick-start)
-  - [Windows One-Click Install](#windows-one-click-install)
-  - [Docker Deployment](#docker-deployment)
-  - [Linux / Kali Local Install](#linux--kali-local-install)
-  - [macOS Install](#macos-install)
-  - [Termux (Android)](#termux-android)
 - [First Use](#first-use)
 - [LLM Configuration and Two-Way Sync](#llm-configuration-and-two-way-sync)
-- [Creating Tasks and Automatic Dispatch to the Three AIs](#creating-tasks-and-automatic-dispatch-to-the-three-ais)
+- [Creating Tasks, the Three AIs, and the Automatic Main Chain](#creating-tasks-the-three-ais-and-the-automatic-main-chain)
+- [Execution Modes and Budgets](#execution-modes-and-budgets)
+- [FOFA Bulk Import and Knowledge/PoC Corpus](#fofa-bulk-import-and-knowledgepoc-corpus)
+- [Remote Workbench, MianSha, and Starlink](#remote-workbench-miansha-and-starlink)
 - [Execution Model (No Approval Gating)](#execution-model-no-approval-gating)
 - [Tool System and Tool Paths](#tool-system-and-tool-paths)
 - [Web Search Sources](#web-search-sources)
@@ -44,6 +43,7 @@ Author: **火柴 (huocai250)** · Current release **v1.2.0** (2026-12-27)
 - [Data and Database](#data-and-database)
 - [Configuration Reference (Common .env Settings)](#configuration-reference-common-env-settings)
 - [FAQ](#faq)
+- [Development and CI](#development-and-ci)
 - [Safety Boundaries](#safety-boundaries)
 - [Tech Stack and Architecture](#tech-stack-and-architecture)
 - [Reference Projects](#reference-projects)
@@ -53,35 +53,84 @@ Author: **火柴 (huocai250)** · Current release **v1.2.0** (2026-12-27)
 
 ## What Is This
 
-ARTEX-NEXT combines the strengths of four projects into one platform: it takes ARTEX as the baseline, absorbs the three-AI system from ARTEX-Pro, the internal-network assessment capabilities of the internal-network edition, and the proxy/interception features of wpsec, upgraded into a multi-model autonomous security assessment system with execution audit records.
+ARTEX-NEXT merges the strengths of four projects into one platform: ARTEX as the baseline, the three-AI system from ARTEX-Pro, intranet assessment from the intranet edition, and proxy/interception from wpsec — upgraded into a multi-model, fully auditable autonomous security assessment system. v1.3.0 adds the automatic main-chain loop, execution modes with three budget tiers, FOFA bulk import, a knowledge/PoC corpus, a remote workbench, the MianSha endpoint console, Starlink coordination, and a runtime environment settings center.
 
-In one sentence: **the AI thinks and acts, the system records, and the human sets the targets and the authorization.**
+In one line: **the AI thinks and acts, the system records, and the human sets targets and authorization.**
 
-You only need to create a task under "Tasks" and fill in the target. The system automatically dispatches the task to the three AIs (automatic attack surface → automatic advisor → automatic follow-up) and to internal-network topology analysis — there is nothing to fill in manually in the AI Control Center.
+Create a task under "Tasks", fill in the target, and the system automatically dispatches it to the three AIs (attack surface → advisor → follow-up) plus intranet topology analysis, while the automatic main chain advances it in the background over multiple rounds — nothing needs to be filled in manually in the AI Control Center. The backend is a single Go binary (the frontend is statically exported and embedded), data lives in PostgreSQL, and it runs on Windows / Linux / macOS / Docker / Termux. The UI supports Chinese/English switching (i18n).
 
-> **Prerequisite**: Only use this against targets you own or are explicitly authorized to test. The system has no approval or scope gating: tasks and tools execute directly. Scope is stored only as task-scope information for discovery and reporting to read; whether a target is within authorization is the operator's responsibility to confirm.
+> **Prerequisite**: use it only against targets you own or are explicitly authorized to test. Tasks and tools execute directly by design; confirming that a target is in scope is the operator's responsibility when creating the task. Scope is stored as task scope information for discovery, context, and reporting.
+
+## Release Status
+
+| Item | Status |
+|---|---|
+| Latest release | **v1.3.0** (2027-01-01, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)) |
+| v1.3.0 contents | Optimization list 1-24, automatic main-chain loop and task control plane, execution modes with three budget tiers, FOFA bulk import, knowledge/PoC corpus, remote workbench and MianSha endpoints, Starlink coordination, runtime environment settings center, i18n, stability/test hardening, Termux build fix |
+| main branch | In sync with v1.3.0. Clone main to build the latest code yourself |
+| Local build version | Showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number |
 
 ## Feature Overview
 
-| Module | Description |
-|---|---|
-| Tasks | Main entry point for creating tasks: just a title and a target; scope information (Scope) is derived automatically from the target |
-| AI Attack Surface | Full asset analysis, risk ranking, asset write-back; every conclusion must be anchored to evidence — unsupported claims are rejected |
-| AI Advisor | Task planning, risk judgment, tool and scheduling suggestions; it only suggests and does not execute directly — plans are executed by the pipeline |
-| AI Follow-Up | Generates follow-up verification tasks from findings; anchored to findings, with loop prevention and depth limits |
-| Internal Topology | Asset discovery and modeling, topology graph, domain identification, privilege risk, attack-path analysis, credential-exposure auditing |
-| AI Control Center | Automatic dispatch status, health and quota of the three AIs, subsystem switches |
-| LLM Management Center | Provider / Gateway / Model / Agent assignment, two-way synced with the system's "Model Access" |
-| Model Access | Where you enter API keys and select the active model (the single place keys are stored) |
-| Tool System | Health, risk level, and execution audit for the 10 built-in tools |
-| Task Details (NEXT Enhanced) | NEXT task details, migration status, automatic dispatch status |
-| Web Search | 12 search sources, both keyless and key-based |
-| Annual Summary | One click from the dashboard; the year is taken automatically from the current year, including dispatch statistics for the three AIs |
-| Findings / Assets / Reports | Vulnerability findings, asset nodes, report generation and export |
+The sidebar has three groups: "Features" (13 items), "ARTEX-NEXT" (15 pages), and "System" (15 items).
 
-The sidebar has two groups: the "ARTEX-NEXT" group holds the eight NEXT pages (AI Control Center, Attack Surface, Advisor, Follow-Up, Internal Topology, LLM Management Center, Tool System, and Task Details Enhanced); the system group holds the original features (Dashboard, Tasks, Findings, Assets, Model Access, Tool Configuration, System Configuration, etc.).
+### Features
+
+| Page | Description |
+|---|---|
+| Dashboard | Overview and annual summary entry |
+| Chat | Chat with agents |
+| Tasks | Main entry for creating tasks: title and target are enough; scope is derived from the target |
+| Task Board | Kanban view of task states |
+| Schedules | Scheduled/recurring tasks and template re-runs |
+| Findings | Findings list, retest loop, report export (md/html/pdf, streamed findings export) |
+| Traffic | Recorded request/response traffic |
+| Repeater | Edit and replay captured requests |
+| Tool Execution | Run tools manually and inspect receipts |
+| LLM Records | Recorded LLM calls |
+| Assets | Asset nodes and asset change monitoring |
+| Asset Sync | Asset synchronization |
+| Workspace | Task files and workspace management |
+
+### ARTEX-NEXT
+
+| Page | Description |
+|---|---|
+| AI Control Center | Dispatch status, three-AI health and quotas, subsystem switches, current model and task queue |
+| Attack Surface | Full-asset analysis, risk ranking, asset write-back; every conclusion must anchor to evidence |
+| Advisor | Planning, risk judgment, tool/scheduling advice; advice only, the pipeline executes |
+| Follow-up | Follow-up verification tasks generated from findings; anti-loop, depth-capped |
+| Starlink | Real Coordinator execution callbacks shown by round and causal edge |
+| Execution & Budget | Three budget tiers (Saver/Balanced/Max) with real reservation/settlement, usage and cost |
+| Automatic Main Chain | Closed-loop console: plan → run tools → feed back real receipts → re-plan, with pause/resume/emergency stop |
+| Knowledge & PoC Corpus | Corpus inventory (text only, PoCs are not executed); includes a public corpus pack |
+| FOFA Bulk Import | FOFA search, de-duplication, and bulk task creation with real backend results |
+| Remote Workbench | Remote session management (authorized hosts only) |
+| MianSha Console | Managed endpoint agents (`cmd/miansha`) registration and console |
+| Intranet Topology | Asset modeling, topology graph, domain detection, privilege risk, attack paths, credential exposure audit |
+| LLM Management Center | Provider / Gateway / Model / Agent assignment, two-way synced with Model Access |
+| Tool System | Health, risk levels, and execution audit for the 10 built-in tools |
+| Task Detail (NEXT) | Real NEXT task state, background loop rounds, tool audit; resume after pause |
+
+### System
+
+| Page | Description |
+|---|---|
+| Model Access | Where API keys are entered and the active model is chosen (the only place keys are stored) |
+| Agent | Agent configuration |
+| MCP | MCP services (including browser; see the Termux limitation below) |
+| Skill / Skill Market | Skill management, market catalog, one-click install |
+| Tool Configuration | Tool paths and related settings |
+| Notifications | WeCom/DingTalk/Telegram broadcast |
+| Intercept Rules / Asset Intercept / Approvals | Interception and approval records |
+| Sandbox | Sandbox containers |
+| Proxy & Egress | Proxy and egress configuration |
+| Logs | System logs (structured slog, redacted) |
+| System Settings | System-level configuration |
+| Runtime Environment | View/override/reset every registered environment variable; hot vs restart-required clearly marked |
 
 ## Quick Start
+
 
 Common prerequisite: a PostgreSQL database (Docker deployment brings one automatically; local deployment needs your own, or start one with Docker). Default access address: `http://127.0.0.1:8787` (change the port with `ARTEX_PORT`).
 
@@ -257,12 +306,14 @@ Notes:
 
 ## First Use
 
-1. Open `http://127.0.0.1:8787`, create the administrator account as prompted, and log in.
-2. Go to "Model Access" in the system group, add your LLM configuration (Base URL, API key, model name), and click "Activate".
-3. Go to "Tasks", create a new task, fill in the title and target (URL / IP / CIDR / domain), and start it.
-4. Go to the "AI Control Center" to watch the automatic dispatch status; see each AI's results on the Attack Surface, Advisor, Follow-Up, and Internal Topology pages.
+1. Open `http://127.0.0.1:8787`, create the admin account, and log in.
+2. Go to System → "Model Access", add your LLM configuration (Base URL, API Key, model name), and activate it.
+3. (Optional) Pick a budget tier under "Execution & Budget" — "Balanced" by default; choose "Saver" if you want to watch spend.
+4. Go to "Tasks", create a task with a title and target (URL / IP / CIDR / domain), and start. Or use "FOFA Bulk Import" to search and create tasks in bulk.
+5. Watch dispatch status in the "AI Control Center", loop rounds in "Automatic Main Chain", and per-AI results on the attack surface / advisor / follow-up / intranet pages.
 
 ## LLM Configuration and Two-Way Sync
+
 
 There are two LLM-related pages in the system, and **they share the same data with two-way sync** — you don't need to fill in both:
 
@@ -281,7 +332,8 @@ Sync rules:
 
 Recommended approach: only enter the key and activate it in "Model Access", and leave the rest alone.
 
-## Creating Tasks and Automatic Dispatch to the Three AIs
+## Creating Tasks, the Three AIs, and the Automatic Main Chain
+
 
 **You don't need to fill in anything in the AI Control Center.** The flow is fully automatic:
 
@@ -299,7 +351,36 @@ Constraints for each of the three AIs:
 
 The difference between "Tasks" and "Task Details (NEXT Enhanced)": the former is the main entry point for creating tasks and running assessments; the latter is the details/migration/dispatch-status page for NEXT tasks — view status there, don't create tasks there.
 
+## Execution Modes and Budgets
+
+The "Execution & Budget" page manages real budgets: numbers come from backend reservation/settlement, not demo data. Both execution modes run enabled tools automatically; the difference is the budget tier:
+
+| Tier | Max tokens / task | Max output / call | Max cost / task | Fit |
+|---|---|---|---|---|
+| Saver (`saver`) | 120,000 | 2,048 | 0.20 | Recon first, save tokens; new model calls stop at the cap |
+| Balanced (`balanced`, default) | 800,000 | 8,192 | 2.00 | Everyday balance of quality and cost |
+| Max (`max`) | Unlimited | Unlimited (model's own cap still applies) | Unlimited | Full send; cost is on you |
+
+- Limits are tunable via `ARTEX_NEXT_BUDGET_{SAVER,BALANCED}_{TOKENS,OUTPUT,COST}` and are hot-reloadable in Runtime Environment settings; changes affect the next budget check of running tasks but never refund settled usage.
+- `ARTEX_NEXT_BUDGET_MODE` sets the startup default tier (`saver`/`balanced`/`max`); a tier saved in the UI wins.
+- When the budget is exhausted the task stays `paused` with its checkpoint intact; switch tier or raise the cap and click resume to continue without recreating the task.
+- The currency label only changes display, never converts historical cost. Illegal model prices (e.g. negative) are rejected and fall back to unpriced so budgets are not polluted.
+
+## FOFA Bulk Import and Knowledge/PoC Corpus
+
+**FOFA Bulk Import**: the page searches FOFA with your configured credentials, de-duplicates results, and creates tasks in bulk; search/de-dup/creation results are echoed from the backend — no preset targets, no fabricated success. FOFA endpoint and key are configured under System → Runtime Environment → FOFA group (the key only shows configured/not-configured; restart required). Imported targets must still be within your authorized scope; verify before creating tasks.
+
+**Knowledge & PoC Corpus**: manages the backend-persisted corpus inventory, including the bundled public corpus. Scope note: this page only reads/writes material text — it **does not execute PoCs, read local files, or contact targets**; count targets reflect inventory size only and do not imply the content is reviewed, reliable, or verified. The corpus feeds AI context and manual reference; conclusions citing it still require evidence anchoring.
+
+## Remote Workbench, MianSha, and Starlink
+
+- **Remote Workbench**: manages remote sessions (connections, session state, operation records) for hosts you own or are explicitly authorized to administer; session events are audit-logged.
+- **MianSha Console**: the managed endpoint agent lives in `cmd/miansha`; run it on an authorized host, it registers with the control plane, and the console shows endpoint state and issues management operations. Registration secrets are configured in the MianSha group of Runtime Environment settings (restart required); `ARTEX_MIANSHA_STATE` / `ARTEX_MIANSHA_SERVICE_STATE` are read only by the agent on its own host and are read-only in the control plane.
+- **Starlink**: renders real Coordinator execution callbacks by round and causal edge, so you can see which stage triggered which and how results fed back — no demo graphs or model self-reports.
+- **Repeater** (Features group): edit and replay recorded requests alongside the Traffic page for manual verification; replaying to local targets is governed by `ARTEX_REPEATER_ALLOW_LOCAL` (hot-reloadable).
+
 ## Execution Model (No Approval Gating)
+
 
 The current design has no approval, risk-level, or Scope gating: submissions from the three AIs, internal-network features, the tool executor, and legacy paths (Bash / custom tools / MCP) execute directly, without waiting for item-by-item human confirmation, and are not rejected merely because of a high risk level or because the target falls outside Scope. That does not mean nothing is ever rejected: parameter-validation failures, disabled subsystems (probing/discovery/egress off), egress restrictions, the catastrophic-command floor, and the legacy-path emergency-stop variable `ARTEX_EMERGENCY_STOP=on` (see `.env.example`) still reject execution.
 
@@ -310,6 +391,7 @@ The current design has no approval, risk-level, or Scope gating: submissions fro
 - Audit records: NEXT tool executions (including rejections) are logged and stored in `next_tool_executions`, session/tunnel events go to the audit log, and scheduling/switch toggles are logged. This is not "everything is fully audited": legacy Bash/MCP execution does not go through the NEXT tool-audit store.
 
 ## Tool System and Tool Paths
+
 
 The "Tool System" page lists the health status, risk level, and execution audit of the 10 built-in tools. Tools shown as "built-in adapter · healthy" work out of the box with nothing to install (dns_lookup, http_probe, tls_check, etc.).
 
@@ -331,6 +413,7 @@ All 10 variables are listed in `.env.example`. The external-binary executor swit
 
 ## Web Search Sources
 
+
 Choose a source under System Settings → "Search & Interaction". There are 12 sources, all dispatched to agents uniformly as the `web_search` tool:
 
 | Type | Sources |
@@ -345,12 +428,14 @@ Choose a source under System Settings → "Search & Interaction". There are 12 s
 
 ## Annual Summary
 
+
 Open it with the "Annual Summary" button at the top-right of the dashboard. The year is taken automatically from the current year (in 2027 it becomes the 2027 annual summary automatically), and the data is computed in real time: tasks, findings, assets, token usage, plus a dedicated "Three-AI Dispatch" screen (NEXT tasks, attack-surface entries and high-risk items, advisor suggestions, follow-up chains and depth, internal-network nodes and paths, tool executions, usage cost, agent distribution). If a table doesn't exist, it degrades gracefully instead of erroring.
 
 ## Data and Database
 
+
 - All data (tasks, findings, LLM configurations, accounts) lives in PostgreSQL. **Deleting the code and re-cloning does not clear data** — your LLM configuration still being there is normal.
-- The current official release is **v1.2.0** (2026-12-27, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)); `main` continues on top of it. A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number.
+- The current official release is **v1.3.0** (2027-01-01, see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) and [CHANGELOG](CHANGELOG.md)); `main` continues on top of it. A locally built version showing `next-local` is normal: official version numbers are only produced when a `v*` tag is pushed to publish a Release; pushing code does not change the version number.
 - The attribution line is at the bottom of the "System Configuration" page.
 
 ### Clearing the Database (Reset All Data)
@@ -369,6 +454,7 @@ CREATE DATABASE artex OWNER artex;
 Restarting the program recreates the tables automatically, back to a fresh state. Connecting as the `artex` user will report insufficient privileges (it cannot create databases) — you must use the `postgres` superuser; on Termux the superuser is `$(whoami)`.
 
 ## Configuration Reference (Common .env Settings)
+
 
 See `.env.example` for the full template. Common settings:
 
@@ -389,6 +475,7 @@ Under Docker, Compose passes all variables from `.env` through to the main servi
 > `.env` contains real passwords and keys — **do not commit it to the repository and do not share screenshots of it**. If a database password has appeared in a screenshot, change it after installation. A malformed `config.json` (bad JSON syntax, a non-object top level/`database`, wrong types for known fields, or an unreadable file) fails startup when it actually needs to be read. Only when both `ARTEX_PG_DSN` and `ARTEX_SKILL_DIR` override it does the file have no effect, and startup still logs a prominent warning. Unknown/misspelled fields are ignored with a startup warning. An invalid `ARTEX_PORT` (not 1-65535) warns and falls back to 8787.
 
 ## FAQ
+
 
 **Double-clicking the exe flashes and closes / won't open?**
 Newer versions don't flash-close: if the database is misconfigured or the port is taken, the window stays open and prints the reason. First confirm PostgreSQL is running, the passwords in `config.json` / `.env` match, and 8787 is not occupied.
@@ -418,12 +505,21 @@ The scripts already ship with a UTF-8 BOM fix; pull the latest code. If you edit
 The scripts auto-detect and switch mirrors; if it still fails, set `go env -w GOPROXY=https://goproxy.cn,direct` manually and retry.
 
 **Version shows `next-local`?**
-That's the normal state of a local build. The current official release is v1.2.0 — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
+That's the normal state of a local build. The current official release is v1.3.0 — see [Releases](https://github.com/huocai250/ARTEX-NEXT/releases).
 
 **Data deleted but code remains / code deleted but data remains?**
 The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-the-database-reset-all-data).
 
+## Development and CI
+
+- Backend: `go vet ./...`, `go test ./...` (includes real-PostgreSQL tests; CI provides a postgres:16 service).
+- Frontend: `cd web && npm ci && npx tsc --noEmit && npm test`.
+- CI: `.github/workflows/ci.yml` runs backend (go vet + go test with real PG) and frontend (tsc + full test suite) jobs on push/PR; see the Actions tab (the badge points at this workflow).
+- Releases: push a `v*` tag; the release workflow extracts the matching CHANGELOG section as Release Notes and publishes five platform zips + SHA256SUMS as Latest.
+- Self-check scripts: `deploy/selfcheck.sh` / `deploy/selfcheck.ps1`.
+
 ## Safety Boundaries
+
 
 - Only test targets you own or are explicitly authorized to test; the system has no approval/scope gating, so the operator confirms target authorization before execution
 - Risk levels are annotations only and do not block execution; Scope is task-scope information only and is not used for execution validation
@@ -433,6 +529,7 @@ The data is in PostgreSQL. To clear data, see [Clearing the Database](#clearing-
 - Audit records: NEXT tool executions are stored, session events and switch toggles go to the audit log (legacy paths do not go through NEXT tool auditing)
 
 ## Tech Stack and Architecture
+
 
 - **Backend**: Go 1.26 standard library, no framework, single binary (frontend static export embedded)
 - **Frontend**: Next.js 16 / React 19 / TypeScript
@@ -459,6 +556,7 @@ Development and acceptance documents are in [`docs/upgrade/`](docs/upgrade/): fi
 
 ## Reference Projects
 
+
 This project references and combines the following projects, with attribution retained:
 
 - RuoJi6/ARTEX — main baseline
@@ -467,6 +565,7 @@ This project references and combines the following projects, with attribution re
 - [wpsec/ARTEX-Pro](https://github.com/wpsec/ARTEX-Pro) — proxy and interception
 
 ## License
+
 
 [AGPL-3.0](LICENSE), consistent with the reference projects. If you distribute a modified version or offer it as a network service, you must publish the complete source code.
 

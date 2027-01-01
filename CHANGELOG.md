@@ -2,16 +2,68 @@
 
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [1.3.0] - 2027-01-01
 
-### 优化清单 1-24（2026-12-30）
+ARTEX-NEXT v1.3.0：从「三大 AI 下发」升级到「自动主链路闭环」——任务建好后后台多轮自动推进，预算三档可控，FOFA 批量建任务、知识/PoC 语料、远控与 MianSha 端点、星链协同、运行环境设置中心一并落地；优化清单 1-24 与稳定性加固同步收官。
+
+### 🚀 自动主链路与任务控制面
+- 自动闭环：NEXT 任务创建后后端在服务进程内多轮「规划 → 执行工具 → 真实回执回灌 → 再规划」，直到目标有证据确认、预算用尽、无新的可执行计划或任务被取消；页面 3 秒刷新真实状态与轮次
+- 检查点落 PostgreSQL（目标、步骤指纹、轮次、恢复次数、自动化状态）：服务重启只恢复此前 running/排队任务，不复活人工暂停、取消、失败或已完成任务
+- 并发控制：默认最多同时 2 个自动任务、4 个工具调用，工具启动至少间隔 100ms，等待槽位不占工具配额；`ARTEX_NEXT_AUTOMATION_MAX_TASKS/MAX_TOOLS/MIN_TOOL_INTERVAL_MS` 可调（显式 0 表示该维度不限）
+- 暂停保留检查点可续跑；全局急停取消当前自动任务与旧流水线并阻止新自动执行，恢复闸门不自动重放已取消任务，须操作者显式继续
+- `ARTEX_NEXT_AUTO_PIPELINE=off` 只关自动启动，不影响手动入口；旧任务与 NEXT 任务双入口都会自动启动
+
+### 💰 执行模式与三档预算
+- 三档预算：省着跑（单任务 12 万 Token / 单次输出 2048 / 费用 0.20）、正常跑（80 万 / 8192 / 2.00，默认）、往死里跑（不限，模型自身上限仍生效）；预算数字来自后端真实预留/结算
+- 预算耗尽任务保留 `paused` 与检查点，换档或调高上限后「继续自动推进」接着跑；上限环境变量热生效，改动影响运行中任务的下一次预算检查、不退还已记账用量
+- 预算记账加固：预留/结算口径统一，非法模型价格（负价、空模型名、未知字段）拒绝并回退未定价，货币标签只改展示不换算历史费用
+
+### 🔎 FOFA 批量导入与知识/PoC 语料
+- FOFA 批量导入页：真实检索、去重、批量建任务，结果全部回显后端返回值，不预置目标、不伪造成功；FOFA 地址/密钥在运行环境设置分组配置
+- 知识与 PoC 语料页：后端持久化语料库存 + 公开语料包（构建工具 `scripts/build_public_corpus.py`）；本页只读写资料文本，不执行 PoC、不读本地文件、不访问目标，库存条数不代表内容经审核或实测有效
+- 技能目录扩充：技能市场后端目录与一键安装，技能页与市场页联动
+
+### 🛰️ 远控、MianSha 与星链协同
+- 远控工作台：远控会话管理，会话事件写审计日志（仅限授权主机）
+- MianSha 端点控制台：受管端点 Agent（`cmd/miansha`，含 Windows 服务形态）注册、状态与管理操作统一控制台；注册口令等在运行环境设置分组配置，Agent 本地状态变量只读登记
+- 星链协同：Coordinator 真实执行回调按轮次与因果边展示，不用演示图或模型自述补齐结果
+- 请求重发（Repeater）：记录请求改包重放，本地目标受 `ARTEX_REPEATER_ALLOW_LOCAL` 热开关控制；流量页配合手工验证
+- 内网拓扑、自动攻击面/参谋/续跳页面与 i18n 中英文文案补齐，NEXT 导航与 MianSha 控件本地化
+
+### ⚙️ 运行环境设置中心
+- 「系统 → 运行环境设置」覆盖全部已登记字面量环境变量：按名称/分类/说明搜索，查看当前值、生效来源与分类，修改覆盖值或恢复为 `.env`/进程默认值
+- 分组新增日志/费用与观测、预算与限额、FOFA 资产搜索、Miansha 受管节点，及 Next 出口/模型/范围/工具/数据路径
+- 11 项热生效（UA、Repeater 本地开关、HTTP 日志、技能市场目录、Worker 僵死阈值、六个预算上限）保存即写入当前进程；其余可写项重启生效，保存后提示待重启并可点“重启服务”应用
+- 只读项区分外部部署配置与站内专用设置并说明原因；敏感变量不回显原值，只显示已配置/未配置，留空保持原密钥
+- 接口 `GET/PUT /api/settings/environment`（带 `expected_revision` 原子批量更新、整批校验、失败回滚热修改）与 `POST /api/settings/environment/restart`；覆盖值存数据目录 `runtime-env.json`（原子写入、0600），不回写整个进程环境或 `.env`
+- 覆盖完整性测试守卫：静态扫描生产 Go 代码的环境读取，新增未登记变量使 `go test ./config` 失败
+
+### 🛠️ 优化清单 1-24（2026-12-30）
 - 稳定性：ci.yml 纳入跟踪；忽略错误分级日志（internal/obs）；context 传播与 WithoutCancel 清理；HTTP 超时补齐；长驻 goroutine recover；环境变量启动校验；CI 加 lint/race/覆盖率/缓存
 - 可观测：slog 结构化日志（脱敏、request/task id）；pprof、慢请求统计、token 成本汇总 API
-- 数据库：11 个新索引；6 处 N+1 批量化；资产计数 GROUP BY
-- 报告：HTML 模板 + 零依赖 PDF 导出（?format=md|html|pdf）
+- 数据库：11 个新索引；6 处 N+1 批量化；资产计数 GROUP BY；迁移版本化与校验和
+- 报告：HTML 模板 + 零依赖 PDF 导出（`?format=md|html|pdf`），findings 流式导出
 - 前端：轮询统一调度（隐藏暂停）；mock 剔出生产包；任务看板；备份恢复增强；技能市场页；PWA
-- 新功能：任务模板一键复跑；发现复测闭环；企微/钉钉/Telegram 通用广播；资产变更监控；技能市场后端目录/一键安装
+- 新功能：任务模板一键复跑；发现复测闭环；企微/钉钉/Telegram 通用广播；资产变更监控
 - 工程：manager/traffic 大文件拆分；Termux 预构建与启动自检脚本；docs 拆部署/配置/故障排查/开发四册
+
+### 🐛 稳定性与测试加固
+- pipeline/archive context 修复：归档任务不再复用已取消的服务 context，`runOneTaskArchiveJobWithContext` 可由测试/运维以独立 context 驱动，证据快照与恢复路径 context 贯通
+- handler 接线串行化、关机时排空流水线，避免停机竞态与半截状态
+- 测试稳定化：remarks 检查防调度器归一化竞态（种子状态改 paused）、server 测试间停后台服务、共享测试库残留清理、MCP 工具 allowlist 计数对齐新增工具
+- CI lint 存量问题清零，Lint/Backend/Race/Frontend 四 job 全绿，Go 覆盖率 58.0%
+- Termux 前端构建修复：webpack fallback 下 `mockWebpackAliases` 未定义（mock 剔生产包改名遗漏），Turbopack 路径不受影响
+
+### 📚 文档
+- README 中英双语重写：功能总览按侧栏三组列全（功能 13 项 / ARTEX-NEXT 15 页 / 系统 15 项），新增执行模式与预算、FOFA 与语料、远控/MianSha/星链、运行环境设置中心章节，安装与运营细节（Docker/Windows/Linux/macOS/Termux、browser MCP 为 0 说明、清库、Gatekeeper、launchd 等）保留校准
+- 版本号、徽章、版本状态表与页脚同步 v1.3.0
+
+### ✅ 质量与 CI
+- go vet / go test 全包验证（PG 真库测试在 CI 以 PostgreSQL 16 service 运行），前端 tsc 与 npm test 全量
+- 发布工作流：推 `v*` 标签自动构建五平台 zip（Linux/macOS amd64+arm64、Windows amd64，前端内嵌）+ SHA256SUMS，Release Notes 抽取本段并标记 Latest
+
+### 📦 安装
+下载附件五平台 zip 之一解压运行，或按 README 快速开始 Docker 部署。需要 PostgreSQL，首次启动在页面创建管理员，模型在「模型接入」里配置。仅供授权安全测试使用。
 
 ## [1.2.0] - 2026-12-27
 

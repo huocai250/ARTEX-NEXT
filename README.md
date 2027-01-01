@@ -7,7 +7,7 @@
 多供应商 · 多网关 · 多模型 · 跨平台（Windows / Linux / macOS / Docker / Termux）
 
 <p>
-  <img src="https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square" alt="Release" />
+  <img src="https://img.shields.io/badge/Release-v1.3.0-brightgreen?style=flat-square" alt="Release" />
   <img src="https://github.com/huocai250/ARTEX-NEXT/actions/workflows/ci.yml/badge.svg" alt="CI" />
   <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white" alt="Next.js" />
@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
-作者：**火柴 (huocai250)** · 当前正式版 **v1.2.0**（2026-12-27）
+作者：**火柴 (huocai250)** · 当前正式版 **v1.3.0**（2027-01-01）
 
 [English README](README_EN.md) · [更新日志](CHANGELOG.md) · [部署文档](deploy/DEPLOY.md)
 
@@ -37,7 +37,10 @@
   - [Termux（Android 手机）](#termuxandroid-手机)
 - [第一次使用](#第一次使用)
 - [LLM 配置与双向同步](#llm-配置与双向同步)
-- [创建任务与三大 AI 自动下发](#创建任务与三大-ai-自动下发)
+- [创建任务、三大 AI 与自动主链路](#创建任务三大-ai-与自动主链路)
+- [执行模式与预算](#执行模式与预算)
+- [FOFA 批量导入与知识/PoC 语料](#fofa-批量导入与知识poc-语料)
+- [远控工作台、MianSha 与星链协同](#远控工作台miansha-与星链协同)
 - [执行方式](#执行方式)
 - [工具系统与工具路径](#工具系统与工具路径)
 - [网络搜索来源](#网络搜索来源)
@@ -55,11 +58,11 @@
 
 ## 这是什么
 
-ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，吸收 ARTEX-Pro 的三大 AI 系统、内网扩展版的内网评估能力、wpsec 的代理与拦截，升级为多模型、全程可审计的自主安全评估系统。
+ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，吸收 ARTEX-Pro 的三大 AI 系统、内网扩展版的内网评估能力、wpsec 的代理与拦截，升级为多模型、全程可审计的自主安全评估系统。v1.3.0 在此之上补齐了自动主链路闭环、执行模式与三档预算、FOFA 批量导入、知识与 PoC 语料、远控工作台、MianSha 端点控制台、星链协同和运行环境设置中心。
 
 一句话：**AI 负责想和做，系统负责记，人负责定目标与授权。**
 
-你只需要在「任务」里建一个任务、填好目标，系统会自动把任务下发给三大 AI（自动攻击面 → 自动参谋 → 自动续跳）和内网拓扑分析，不需要再去 AI 控制中心手动填写任何东西。后端是 Go 单二进制（前端静态导出后嵌入），数据存 PostgreSQL，Windows / Linux / macOS / Docker / Termux 都能跑。
+你只需要在「任务」里建一个任务、填好目标，系统会自动把任务下发给三大 AI（自动攻击面 → 自动参谋 → 自动续跳）和内网拓扑分析，并由自动主链路在后台多轮推进，不需要再去 AI 控制中心手动填写任何东西。后端是 Go 单二进制（前端静态导出后嵌入），数据存 PostgreSQL，Windows / Linux / macOS / Docker / Termux 都能跑。界面支持中英文切换（i18n）。
 
 > **使用前提**：只对你拥有或已获得明确授权的目标使用。任务与工具按设计直接执行，目标是否在授权范围内由操作者在建任务时负责确认；Scope 仅作为任务范围信息保存，供发现、上下文与报表读取。
 
@@ -67,32 +70,72 @@ ARTEX-NEXT 把四个项目的长处融成一个平台：以 ARTEX 为基线，�
 
 | 项 | 状态 |
 |---|---|
-| 最新正式版 | **v1.2.0**（2026-12-27 发布，见 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) 与 [CHANGELOG](CHANGELOG.md)） |
-| v1.2.0 内容 | 运行时稳定性（panic 恢复、停机竞态、僵死回收、webfetch 不静默失败）、三大 AI 下发与 LLM 分析修复、提示词明确判定版、文档一致性 42 条、前端拆分与 usePolling、镜像钉版 |
-| main 分支 | 与 v1.2.0 同步。想用最新代码就 clone main 自行构建 |
+| 最新正式版 | **v1.3.0**（2027-01-01 发布，见 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases) 与 [CHANGELOG](CHANGELOG.md)） |
+| v1.3.0 内容 | 优化清单 1-24 落地、自动主链路闭环与任务控制面、执行模式与三档预算、FOFA 批量导入、知识/PoC 语料、远控工作台与 MianSha 端点、星链协同、运行环境设置中心、i18n、稳定性与测试加固、Termux 构建修复 |
+| main 分支 | 与 v1.3.0 同步。想用最新代码就 clone main 自行构建 |
 | 本地构建版本号 | 显示 `next-local` 是正常的：正式版本号只在打 `v*` 标签发布 Release 时产生，推送代码不会变版本号 |
 
 ## 功能总览
 
-| 模块 | 说明 |
-|---|---|
-| 任务 | 建任务的主入口：填标题、目标即可，范围信息（Scope）自动从目标推导 |
-| AI 自动攻击面 | 全资产分析、风险排序、资产回写；每条结论强制证据锚定，无据拒绝 |
-| AI 自动参谋 | 任务规划、风险判断、工具与调度建议；只建议不直接执行，计划由流水线执行 |
-| AI 自动续跳 | 基于发现生成后续验证任务；锚定 finding，防循环、限深度 |
-| 内网拓扑 | 资产发现建模、拓扑图、域识别、权限风险、攻击路径分析、凭据暴露审计 |
-| AI 控制中心 | 自动下发状态、三大 AI 健康与配额、子系统开关 |
-| LLM 管理中心 | Provider / Gateway / Model / Agent 分配，与系统「模型接入」双向同步 |
-| 模型接入 | 填 API Key、选激活模型的地方（Key 的唯一存放处） |
-| 工具系统 | 10 个内置工具的健康、风险等级、执行审计 |
-| 任务详情（NEXT 增强） | 创建并自动启动 NEXT 任务，查看真实状态、后台闭环结果、工具审计；暂停后可继续自动推进 |
-| 网络搜索 | 12 个搜索来源，免 Key 与需 Key 都有 |
-| 年度总结 | 仪表盘一键打开，年份自动取当前年，含三大 AI 下发统计 |
-| 发现 / 资产 / 报告 | 漏洞发现、资产节点、报告生成与导出（findings 支持流式导出，大数据量不吃内存） |
+侧栏分三组：「功能」13 项、「ARTEX-NEXT」15 页、「系统」15 项。
 
-侧栏分两组：「ARTEX-NEXT」组是 NEXT 八页（AI 控制中心、攻击面、参谋、续跳、内网拓扑、LLM 管理中心、工具系统、任务详情增强），系统组是原有功能（仪表盘、任务、发现、资产、模型接入、工具配置、系统配置等）。
+### 功能组
+
+| 页面 | 说明 |
+|---|---|
+| 仪表盘 | 总览与年度总结入口 |
+| 对话 | 与 Agent 对话 |
+| 任务 | 建任务的主入口：填标题、目标即可，范围信息（Scope）自动从目标推导 |
+| 任务看板 | 任务状态看板视图 |
+| 计划任务 | 定时/周期任务与任务模板复跑 |
+| 发现 | 漏洞发现列表、复测闭环、报告导出（md/html/pdf，findings 流式导出） |
+| 流量 | 记录的请求/响应流量查看 |
+| 请求重发 | 数据包编辑与重放（Repeater） |
+| 工具执行 | 手动执行工具并看回执 |
+| LLM 录制 | LLM 调用录制回看 |
+| 资产 | 资产节点与资产变更监控 |
+| 资产同步 | 资产同步 |
+| 工作空间 | 任务文件与工作空间管理 |
+
+### ARTEX-NEXT 组
+
+| 页面 | 说明 |
+|---|---|
+| AI 控制中心 | 自动下发状态、三大 AI 健康与配额、子系统开关、当前模型与任务队列 |
+| 自动攻击面 | 全资产分析、风险排序、资产回写；每条结论强制证据锚定，无据拒绝 |
+| 自动参谋 | 任务规划、风险判断、工具与调度建议；只建议不直接执行，计划由流水线执行 |
+| 自动续跳 | 基于发现生成后续验证任务；锚定 finding，防循环、限深度 |
+| 星链协同 | 节点来自 Coordinator 的真实执行回调，按轮次和因果边展示协同过程 |
+| 执行模式与预算 | 三档预算（省着跑/正常跑/往死里跑）的真实预留与结算、用量与费用 |
+| 自动主链路 | 自动闭环控制台：规划 → 执行工具 → 真实回执回灌 → 再规划，含暂停/继续/急停 |
+| 知识与 PoC 语料 | 语料库存管理（只存资料文本，不执行 PoC）；含公开语料包 |
+| FOFA 批量导入 | FOFA 检索、去重、批量建任务，结果全部回显后端返回值 |
+| 远控工作台 | 远控会话管理（仅限授权目标） |
+| MianSha 端点控制台 | 受管端点（`cmd/miansha` Agent）的注册与控制台 |
+| 内网拓扑 | 资产发现建模、拓扑图、域识别、权限风险、攻击路径分析、凭据暴露审计 |
+| LLM 管理中心 | Provider / Gateway / Model / Agent 分配，与系统「模型接入」双向同步 |
+| 工具系统 | 10 个内置工具的健康、风险等级、执行审计 |
+| 任务详情增强 | NEXT 任务真实状态、后台闭环轮次、工具审计；暂停后可继续自动推进 |
+
+### 系统组
+
+| 页面 | 说明 |
+|---|---|
+| 模型接入 | 填 API Key、选激活模型的地方（Key 的唯一存放处） |
+| Agent | Agent 配置 |
+| MCP | MCP 服务配置（含 browser，Termux 限制见下文） |
+| Skill / 技能市场 | 技能管理与市场目录、一键安装 |
+| 工具配置 | 工具路径等配置 |
+| 通知推送 | 企微/钉钉/Telegram 等通用广播 |
+| 拦截规则 / 资产拦截 / 审批记录 | 拦截与审批相关记录页 |
+| 沙箱容器 | 沙箱容器管理 |
+| 代理与出口 | 代理与 egress 出口配置 |
+| 日志 | 系统日志（slog 结构化、脱敏） |
+| 系统配置 | 系统级配置 |
+| 运行环境设置 | 全部已登记环境变量的查看/覆盖/恢复，热生效与重启生效分开标注 |
 
 ## 快速开始
+
 
 共同前提：需要一个 PostgreSQL 数据库（Docker 部署会自动带；本地部署需自备或用 Docker 起一个 PG）。默认访问地址 `http://127.0.0.1:8787`（端口可用 `ARTEX_PORT` 改）。
 
@@ -298,10 +341,12 @@ Error: Unsupported platform: android
 
 1. 打开 `http://127.0.0.1:8787`，按页面提示创建管理员账号并登录。
 2. 进系统组「模型接入」，添加你的 LLM 配置（Base URL、API Key、模型名），点「激活」。
-3. 进「任务」，新建任务，填标题和目标（URL / IP / CIDR / 域名），开始。
-4. 去「AI 控制中心」看自动下发状态；攻击面、参谋、续跳、内网拓扑页看各 AI 的结果。
+3. （可选）进「执行模式与预算」选预算档位，默认「正常跑」；怕烧钱先选「省着跑」。
+4. 进「任务」，新建任务，填标题和目标（URL / IP / CIDR / 域名），开始。也可以用「FOFA 批量导入」检索后批量建任务。
+5. 去「AI 控制中心」看自动下发状态；「自动主链路」看后台闭环轮次；攻击面、参谋、续跳、内网拓扑页看各 AI 的结果。
 
 ## LLM 配置与双向同步
+
 
 系统里有两个 LLM 相关页面，**数据是同一份、双向同步**，不用两边都填：
 
@@ -321,7 +366,8 @@ Error: Unsupported platform: android
 
 推荐做法：只在「模型接入」填 Key 并激活，其余不用管。
 
-## 创建任务与三大 AI 自动下发
+## 创建任务、三大 AI 与自动主链路
+
 
 **不用在 AI 控制中心填任何东西。** 流程是全自动的：
 
@@ -353,7 +399,36 @@ Error: Unsupported platform: android
 - **热生效与重启边界**：当前 11 项热生效——`ARTEX_HTTP_USER_AGENT`、`ARTEX_REPEATER_ALLOW_LOCAL`、`ARTEX_LOG_HTTP`、`ARTEX_SKILL_MARKET_DIR`、`ARTEX_WORKER_STALE_SECONDS`，以及 `ARTEX_NEXT_BUDGET_{SAVER,BALANCED}_{TOKENS,OUTPUT,COST}` 六个数值上限。它们由实际读取方在每次请求、领任务或预算检查时重新读取；预算上限修改会影响正在运行任务的下一次预算检查，但不退还已记账用量。其余可写项为重启类：日志级别/格式/输出、慢请求阈值、模型价格表、货币标签、默认预算档位、FOFA 地址/密钥、Miansha 注册口令和各类持久化路径/Secret 在下次启动加载。`ARTEX_NEXT_BUDGET_MODE` 只决定启动默认值，已在站内保存的执行档位优先。
 - **校验与回退**：布尔、端口、整数、非负整数/费用、URL、枚举、慢请求阈值、日志级别、预算上限和模型价格 JSON 均在整批保存前校验；模型价格拒绝负数、空模型名、未知字段和尾部垃圾，运行时的价格解析也会拒绝负价并回退为未定价，避免污染预算。货币标签只改变展示，不换算历史费用或汇率。保存失败会回滚同一批次的热环境修改。HTTP 请求记录器改为首次使用时读取 `ARTEX_SLOW_REQUEST_MS`，这样启动时应用的运行覆盖不会被包初始化提前固化。
 
+## 执行模式与预算
+
+「执行模式与预算」页管理真实预算：数字来自后端预留/结算，不是演示数据。两种执行模式都自动运行已启用工具，区别在预算档位：
+
+| 档位 | 单任务 Token 上限 | 单次输出上限 | 单任务费用上限 | 适合 |
+|---|---|---|---|---|
+| 省着跑（`saver`） | 120,000 | 2,048 | 0.20 | 先探路、省 Token；到上限停止新的模型调用 |
+| 正常跑（`balanced`，默认） | 800,000 | 8,192 | 2.00 | 日常均衡，兼顾质量与成本 |
+| 往死里跑（`max`） | 不限 | 不限（模型自身上限仍生效） | 不限 | 拉满跑，费用自担 |
+
+- 上限可用环境变量改：`ARTEX_NEXT_BUDGET_{SAVER,BALANCED}_{TOKENS,OUTPUT,COST}`，在「运行环境设置」里是热生效项，修改影响正在运行任务的下一次预算检查，但不退还已记账用量。
+- 启动默认档位由 `ARTEX_NEXT_BUDGET_MODE` 决定（`saver`/`balanced`/`max`），站内已保存的档位优先。
+- 预算耗尽时任务保留为 `paused` 并保留检查点；换档或调高上限后点「继续自动推进」接着跑，不用重建任务。
+- 货币标签只改展示，不换算历史费用；模型价格表在运行环境设置里维护，负价等非法价格会被拒绝并回退为未定价，避免污染预算。
+
+## FOFA 批量导入与知识/PoC 语料
+
+**FOFA 批量导入**：「FOFA 批量导入」页用你配置的 FOFA 凭据真实检索、去重并批量建任务，检索/去重/建任务结果全部回显后端返回值，不预置目标、不伪造成功。FOFA 地址与密钥在「系统 → 运行环境设置」的 FOFA 资产搜索分组里配置（密钥只显示已配置/未配置，重启生效）。导入的目标同样只限你已获授权的范围，建任务前请自行核对。
+
+**知识与 PoC 语料**：「知识与 PoC 语料」页管理后端持久化的资料文本库存，含随包提供的公开语料。注意口径：本页只读写资料文本，**不执行 PoC、不读取本地文件、不访问目标**；数量目标仅反映库存条数，不代表内容经审核、可靠或实测有效。语料供 AI 上下文与人工查阅使用，引用到任务结论时仍须证据锚定。
+
+## 远控工作台、MianSha 与星链协同
+
+- **远控工作台**：管理远控会话（连接、会话状态与操作记录）。仅限你拥有或已获明确授权的主机；会话事件写审计日志。
+- **MianSha 端点控制台**：受管端点 Agent 在 `cmd/miansha`，在目标主机（授权范围内）运行后向控制面注册，控制台统一查看端点状态并下发管理操作。Miansha 注册口令等在「运行环境设置」的 Miansha 受管节点分组配置（重启生效）；`ARTEX_MIANSHA_STATE`、`ARTEX_MIANSHA_SERVICE_STATE` 只由 Agent 在自己主机读取，控制面只读登记。
+- **星链协同**：把 Coordinator 的真实执行回调按轮次和因果边画出来，看多 Agent/多阶段之间谁触发了谁、结果如何回灌；不使用演示图或模型自述补齐结果。
+- **请求重发**（功能组）：对记录的请求改包重放，配合「流量」页做手工验证；本地目标重放受 `ARTEX_REPEATER_ALLOW_LOCAL` 控制（热生效）。
+
 ## 执行方式
+
 
 - Worker / 旧工具路径（Bash / 自定义工具 / MCP / webfetch）提交后直接执行，不逐项等待人工确认；风险等级（LOW / MEDIUM / HIGH / CRITICAL）只作标注与排序提示，以工具注册表为准。
 - Scope 是任务范围信息：随任务保存，供资产发现、上下文与报表读取；填得准有助于发现与报告质量。目标是否在授权内，由操作者在建任务时负责。
@@ -363,6 +438,7 @@ Error: Unsupported platform: android
 - 审计记录：NEXT 工具执行（含拒绝）写结构化日志并落库 `next_tool_executions`，session/隧道事件写审计日志，调度与开关切换有日志记录；结论区分 confirmed / suspected / insufficient 并锚定证据。这不是"一切操作全量审计"：旧路径 Bash/MCP 等不经 NEXT 工具审计落库。
 
 ## 工具系统与工具路径
+
 
 「工具系统」页列出 10 个内置工具的健康状态、风险等级和执行审计。显示「内置适配器 · 健康」的工具开箱可用，不用装任何东西（dns_lookup、http_probe、tls_check 等）。
 
@@ -384,6 +460,7 @@ ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 
 ## 网络搜索来源
 
+
 系统设置 →「搜索与交互」里选来源，共 12 个，统一以 `web_search` 工具下发给各 Agent：
 
 | 类型 | 来源 |
@@ -398,14 +475,17 @@ ARTEX_NEXT_TOOL_VULN_SCAN_PATH=/usr/local/bin/nuclei
 
 ## 年度总结
 
+
 仪表盘右上角「年度总结」按钮打开。年份自动取当前年（到 2027 年自动变 2027 年度总结），数据实时统计：任务、发现、资产、Token 用量，以及「三大 AI 下发」专屏（NEXT 任务、攻击面条目与高危、参谋建议、续跳链与深度、内网节点与路径、工具执行、用量成本、Agent 分布）。表不存在时自动降级显示，不报错。
 
 ## 数据与数据库
+
 
 - 所有数据（任务、发现、LLM 配置、账号）都存在 PostgreSQL 里。**删代码、重新 clone 不会清数据**，LLM 配置还在是正常的。
 - 数据库迁移版本化（版本 + 校验和，可回滚），升级时自动执行。
 - 健康检查会真查数据库：DB 不可用时健康接口返回 503，不会假装正常。
 - 署名行在「系统配置」页底部。
+- 自动任务检查点、预算用量、FOFA 导入记录、知识/PoC 语料与远控会话状态都落 PostgreSQL；运行环境覆盖值单独存数据目录 `runtime-env.json`（`0600`），不回写 `.env`。
 
 ### 清除数据库（全部数据清零）
 
@@ -424,6 +504,7 @@ CREATE DATABASE artex OWNER artex;
 
 ## 配置参考（.env 常用项）
 
+
 完整模板见 `.env.example`（全部变量有注册表登记，含防漂移测试；密钥类变量无默认值）。常用项：
 
 | 变量 | 说明 |
@@ -437,10 +518,16 @@ CREATE DATABASE artex OWNER artex;
 | `ARTEX_EMERGENCY_STOP` | 旧路径紧急停止：`on` 时 Bash/自定义工具/MCP/webfetch 被拒绝（NEXT 工具层不经此变量）；默认 `off` |
 | `ARTEX_NEXT_TOOL_<工具名>_PATH` | 外部工具二进制路径，见工具系统一节 |
 | `ARTEX_NEXT_SCOPE_HOSTS/DOMAINS/CIDRS` | 可选的全局范围信息。任务目标会自动推导，一般不用填 |
+| `ARTEX_NEXT_BUDGET_MODE` | 启动默认预算档位：`saver` / `balanced`（默认）/ `max`；站内已保存档位优先 |
+| `ARTEX_NEXT_BUDGET_{SAVER,BALANCED}_{TOKENS,OUTPUT,COST}` | 省着跑/正常跑的单任务 Token、单次输出、费用上限，运行环境设置页可热改 |
+| `ARTEX_NEXT_AUTOMATION_MAX_TASKS/MAX_TOOLS/MIN_TOOL_INTERVAL_MS` | 自动任务并发与工具间隔，见自动任务控制面 |
+| `ARTEX_NEXT_AUTO_PIPELINE` | `off` 关闭自动启动闭环（手动入口不受影响），默认开启 |
+| FOFA / Miansha 相关变量 | 在「系统 → 运行环境设置」的 FOFA 资产搜索、Miansha 受管节点分组里查看与修改，密钥只显示已配置/未配置 |
 
 > `.env` 里有真实密码和 Key，**不要提交到仓库、不要截图外发**。截图里露出过数据库密码的，装完请改掉。配置文件写坏（JSON 语法错误、顶层/database 不是对象、已知字段类型错误或文件不可读）且需要读它时程序启动报错；只有同时设置 `ARTEX_PG_DSN` 与 `ARTEX_SKILL_DIR` 覆盖时文件内容才完全不生效，此时启动日志仍会醒目警告。未知/拼错字段会被忽略并在启动日志警告。`ARTEX_PORT` 填错（非 1-65535）会警告并回退 8787，不会误报端口占用。
 
 ## 常见问题 FAQ
+
 
 **Termux 上 browser MCP 显示 0 个工具 / 日志报 `Unsupported platform: android`？**
 正常现象：Playwright 不支持 Android，browser MCP 在 Termux 本机起不来，其他功能不受影响。关掉 browser MCP 或改远程 http 模式，详见 [Termux 一节](#-termux-已知限制browser-mcp-工具为-0-个正常现象不用修)。
@@ -473,20 +560,28 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 脚本自动检测换镜像；仍失败手动设 `go env -w GOPROXY=https://goproxy.cn,direct` 后重试。
 
 **版本显示 `next-local`？**
-本地构建的正常状态。正式版看 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases)（当前 v1.2.0）。
+本地构建的正常状态。正式版看 [Releases](https://github.com/huocai250/ARTEX-NEXT/releases)（当前 v1.3.0）。
+
+**预算耗尽、任务停在 paused？**
+当前档位上限到了：去「执行模式与预算」换档或调高上限，再回任务页点「继续自动推进」，检查点会接着跑，不用重建任务。
+
+**运行环境设置改了没生效？**
+看该项标注：热生效项保存即生效；“重启生效”项要保存后点“重启服务”（或手动重启）才应用；只读项由外部部署或站内专用页面管理，页面会写明原因。
 
 **数据删了代码还在 / 删了代码数据还在？**
 数据在 PostgreSQL。清数据见[清除数据库](#清除数据库全部数据清零)。
 
 ## 开发与 CI
 
+
 - 后端：`go vet ./...`、`go test ./...`（含 PostgreSQL 真库测试，CI 用 postgres:16 service）。
 - 前端：`cd web && npm ci && npx tsc --noEmit && npm test`。
 - CI：仓库 `.github/workflows/ci.yml` 定义 push / PR 触发的后端（go vet + go test，带 PG 真库）与前端（tsc + 全量测试）双 job，见仓库 Actions 页（徽章即指向该 workflow）。
-- 发布：打 `v*` 标签推送，Release 工作流自动抽取 CHANGELOG 对应段落作为 Release Notes 并发布多平台 zip。
+- 发布：打 `v*` 标签推送，Release 工作流自动抽取 CHANGELOG 对应段落作为 Release Notes 并发布五平台 zip + SHA256SUMS 并标记 Latest。
 - 开发与验收文档在 [`docs/upgrade/`](docs/upgrade/)：最终报告、用户指南、故障排查、验收清单；自检脚本 `deploy/selfcheck.sh` / `deploy/selfcheck.ps1`。
 
 ## 安全边界
+
 
 - 只测你拥有或已获明确授权的目标；执行前由操作者确认目标授权
 - 风险等级作标注与排序提示；Scope 作任务范围信息
@@ -496,6 +591,7 @@ Key 不对或没填。去「模型接入」检查激活配置的 Key；管理中
 - 审计记录：NEXT 工具执行落库、session 事件与开关切换写审计日志（旧路径不经 NEXT 工具审计）
 
 ## 技术栈与架构
+
 
 - **后端**：Go 1.26 标准库，无框架，单二进制（前端静态导出嵌入）
 - **前端**：Next.js 16 / React 19 / TypeScript
@@ -509,11 +605,15 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
     │
     ├── LLM Gateway：多供应商 · 多网关 · 选路 / 熔断 / 故障转移 / 成本统计（llmcore 统一记账）
     ├── Tool Registry：工具注册 · 风险等级标注 · 执行审计
+    ├── Automation：自动主链路闭环 · 检查点恢复 · 执行模式与三档预算 · 并发与急停控制
+    ├── Corpus / FOFA：知识与 PoC 语料库存 · FOFA 批量检索去重建任务
+    ├── Remote / MianSha / Starlink：远控会话 · 受管端点控制台 · 协同轮次与因果边
     ├── 审计：NEXT 工具执行落库 + 调度/session 日志
     └── PostgreSQL：版本化迁移 · 配额与工具审计落库
 ```
 
 ## 参考项目
+
 
 本项目参考并融合以下项目，保留来源标注：
 
@@ -524,13 +624,14 @@ MainAgent ──► Planner ──► Worker（沙箱并发执行）
 
 ## 许可证
 
+
 [AGPL-3.0](LICENSE)，与参考项目一致。修改版分发或以网络服务形式提供时，必须公开完整源码。
 
 ---
 
 <div align="center">
 
-**ARTEX-NEXT v1.2.0 · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
+**ARTEX-NEXT v1.3.0 · 作者 火柴 (huocai250) · 参考 RuoJi6/ARTEX / huocai250/ARTEX-Pro / panda0x123/artex-ymh / wpsec/ARTEX-Pro · AGPL-3.0**
 
 仅限授权目标使用，违者自负
 
