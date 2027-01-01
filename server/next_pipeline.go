@@ -275,6 +275,12 @@ func (s *Server) updateAutoPipelineMeta(legacyID int64, nextTaskID, title string
 	ns := s.nextSys
 	ns.autoMu.Lock()
 	defer ns.autoMu.Unlock()
+	// A task-created callback can run while the next subsystem is still being
+	// wired (or in a test using a standalone nextSystem). Do not assume the
+	// run was registered through beginAutoPipeline on this exact instance.
+	if ns.auto == nil {
+		ns.auto = map[int64]autoPipelineStatus{}
+	}
 	st := ns.auto[legacyID]
 	if nextTaskID != "" {
 		st.NextTaskID = nextTaskID
