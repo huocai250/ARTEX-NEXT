@@ -32,7 +32,14 @@ func TestRemarksRoundTripPreservesExecutionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = m.pg.DeleteTaskSchedule(schedule.ID) }()
-	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='completed',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=$1`, schedule.ID); err != nil {
+	// Use the state the background scheduler converges a disabled schedule to.
+	// With a transient status such as "completed", a scheduler tick from this
+	// server (or another Server sharing the test database) could normalize the
+	// row while the remark request is in flight, making this assertion fail
+	// without the metadata endpoints changing anything. Keep a non-empty error
+	// and an explicit transition timestamp so a remark/rename write that resets
+	// either field is still detected.
+	if _, err := m.pg.Exec(`UPDATE task_schedules SET status='paused',last_window_key='preserve-window',last_error='preserve-error',last_transition_at=now() WHERE id=$1`, schedule.ID); err != nil {
 		t.Fatal(err)
 	}
 	original, err := m.pg.GetTaskSchedule(schedule.ID)
